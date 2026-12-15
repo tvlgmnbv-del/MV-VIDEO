@@ -259,16 +259,17 @@ final class AccountSync {
                     + "toque em Colar link do e-mail e entrar.");
             return;
         }
+        final String linkEmail = email;
         FirebaseUser current = currentUser();
         if (current != null && current.isAnonymous()) {
             // Registra o e-mail NA conta atual (mesmo uid): nada do que a
             // pessoa já publicou/comentou/curtiu muda de dono.
             current.linkWithCredential(
-                    EmailAuthProvider.getCredentialWithLink(email, cleanLink))
+                    EmailAuthProvider.getCredentialWithLink(linkEmail, cleanLink))
                     .addOnSuccessListener(result -> {
                         VideoStore.prefs(context).edit()
                                 .remove("pending_email_link_email")
-                                .putString("profile_email", email).apply();
+                                .putString("profile_email", linkEmail).apply();
                         callback.onSuccess("E-mail registrado nesta conta. "
                                 + "Se desinstalar e entrar com este e-mail, "
                                 + "seu perfil e seus dados voltam.");
@@ -277,7 +278,7 @@ final class AccountSync {
                         if (e instanceof FirebaseAuthUserCollisionException) {
                             // E-mail já tinha conta: entra nela (é a conta
                             // que volta ao reinstalar).
-                            signInWithEmailLinkFresh(context, email, cleanLink, callback);
+                            signInWithEmailLinkFresh(context, linkEmail, cleanLink, callback);
                         } else {
                             callback.onError(friendlyAuthError(e));
                         }
