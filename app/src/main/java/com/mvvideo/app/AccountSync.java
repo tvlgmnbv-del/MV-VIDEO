@@ -3,7 +3,15 @@ package com.mvvideo.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.util.Base64;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 
 import com.google.firebase.FirebaseNetworkException;
 import com.google.firebase.auth.ActionCodeSettings;
@@ -76,6 +84,13 @@ final class AccountSync {
         return user == null || user.getEmail() == null ? "" : user.getEmail();
     }
 
+    /** Conta registrada de verdade: e-mail confirmado, não anônima. */
+    static boolean hasRegisteredEmail() {
+        FirebaseUser user = currentUser();
+        return user != null && !user.isAnonymous()
+                && user.getEmail() != null && !user.getEmail().trim().isEmpty();
+    }
+
     static boolean isAnonymous() {
         FirebaseUser user = currentUser();
         return user != null && user.isAnonymous();
@@ -117,13 +132,39 @@ final class AccountSync {
         try {
             OAuthProvider.Builder provider = OAuthProvider.newBuilder("google.com");
             provider.addCustomParameter("prompt", "select_account");
-            FirebaseAuth.getInstance().startActivityForSignInWithProvider(activity, provider.build())
-                    .addOnSuccessListener(result -> callback.onSuccess(
-                            "Login com Google feito. Bem-vindo ao Via Láxia!"))
-                    .addOnFailureListener(e -> callback.onError(friendlyAuthError(e)));
+            FirebaseUser current = currentUser();
+            if (current != null && current.isAnonymous()) {
+                // Vincula o Google à conta atual: o uid NÃO muda, então
+                // perfil, vídeos, comentários e curtidas continuam da
+                // mesma pessoa ao desinstalar e entrar de novo.
+                current.startActivityForLinkWithProvider(activity, provider.build())
+                        .addOnSuccessListener(result -> callback.onSuccess(
+                                "E-mail registrado nesta conta. Seus dados ficam "
+                                        + "guardados no Firebase."))
+                        .addOnFailureListener(e -> {
+                            if (e instanceof FirebaseAuthUserCollisionException
+                                    || String.valueOf(e.getMessage()).contains(
+                                            "account-exists-with-different-credential")) {
+                                signInWithGoogleFresh(activity, callback);
+                            } else {
+                                callback.onError(friendlyAuthError(e));
+                            }
+                        });
+                return;
+            }
+            signInWithGoogleFresh(activity, callback);
         } catch (Exception e) {
             callback.onError(friendlyAuthError(e));
         }
+    }
+
+    private static void signInWithGoogleFresh(Activity activity, Callback callback) {
+        OAuthProvider.Builder provider = OAuthProvider.newBuilder("google.com");
+        provider.addCustomParameter("prompt", "select_account");
+        FirebaseAuth.getInstance().startActivityForSignInWithProvider(activity, provider.build())
+                .addOnSuccessListener(result -> callback.onSuccess(
+                        "Login com Google feito. Bem-vindo ao Via Láxia!"))
+                .addOnFailureListener(e -> callback.onError(friendlyAuthError(e)));
     }
 
     /** Link de entrada por e-mail: confirma que o e-mail é da pessoa, sem senha. */
@@ -218,10 +259,41 @@ final class AccountSync {
                     + "toque em Colar link do e-mail e entrar.");
             return;
         }
+        FirebaseUser current = currentUser();
+        if (current != null && current.isAnonymous()) {
+            // Registra o e-mail NA conta atual (mesmo uid): nada do que a
+            // pessoa já publicou/comentou/curtiu muda de dono.
+            current.linkWithCredential(
+                    EmailAuthProvider.getCredentialWithLink(email, cleanLink))
+                    .addOnSuccessListener(result -> {
+                        VideoStore.prefs(context).edit()
+                                .remove("pending_email_link_email")
+                                .putString("profile_email", email).apply();
+                        callback.onSuccess("E-mail registrado nesta conta. "
+                                + "Se desinstalar e entrar com este e-mail, "
+                                + "seu perfil e seus dados voltam.");
+                    })
+                    .addOnFailureListener(e -> {
+                        if (e instanceof FirebaseAuthUserCollisionException) {
+                            // E-mail já tinha conta: entra nela (é a conta
+                            // que volta ao reinstalar).
+                            signInWithEmailLinkFresh(context, email, cleanLink, callback);
+                        } else {
+                            callback.onError(friendlyAuthError(e));
+                        }
+                    });
+            return;
+        }
+        signInWithEmailLinkFresh(context, email, cleanLink, callback);
+    }
+
+    private static void signInWithEmailLinkFresh(Context context, String email,
+                                                 String cleanLink, Callback callback) {
         FirebaseAuth.getInstance().signInWithEmailLink(email, cleanLink)
                 .addOnSuccessListener(result -> {
                     VideoStore.prefs(context).edit()
-                            .remove("pending_email_link_email").apply();
+                            .remove("pending_email_link_email")
+                            .putString("profile_email", email).apply();
                     callback.onSuccess("Login pelo e-mail feito. Bem-vindo ao Via Láxia!");
                 })
                 .addOnFailureListener(e -> callback.onError(friendlyAuthError(e)));
@@ -234,6 +306,25 @@ final class AccountSync {
     }
 
     static void createAccount(String email, String password, Callback callback) {
+        FirebaseUser current = currentUser();
+        if (current != null && current.isAnonymous()) {
+            // Registra e-mail/senha na conta atual, sem trocar o uid:
+            // perfil, vídeos, fotos, comentários e curtidas continuam
+            // ligados a esta mesma conta no Firebase.
+            current.linkWithCredential(
+                    EmailAuthProvider.getCredential(email.trim(), password))
+                    .addOnSuccessListener(result -> callback.onSuccess(
+                            "E-mail registrado nesta conta. Se desinstalar e "
+                                    + "entrar com este e-mail, seus dados voltam."))
+                    .addOnFailureListener(e -> {
+                        if (e instanceof FirebaseAuthUserCollisionException) {
+                            signIn(email, password, callback);
+                        } else {
+                            callback.onError(friendlyAuthError(e));
+                        }
+                    });
+            return;
+        }
         FirebaseAuth.getInstance().createUserWithEmailAndPassword(email.trim(), password)
                 .addOnSuccessListener(result -> callback.onSuccess("Conta criada e login feito. Bem-vindo ao Via Láxia!"))
                 .addOnFailureListener(e -> callback.onError(friendlyAuthError(e)));
@@ -458,6 +549,16 @@ final class AccountSync {
                 prefs.getString("profile_sign", "").trim(),
                 prefs.getString("profile_nickname", "").trim(),
                 prefs.getString("profile_age", "").trim());
+        // Data de nascimento e foto do perfil também ficam na conta no
+        // Firebase (documento privado do dono), para voltarem ao
+        // desinstalar, instalar de novo e entrar com o mesmo e-mail.
+        // A foto vai pequena (JPEG reduzido) porque o Storage de arquivos
+        // ainda não está ligado; sem foto local, mantém a que já está lá.
+        privateAccount.put("birthDate",
+                prefs.getString("profile_birth_date", "").trim());
+        String photoData = profilePhotoData(context,
+                prefs.getString("profile_photo", ""));
+        if (!photoData.isEmpty()) privateAccount.put("photoData", photoData);
 
         FirebaseFirestore db = FirebaseBackend.firestore();
         DocumentReference userDoc = FirebaseBackend.userDocument(user.getUid());
@@ -648,10 +749,14 @@ final class AccountSync {
                     editor.putString("profile_facebook", facebook == null ? "" : facebook);
                     String youtube = snapshot.getString("youtube");
                     editor.putString("profile_youtube", youtube == null ? "" : youtube);
-                    // Foto local é da conta anterior até esta conta escolher a dela.
+                    // Foto: a da conta no servidor manda; cache local só
+                    // enquanto a foto da conta não baixou.
                     String cachedPhoto = prefs.getString(
                             "profile_cache_" + user.getUid() + "_profile_photo", "");
-                    editor.putString("profile_photo", cachedPhoto);
+                    String serverPhotoUrl = snapshot.getString("photoUrl");
+                    editor.putString("profile_photo",
+                            serverPhotoUrl != null && serverPhotoUrl.startsWith("https://")
+                                    ? serverPhotoUrl : cachedPhoto);
                     Long followerCount = snapshot.getLong("followerCount");
                     if (followerCount != null) {
                         editor.putInt("profile_followers", (int) Math.max(0, Math.min(Integer.MAX_VALUE, followerCount)));
@@ -669,6 +774,15 @@ final class AccountSync {
                                     putIfPresent(privateSnapshot, privateEditor, "gender", "profile_gender");
                                     putIfPresent(privateSnapshot, privateEditor, "sign", "profile_sign");
                                     putIfPresent(privateSnapshot, privateEditor, "nickname", "profile_nickname");
+                                    putIfPresent(privateSnapshot, privateEditor, "birthDate", "profile_birth_date");
+                                    String photoData = privateSnapshot.getString("photoData");
+                                    if (photoData != null && !photoData.isEmpty()) {
+                                        String restored = restoreProfilePhoto(
+                                                context, user.getUid(), photoData);
+                                        if (!restored.isEmpty()) {
+                                            privateEditor.putString("profile_photo", restored);
+                                        }
+                                    }
                                     Long ageValue = privateSnapshot.getLong("age");
                                     if (ageValue != null) {
                                         privateEditor.putString("profile_age",
@@ -690,6 +804,49 @@ final class AccountSync {
                 });
     }
 
+
+    /** Foto do perfil pequena em base64 para o documento privado da conta. */
+    private static String profilePhotoData(Context context, String photoUri) {
+        if (photoUri == null || photoUri.trim().isEmpty()
+                || photoUri.startsWith("https://")) return "";
+        try (InputStream in = context.getContentResolver()
+                .openInputStream(Uri.parse(photoUri))) {
+            if (in == null) return "";
+            Bitmap bitmap = BitmapFactory.decodeStream(in);
+            if (bitmap == null) return "";
+            int max = 256;
+            int w = bitmap.getWidth();
+            int h = bitmap.getHeight();
+            if (w > max || h > max) {
+                float scale = Math.min((float) max / w, (float) max / h);
+                bitmap = Bitmap.createScaledBitmap(bitmap,
+                        Math.max(1, Math.round(w * scale)),
+                        Math.max(1, Math.round(h * scale)), true);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 72, out);
+            byte[] bytes = out.toByteArray();
+            if (bytes.length > 220_000) return "";
+            return Base64.encodeToString(bytes, Base64.NO_WRAP);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String restoreProfilePhoto(Context context, String uid,
+                                              String photoData) {
+        try {
+            byte[] bytes = Base64.decode(photoData, Base64.DEFAULT);
+            File file = new File(context.getFilesDir(),
+                    "profile-photo-" + uid + ".jpg");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(bytes);
+            }
+            return Uri.fromFile(file).toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
 
     private static final String[] PROFILE_KEYS = {
             "profile_name", "profile_username", "profile_bio", "profile_instagram",

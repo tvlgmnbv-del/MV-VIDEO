@@ -199,6 +199,7 @@ public class MainActivity extends Activity {
     private List<VideoStore.VideoItem> selectedRemoteVideos = new ArrayList<>();
     private String selectedRemoteVideosMessage = "";
     private List<VideoStore.VideoItem> remoteVideos = new ArrayList<>();
+    private String ownVideosFetchUid = "";
     private long remoteVideosFetchedAt = 0;
     private String pendingProfileUsername = "";
     private boolean ownProfileSyncTried = false;
@@ -3942,7 +3943,41 @@ public class MainActivity extends Activity {
         String email = prefs.getString("profile_email", "");
         String gender = prefs.getString("profile_gender", "");
         String sign = prefs.getString("profile_sign", "");
-        List<VideoStore.VideoItem> mine = VideoStore.loadForAccount(this, AccountSync.currentUid(), true);
+        List<VideoStore.VideoItem> mine = new ArrayList<>(
+                VideoStore.loadForAccount(this, AccountSync.currentUid(), true));
+        // Vídeos desta conta que estão no Firebase voltam para o perfil
+        // ao entrar com o e-mail, mesmo depois de desinstalar.
+        for (VideoStore.VideoItem remote : remoteVideos) {
+            if (!remote.own) continue;
+            boolean exists = false;
+            for (VideoStore.VideoItem local : mine) {
+                if (local.id.equals(remote.id)) { exists = true; break; }
+            }
+            if (!exists) mine.add(remote);
+        }
+        if (AccountSync.isSignedIn()) {
+            String uidNow = AccountSync.currentUid();
+            if (!uidNow.equals(ownVideosFetchUid)) {
+                ownVideosFetchUid = uidNow;
+                RemoteVideos.fetchApprovedByOwner(uidNow, new RemoteVideos.FetchCallback() {
+                    @Override public void onResult(List<VideoStore.VideoItem> videos) {
+                        boolean changed = false;
+                        for (VideoStore.VideoItem video : videos) {
+                            boolean exists = false;
+                            for (VideoStore.VideoItem known : remoteVideos) {
+                                if (known.id.equals(video.id)) { exists = true; break; }
+                            }
+                            if (!exists) { remoteVideos.add(video); changed = true; }
+                        }
+                        if (changed && "profile".equals(section)) {
+                            content.removeAllViews();
+                            showProfile();
+                        }
+                    }
+                    @Override public void onError(String message) {}
+                });
+            }
+        }
         int published = 0;
         int likes = 0;
         for (VideoStore.VideoItem video : mine) {
@@ -6065,9 +6100,11 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = VideoStore.prefs(this);
         content.removeAllViews();
         addTitle("Seu perfil");
-        addText("Só isso: nome, foto, apelido/@ e data de nascimento. "
-                + "Salvou, já pode usar e publicar como usuário, "
-                + "respeitando as diretrizes e a moderação do Via Láxia.",
+        addText("Nome, foto, apelido/@, data de nascimento e e-mail. "
+                + "O e-mail registra sua conta no Firebase: tudo que você "
+                + "postar, comentar e curtir fica ligado a ele. Se "
+                + "desinstalar e entrar com o mesmo e-mail, seu perfil e "
+                + "seus dados voltam do mesmo jeito.",
                 "#CFCFD8", 16);
         Button photoButton = button("Colocar foto do perfil", false);
         photoButton.setOnClickListener(v -> chooseProfilePhoto());
@@ -6086,6 +6123,18 @@ public class MainActivity extends Activity {
         content.addView(nameInput);
         content.addView(usernameInput);
         content.addView(birthDateInput);
+        String registeredEmail = AccountSync.currentEmail();
+        EditText emailInput = input("E-mail (registra sua conta)",
+                registeredEmail.isEmpty()
+                        ? prefs.getString("profile_email", "") : registeredEmail);
+        emailInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        content.addView(emailInput);
+        if (!AccountSync.hasRegisteredEmail()) {
+            addText("Depois de salvar, confirme o e-mail em Conta / "
+                    + "Entrar para registrar a conta. Sem confirmar, os "
+                    + "dados ficam só neste aparelho.", "#F5A623", 14);
+        }
         Button save = button("Salvar e usar o aplicativo", true);
         save.setOnClickListener(v -> {
             String name = clean(nameInput, "");
@@ -6106,6 +6155,12 @@ public class MainActivity extends Activity {
                 return;
             }
             birthDateInput.setError(null);
+            String email = clean(emailInput, "");
+            if (!email.isEmpty() && !email.contains("@")) {
+                emailInput.setError("Confira o e-mail, ex.: nome@email.com");
+                emailInput.requestFocus();
+                return;
+            }
             int age = ageFromBirthDate(clean(birthDateInput, ""));
             prefs.edit()
                     .putString("profile_owner_uid", AccountSync.currentUid())
@@ -6113,6 +6168,7 @@ public class MainActivity extends Activity {
                     .putString("profile_username", ProfileStore.displayUsername(clean(usernameInput, "")))
                     .putString("profile_birth_date", normalizedBirthDate(clean(birthDateInput, "")))
                     .putString("profile_age", String.valueOf(age))
+                    .putString("profile_email", email)
                     .putBoolean("profile_completed_local", true)
                     .putLong("terms_accepted_at", System.currentTimeMillis())
                     .apply();
@@ -7712,12 +7768,12 @@ public class MainActivity extends Activity {
 
     private void showAccountLogin() {
         SharedPreferences prefs = VideoStore.prefs(this);
-        if (AccountSync.isSignedIn()) {
+        if (AccountSync.hasRegisteredEmail()) {
             addLoginHeader();
             LinearLayout card = loginCard();
             card.addView(text("Conta conectada", "#F5E9DC", 20, true));
             card.addView(text(AccountSync.currentEmail()
-                    + "\nSeu perfil sincroniza nesta conta. Sair não apaga o perfil deste aparelho.", "#D8C3B0", 16, false));
+                    + "Seu perfil e seus dados ficam nesta conta no Firebase. Sair ou desinstalar não apaga nada: entre com este e-mail para voltar.", "#D8C3B0", 16, false));
             content.addView(card);
             Button syncNow = loginButton("Sincronizar perfil agora", R.drawable.bg_button_light_blue, "#17384A");
             syncNow.setOnClickListener(v -> AccountSync.syncProfile(this, toastCallback()));
@@ -7927,7 +7983,8 @@ public class MainActivity extends Activity {
                     .setTitle("Problemas para entrar?")
                     .setItems(new CharSequence[]{"Entrar com conta Google",
                             "Entrar com senha da conta antiga",
-                            "Esqueci minha senha"}, (dialog, which) -> {
+                            "Esqueci minha senha",
+                            "Registrar este e-mail com senha"}, (dialog, which) -> {
                         prefs.edit()
                                 .putLong("terms_accepted_at", System.currentTimeMillis())
                                 .apply();
@@ -7936,6 +7993,32 @@ public class MainActivity extends Activity {
                         } else if (which == 2) {
                             AccountSync.sendPasswordReset(
                                     clean(emailInput, ""), toastCallback());
+                        } else if (which == 3) {
+                            EditText passwordInput = new EditText(this);
+                            passwordInput.setHint("Crie uma senha (6 ou mais caracteres)");
+                            passwordInput.setInputType(InputType.TYPE_CLASS_TEXT
+                                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                            new AlertDialog.Builder(this)
+                                    .setTitle("Registrar e-mail")
+                                    .setMessage("O e-mail da barra acima registra "
+                                            + "esta conta no Firebase, sem apagar "
+                                            + "nada do que você já postou.")
+                                    .setView(passwordInput)
+                                    .setPositiveButton("Registrar", (d, w) -> {
+                                        String email = clean(emailInput, "");
+                                        String password = passwordInput.getText().toString();
+                                        if (email.isEmpty() || !email.contains("@")
+                                                || password.length() < 6) {
+                                            Toast.makeText(this,
+                                                    "Escreva o e-mail e uma senha de 6 ou mais caracteres.",
+                                                    Toast.LENGTH_LONG).show();
+                                            return;
+                                        }
+                                        prefs.edit().putString("profile_email", email).apply();
+                                        AccountSync.createAccount(email, password, afterAuth);
+                                    })
+                                    .setNegativeButton("Cancelar", null)
+                                    .show();
                         } else {
                             EditText passwordInput = new EditText(this);
                             passwordInput.setHint("Senha da conta antiga");

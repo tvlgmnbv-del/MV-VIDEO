@@ -177,7 +177,7 @@ service cloud.firestore {
         allow create, update: if isOwner(uid)
           && documentId == 'account'
           && request.resource.data.keys().hasOnly(
-              ['email', 'phone', 'gender', 'sign', 'nickname', 'age', 'updatedAt'])
+              ['email', 'phone', 'gender', 'sign', 'nickname', 'age', 'birthDate', 'photoData', 'updatedAt'])
           && (!('email' in request.resource.data)
               || (validText(request.resource.data.email, 254)
                   && (request.resource.data.email == ''
@@ -186,7 +186,9 @@ service cloud.firestore {
           && (!('gender' in request.resource.data) || validText(request.resource.data.gender, 40))
           && (!('sign' in request.resource.data) || validText(request.resource.data.sign, 40))
           && (!('nickname' in request.resource.data) || validText(request.resource.data.nickname, 40))
-          && (!('age' in request.resource.data) || (request.resource.data.age is int && request.resource.data.age >= 5 && request.resource.data.age <= 120));
+          && (!('age' in request.resource.data) || (request.resource.data.age is int && request.resource.data.age >= 5 && request.resource.data.age <= 120))
+          && (!('birthDate' in request.resource.data) || validText(request.resource.data.birthDate, 10))
+          && (!('photoData' in request.resource.data) || validText(request.resource.data.photoData, 300000));
       }
 
       // Quem a pessoa segue. Só uids: conta logada pode contar/listar
