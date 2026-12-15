@@ -1691,10 +1691,10 @@ public class MainActivity extends Activity {
             if (!justUpdated || isFinishing()) return;
             String name = currentVersionName();
             new AlertDialog.Builder(this)
-                    .setTitle("Atualizado")
-                    .setMessage("O Via Láxia foi atualizado"
+                    .setTitle("👍 OK")
+                    .setMessage("App atualizado"
                             + (name.isEmpty() ? "" : " para a versão " + name)
-                            + ". Já está tudo pronto para usar.")
+                            + ". Feche o aplicativo e entre de novo.")
                     .setPositiveButton("Entendi", null)
                     .show();
         } catch (Exception ignored) {
@@ -1707,7 +1707,7 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24), dp(18), dp(24), dp(10));
-        TextView label = text("Baixando a atualização...", "#FFFFFF", 17, true);
+        TextView label = text("Baixando…", "#FFFFFF", 20, true);
         label.setGravity(Gravity.CENTER);
         box.addView(label);
         ProgressBar bar = new ProgressBar(this, null,
@@ -1799,9 +1799,24 @@ public class MainActivity extends Activity {
                             .show();
                     return;
                 }
-                installDownloadedUpdate(apk, url);
+                showUpdatingThenInstall(apk, url);
             });
         }).start();
+    }
+
+    // Depois de baixar, mostra "Atualizando…" dentro do Via Láxia
+    // e em seguida abre o instalador do Android para confirmar.
+    private void showUpdatingThenInstall(File apk, String url) {
+        AlertDialog updating = new AlertDialog.Builder(this)
+                .setTitle("Atualizar")
+                .setMessage("Atualizando…")
+                .setCancelable(false)
+                .create();
+        updating.show();
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (updating.isShowing()) updating.dismiss();
+            installDownloadedUpdate(apk, url);
+        }, 900);
     }
 
     private void installDownloadedUpdate(File apk, String url) {
