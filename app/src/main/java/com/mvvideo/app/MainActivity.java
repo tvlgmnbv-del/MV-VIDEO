@@ -7773,7 +7773,7 @@ public class MainActivity extends Activity {
             LinearLayout card = loginCard();
             card.addView(text("Conta conectada", "#F5E9DC", 20, true));
             card.addView(text(AccountSync.currentEmail()
-                    + "Seu perfil e seus dados ficam nesta conta no Firebase. Sair ou desinstalar não apaga nada: entre com este e-mail para voltar.", "#D8C3B0", 16, false));
+                    + "\nSeu perfil e seus dados ficam nesta conta no Firebase. Sair ou desinstalar não apaga nada: entre com este e-mail para voltar.", "#D8C3B0", 16, false));
             content.addView(card);
             Button syncNow = loginButton("Sincronizar perfil agora", R.drawable.bg_button_light_blue, "#17384A");
             syncNow.setOnClickListener(v -> AccountSync.syncProfile(this, toastCallback()));
