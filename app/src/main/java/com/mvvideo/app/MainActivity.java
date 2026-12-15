@@ -1758,7 +1758,47 @@ public class MainActivity extends Activity {
             }
             filtered.add(video);
         }
-        return filtered;
+        return interleaveFeedByAuthor(filtered);
+    }
+
+    // Feed variado: intercala por autor (um vídeo da conta oficial,
+    // um de outro usuário, um de mais um, repetindo), para não ficar
+    // mostrando só vídeos de um usuário só. Dentro de cada autor a
+    // ordem original/recência é preservada e nenhum vídeo é escondido;
+    // se só houver um autor, mostra os vídeos dele normalmente.
+    private List<VideoStore.VideoItem> interleaveFeedByAuthor(
+            List<VideoStore.VideoItem> videos) {
+        Map<String, List<VideoStore.VideoItem>> byAuthor = new LinkedHashMap<>();
+        for (VideoStore.VideoItem video : videos) {
+            String key;
+            if (video.ownerUsername != null && !video.ownerUsername.trim().isEmpty()) {
+                key = "@" + video.ownerUsername.trim().toLowerCase(Locale.ROOT);
+            } else if (video.ownerId != null && !video.ownerId.trim().isEmpty()) {
+                key = video.ownerId.trim();
+            } else {
+                key = video.ownerName == null ? ""
+                        : video.ownerName.trim().toLowerCase(Locale.ROOT);
+            }
+            List<VideoStore.VideoItem> authorVideos = byAuthor.get(key);
+            if (authorVideos == null) {
+                authorVideos = new ArrayList<>();
+                byAuthor.put(key, authorVideos);
+            }
+            authorVideos.add(video);
+        }
+        if (byAuthor.size() <= 1) return videos;
+        List<VideoStore.VideoItem> result = new ArrayList<>(videos.size());
+        boolean added = true;
+        for (int round = 0; added; round++) {
+            added = false;
+            for (List<VideoStore.VideoItem> authorVideos : byAuthor.values()) {
+                if (round < authorVideos.size()) {
+                    result.add(authorVideos.get(round));
+                    added = true;
+                }
+            }
+        }
+        return result;
     }
 
     // Catálogo de teste local: cerca de 240 capas de exemplo liberadas, geradas no
