@@ -220,6 +220,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        showSplash2027();
         applySafeAreasAndResponsiveLayout();
         feedContainer = findViewById(R.id.feed_container);
         contentScroll = findViewById(R.id.content_scroll);
@@ -319,6 +320,31 @@ public class MainActivity extends Activity {
     // Shopping, Seguindo, Seguidores, lupa) abaixo do relógio.
     // Em tela grande o conteúdo centraliza com largura máxima legível;
     // em tela pequena os textos da barra inferior encolhem sozinhos.
+// Tela de abertura: foto inteira de 2027 (mulher com presente),
+    // em tela cheia, no lugar da tela marrom. Some sozinha rapidinho.
+    private void showSplash2027() {
+        try {
+            int res = getResources().getIdentifier(
+                    "splash_2027", "drawable", getPackageName());
+            if (res == 0) return;
+            ImageView splash = new ImageView(this);
+            splash.setImageResource(res);
+            splash.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            splash.setBackgroundColor(Color.BLACK);
+            splash.setClickable(true);
+            ViewGroup root = findViewById(android.R.id.content);
+            root.addView(splash, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            splash.bringToFront();
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                splash.animate().alpha(0f).setDuration(250)
+                        .withEndAction(() -> root.removeView(splash)).start();
+            }, 1400);
+        } catch (Exception ignored) {
+        }
+    }
+
     private void applySafeAreasAndResponsiveLayout() {
         View root = findViewById(R.id.root_layout);
         if (root != null) {

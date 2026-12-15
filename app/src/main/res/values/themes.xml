@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.MVVideo" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/via_dark_brown</item>
+        <item name="android:windowBackground">@drawable/splash_abertura</item>
         <item name="android:statusBarColor">@color/via_dark_brown</item>
         <item name="android:navigationBarColor">@color/via_dark_brown</item>
         <item name="android:colorAccent">@color/via_olive</item>
