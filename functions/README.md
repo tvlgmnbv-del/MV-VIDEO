@@ -28,3 +28,6 @@ pouco uso fica perto de zero, mas precisa cartão cadastrado).
 cd functions && npm install && cd ..
 firebase deploy --only functions --project mv-video-d3ed0
 ```
+- `evaluateLive` — com 140 seguidores, 1000 curtidas e nenhuma denúncia,
+  libera a live automaticamente (`liveAccess/{uid}`), manda aviso em
+  `notifications/{uid}/items`; denúncia nova deixa a live em revisão.

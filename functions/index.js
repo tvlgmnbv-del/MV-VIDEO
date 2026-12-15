@@ -51,12 +51,19 @@ exports.onVideoUpdated = onDocumentUpdated({ ...FAST, document: "videos/{videoId
 
 // 3) Contadores vivos: curtida/comentário/seguir atualizam o número na hora.
 const counter = (path, field, delta) => db.doc(path).set({ [field]: FieldValue.increment(delta) }, { merge: true }).catch(() => {});
-exports.onLikeCreated = onDocumentCreated({ ...FAST, document: "videos/{videoId}/likes/{uid}" }, (e) => counter(`videos/${e.params.videoId}`, "likeCount", 1));
-exports.onLikeDeleted = onDocumentDeleted({ ...FAST, document: "videos/{videoId}/likes/{uid}" }, (e) => counter(`videos/${e.params.videoId}`, "likeCount", -1));
+async function likeDelta(videoId, delta) {
+  await counter(`videos/${videoId}`, "likeCount", delta);
+  const snap = await db.doc(`videos/${videoId}`).get().catch(() => null);
+  const ownerUid = snap && snap.exists ? snap.data().ownerUid : "";
+  if (ownerUid) { await counter(`users/${ownerUid}`, "likeCount", delta); await evaluateLive(ownerUid); }
+}
+exports.onLikeCreated = onDocumentCreated({ ...FAST, document: "videos/{videoId}/likes/{uid}" }, (e) => likeDelta(e.params.videoId, 1));
+exports.onLikeDeleted = onDocumentDeleted({ ...FAST, document: "videos/{videoId}/likes/{uid}" }, (e) => likeDelta(e.params.videoId, -1));
 exports.onCommentCreated = onDocumentCreated({ ...FAST, document: "videos/{videoId}/comments/{commentId}" }, (e) => counter(`videos/${e.params.videoId}`, "commentCount", 1));
 exports.onCommentDeleted = onDocumentDeleted({ ...FAST, document: "videos/{videoId}/comments/{commentId}" }, (e) => counter(`videos/${e.params.videoId}`, "commentCount", -1));
 exports.onFollowCreated = onDocumentCreated({ ...FAST, document: "users/{uid}/following/{targetUid}" }, async (e) => {
   await Promise.all([counter(`users/${e.params.uid}`, "followingCount", 1), counter(`users/${e.params.targetUid}`, "followerCount", 1)]);
+  await evaluateLive(e.params.targetUid);
 });
 exports.onFollowDeleted = onDocumentDeleted({ ...FAST, document: "users/{uid}/following/{targetUid}" }, async (e) => {
   await Promise.all([counter(`users/${e.params.uid}`, "followingCount", -1), counter(`users/${e.params.targetUid}`, "followerCount", -1)]);
@@ -108,9 +115,43 @@ exports.refreshFeedCache = onSchedule({ ...FAST, schedule: "every 15 minutes", t
   await db.doc("feedCache/top").set({ items, updatedAt: FieldValue.serverTimestamp() });
 });
 
-// 7) Denúncia nova entra na fila de moderação organizada (nada é apagado).
+// 7) Live automática: 140 seguidores + 1000 curtidas + nenhuma denúncia
+//    libera a live sozinho e manda aviso para o usuário.
+async function notify(uid, title, body, type) {
+  await db.collection(`notifications/${uid}/items`).add({ title, body, type, read: false, createdAt: FieldValue.serverTimestamp() });
+}
+async function evaluateLive(uid) {
+  if (!uid) return;
+  const [userSnap, liveSnap, reports] = await Promise.all([
+    db.doc(`users/${uid}`).get(), db.doc(`liveAccess/${uid}`).get(),
+    db.collection("reports").where("targetOwnerUid", "==", uid).limit(1).get(),
+  ]);
+  if (!userSnap.exists) return;
+  const u = userSnap.data(), already = liveSnap.exists && liveSnap.data().enabled === true;
+  const eligible = (u.followerCount || 0) >= 140 && (u.likeCount || 0) >= 1000 && reports.empty;
+  if (eligible && !already) {
+    await db.doc(`liveAccess/${uid}`).set({ uid, enabled: true, status: "released", followerCount: u.followerCount || 0, likeCount: u.likeCount || 0, reportCount: 0, releasedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    await notify(uid, "Sua live foi liberada! 🎉", "Você alcançou 140 seguidores, 1000 curtidas e nenhuma denúncia. Agora você já pode fazer live no Via Láxia.", "live_released");
+    logger.info("live liberada", { uid });
+  } else if (!eligible && already && !reports.empty) {
+    await db.doc(`liveAccess/${uid}`).set({ enabled: false, status: "pending_review", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    await notify(uid, "Live em revisão", "Recebemos uma denúncia e sua live ficou em revisão até a equipe conferir.", "live_review");
+  }
+}
+exports.onUserUpdatedLive = onDocumentUpdated({ ...FAST, document: "users/{uid}" }, (e) => evaluateLive(e.params.uid));
+exports.checkLiveEligibility = onCall(FAST, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Entre na sua conta.");
+  await evaluateLive(request.auth.uid);
+  const snap = await db.doc(`liveAccess/${request.auth.uid}`).get();
+  return snap.exists ? snap.data() : { enabled: false, status: "not_released" };
+});
+
+// 8) Denúncia nova entra na fila de moderação organizada (nada é apagado)
+//    e a live do denunciado fica em revisão.
 exports.onReportCreated = onDocumentCreated({ ...FAST, document: "reports/{reportId}" }, async (event) => {
-  await db.doc(`moderationQueue/${event.params.reportId}`).set({ ...event.data.data(), queuedAt: FieldValue.serverTimestamp() }, { merge: true });
+  const r = event.data.data();
+  await db.doc(`moderationQueue/${event.params.reportId}`).set({ ...r, queuedAt: FieldValue.serverTimestamp() }, { merge: true });
+  if (r.targetOwnerUid) await evaluateLive(r.targetOwnerUid);
 });
 
 // 8) Saúde da máquina: responde rápido se está tudo ligado.
