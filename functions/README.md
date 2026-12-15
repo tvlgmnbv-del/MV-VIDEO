@@ -31,3 +31,6 @@ firebase deploy --only functions --project mv-video-d3ed0
 - `evaluateLive` — com 140 seguidores, 1000 curtidas e nenhuma denúncia,
   libera a live automaticamente (`liveAccess/{uid}`), manda aviso em
   `notifications/{uid}/items`; denúncia nova deixa a live em revisão.
+- `registerDeviceToken` + `onVideoNotify` — aviso FCM para todos os celulares
+  com Via Láxia (tópico `via-laxia-videos`) falando quem publicou o vídeo.
+  O aplicativo precisa registrar o token FCM ao abrir/logar para receber.

@@ -8,6 +8,7 @@ const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { beforeUserCreated } = require("firebase-functions/v2/identity");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { getMessaging } = require("firebase-admin/messaging");
 const logger = require("firebase-functions/logger");
 
 initializeApp();
@@ -119,6 +120,9 @@ exports.refreshFeedCache = onSchedule({ ...FAST, schedule: "every 15 minutes", t
 //    libera a live sozinho e manda aviso para o usuário.
 async function notify(uid, title, body, type) {
   await db.collection(`notifications/${uid}/items`).add({ title, body, type, read: false, createdAt: FieldValue.serverTimestamp() });
+  const t = await db.doc(`fcmTokens/${uid}`).get().catch(() => null);
+  const tokensList = t && t.exists ? (t.data().tokens || []) : [];
+  if (tokensList.length) await getMessaging().sendEachForMulticast({ tokens: tokensList, notification: { title, body }, data: { type }, android: { priority: "high" } }).catch(() => {});
 }
 async function evaluateLive(uid) {
   if (!uid) return;
@@ -154,7 +158,39 @@ exports.onReportCreated = onDocumentCreated({ ...FAST, document: "reports/{repor
   if (r.targetOwnerUid) await evaluateLive(r.targetOwnerUid);
 });
 
-// 8) Saúde da máquina: responde rápido se está tudo ligado.
+// 9) Aviso automático tipo Mercado Livre: alguém publicou vídeo, todos os
+//    celulares com Via Láxia recebem aviso falando quem publicou (FCM).
+const VIDEO_TOPIC = "via-laxia-videos";
+exports.registerDeviceToken = onCall(FAST, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Entre na sua conta.");
+  const token = String(request.data?.token || "");
+  if (!token) throw new HttpsError("invalid-argument", "Falta o token do aparelho.");
+  await db.doc(`fcmTokens/${request.auth.uid}`).set({ uid: request.auth.uid, tokens: FieldValue.arrayUnion(token), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  await getMessaging().subscribeToTopic([token], VIDEO_TOPIC).catch((e) => logger.warn("subscribe falhou", e));
+  return { ok: true, topic: VIDEO_TOPIC };
+});
+async function pushNewVideo(id, v) {
+  const idxRef = db.doc(`videoIndex/${id}`), idx = await idxRef.get();
+  if (idx.exists && idx.data().notifiedAt) return; // um aviso só por vídeo
+  const who = v.ownerName || v.ownerUsername || "Alguém";
+  await getMessaging().send({
+    topic: VIDEO_TOPIC,
+    notification: { title: "Via Láxia 📲", body: `${who} publicou um vídeo novo: ${v.title || "assista agora"}` },
+    data: { type: "new_video", videoId: id, ownerUid: v.ownerUid || "" },
+    android: { priority: "high", notification: { channelId: "via_laxia_videos", sound: "default" } },
+  }).catch((e) => logger.warn("push falhou", e));
+  await idxRef.set({ notifiedAt: FieldValue.serverTimestamp() }, { merge: true });
+}
+exports.onVideoNotify = onDocumentCreated({ ...WARM, document: "videos/{videoId}" }, async (event) => {
+  const v = event.data.data();
+  if (v.visibility === "public") await pushNewVideo(event.params.videoId, v);
+});
+exports.onVideoApprovedNotify = onDocumentUpdated({ ...FAST, document: "videos/{videoId}" }, async (event) => {
+  const before = event.data.before.data(), after = event.data.after.data();
+  if (before.status !== "approved" && after.status === "approved" && after.visibility === "public") await pushNewVideo(event.params.videoId, after);
+});
+
+// 10) Saúde da máquina: responde rápido se está tudo ligado.
 exports.health = onRequest({ ...WARM, cors: true }, async (req, res) => {
   await db.doc("config/appUpdate").get();
   res.json({ ok: true, app: "Via Láxia", functions: "potencia-integral", time: new Date().toISOString() });
