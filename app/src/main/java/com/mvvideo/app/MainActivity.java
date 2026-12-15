@@ -284,6 +284,13 @@ public class MainActivity extends Activity {
             showPeopleList(AccountSync.currentUid(), ownName, true);
         });
         findViewById(R.id.tab_search).setOnClickListener(v -> showSearch());
+        // Topo só com a lupa: Local, Live, Shopping, Seguindo e
+        // Seguidores removidos da barra de cima (pedido de Marco).
+        for (int tabId : new int[]{R.id.tab_local, R.id.tab_live,
+                R.id.tab_shop, R.id.tab_following, R.id.tab_followers}) {
+            View tab = findViewById(tabId);
+            if (tab != null) tab.setVisibility(View.GONE);
+        }
         handleProfileIntent(getIntent());
         handleEmailLinkIntent(getIntent());
         watchConnectivity();

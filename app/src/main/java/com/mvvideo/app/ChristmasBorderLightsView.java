@@ -141,9 +141,9 @@ public class ChristmasBorderLightsView extends View {
         if (width <= 0 || height <= 0) return;
 
         float inset = dp(6);
-        float spacing = dp(14);
-        float radius = dp(3.2f);
-        float glowRadius = dp(10);
+        float spacing = dp(22); // menor e mais afastado, tamanho original
+        float radius = dp(2.2f);
+        float glowRadius = dp(8); // brilha muito, mas menor
 
         // Lã colorida ao redor do pisca-pisca, como na vida real:
         // bolinhas macias e sobrepostas abraçando o fio.
@@ -169,8 +169,8 @@ public class ChristmasBorderLightsView extends View {
     }
 
     private void drawWool(Canvas canvas, int width, int height, float inset) {
-        float step = dp(9);
-        float r = dp(5.5f);
+        float step = dp(14);
+        float r = dp(3.5f);
         int i = 0;
         for (float x = inset; x <= width - inset + 1; x += step, i++) {
             float wave = (float) Math.sin((x / dp(18)) + phase) * dp(2);
