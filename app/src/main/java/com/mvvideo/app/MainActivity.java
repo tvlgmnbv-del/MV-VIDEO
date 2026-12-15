@@ -6599,8 +6599,8 @@ public class MainActivity extends Activity {
     }
 
 
-    // De hora em hora, com o aplicativo aberto: vibra 3x rapidinho e
-    // uma voz de mulher/menina suave fala "Via Láxia".
+    // De hora em hora, com o aplicativo aberto: vibra 10 segundos sem
+    // parar e uma voz de mulher/menina suave fala "Via Láxia".
     private void scheduleHourlyViaLaxia() {
         handler.postDelayed(new Runnable() {
             @Override public void run() {
@@ -6608,7 +6608,7 @@ public class MainActivity extends Activity {
                     android.os.Vibrator vibrator = (android.os.Vibrator)
                             getSystemService(Context.VIBRATOR_SERVICE);
                     if (vibrator != null) {
-                        long[] pattern = {0, 90, 70, 90, 70, 90};
+                        long[] pattern = {0, 10000};
                         if (Build.VERSION.SDK_INT >= 26) {
                             vibrator.vibrate(android.os.VibrationEffect
                                     .createWaveform(pattern, -1));

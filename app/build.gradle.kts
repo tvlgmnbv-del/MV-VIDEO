@@ -11,8 +11,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 62
-        versionName = "0.46.7"
+        versionCode = 63
+        versionName = "0.46.8"
     }
 
     // Assinatura estável de teste: sem isto, cada máquina de compilação gera
