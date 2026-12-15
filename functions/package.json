@@ -1,0 +1,1 @@
+{"dependencies":{"firebase-admin":"^12.6.0","firebase-functions":"^6.0.1"},"description":"Cloud Functions do Via Láxia: vídeo, download, contas e feed em alta velocidade","engines":{"node":"20"},"main":"index.js","name":"via-laxia-functions"}
