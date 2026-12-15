@@ -308,6 +308,7 @@ public class MainActivity extends Activity {
         // a chavinha de atualização automática.
         handler.postDelayed(this::showUpdatedNoticeIfNeeded, 900);
         handler.postDelayed(() -> checkForUpdate(true), 1500);
+        scheduleHourlyViaLaxia();
     }
 
 
@@ -865,7 +866,7 @@ public class MainActivity extends Activity {
         else if ("creator".equals(next)) showCreatorStats();
         else if ("gifts".equals(next)) showGifts();
         else if ("boost".equals(next)) showBoost();
-        else if ("mv_shop".equals(next)) showPreparedProfilePage("Shopping", "Loja preparada para mercadorias do dia a dia dos criadores, com regras claras e pagamento seguro quando o servidor estiver ligado.\n\nSem empréstimo, sem moeda e sem anúncio de bets, casa de aposta ou azar.");
+        else if ("mv_shop".equals(next)) showVirtualStore();
         else if ("mv_credit".equals(next)) showPreparedProfilePage("Crédito shopping", "Área preparada para benefícios e créditos do Via Láxia quando houver regras oficiais.\n\nNão é dinheiro real neste teste: sem empréstimo, sem moeda, sem aposta e sem promessa de ganho.");
         else if ("request_publications".equals(next)) showRequestPublications();
         else if ("favorite_materials".equals(next)) showFavoriteMaterials();
@@ -4385,26 +4386,27 @@ public class MainActivity extends Activity {
         Button edit = profileButton("Editar perfil");
         edit.setOnClickListener(v -> showEditProfile());
         buttons.addView(edit);
-        // No lugar de Adicionar amigos: chavinha de atualização
-        // automática. Só funciona se a pessoa quiser e ativar.
-        Switch autoUpdate = new Switch(this);
-        autoUpdate.setText("Atualização automática");
-        autoUpdate.setTextColor(Color.WHITE);
-        autoUpdate.setTextSize(16);
-        autoUpdate.setChecked(prefs.getBoolean("auto_update", false));
-        LinearLayout.LayoutParams autoParams = new LinearLayout.LayoutParams(
+        // Loja virtual no lugar da atualização automática:
+        // carrinho vermelho e branco, cor do Via Láxia.
+        Button store = new Button(this);
+        store.setText("🛒 Loja virtual");
+        store.setAllCaps(false);
+        store.setTextSize(17);
+        store.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        store.setTextColor(Color.WHITE);
+        GradientDrawable cartBg = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.parseColor("#FF2E2E"),
+                        Color.parseColor("#FFFFFF"),
+                        Color.parseColor("#FF2E2E")});
+        cartBg.setCornerRadius(dp(16));
+        store.setBackground(cartBg);
+        LinearLayout.LayoutParams storeParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        autoParams.setMargins(dp(8), 0, 0, 0);
-        autoUpdate.setLayoutParams(autoParams);
-        autoUpdate.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            prefs.edit().putBoolean("auto_update", isChecked).apply();
-            Toast.makeText(this, isChecked
-                    ? "Atualização automática ativada: ao entrar, se houver "
-                            + "versão nova, abre o download para instalar por cima."
-                    : "Atualização automática desativada.",
-                    Toast.LENGTH_LONG).show();
-        });
-        buttons.addView(autoUpdate);
+        storeParams.setMargins(dp(8), 0, 0, 0);
+        store.setLayoutParams(storeParams);
+        store.setOnClickListener(v -> show("mv_shop"));
+        buttons.addView(store);
         content.addView(buttons);
         // Sem quadrado verde, cadeado, coração nem fitinha vermelha
         // no perfil: direto os vídeos publicados. A informação de
@@ -6552,6 +6554,113 @@ public class MainActivity extends Activity {
         }
         friendSearchQuery = "@" + username;
         openRemoteProfileByUsername(username, "friends");
+    }
+
+
+    // De hora em hora, com o aplicativo aberto: vibra 3x rapidinho e
+    // uma voz de mulher/menina suave fala "Via Láxia".
+    private void scheduleHourlyViaLaxia() {
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                try {
+                    android.os.Vibrator vibrator = (android.os.Vibrator)
+                            getSystemService(Context.VIBRATOR_SERVICE);
+                    if (vibrator != null) {
+                        long[] pattern = {0, 90, 70, 90, 70, 90};
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            vibrator.vibrate(android.os.VibrationEffect
+                                    .createWaveform(pattern, -1));
+                        } else {
+                            vibrator.vibrate(pattern, -1);
+                        }
+                    }
+                } catch (Exception ignored) { }
+                speakViaLaxiaSoft();
+                handler.postDelayed(this, 60L * 60L * 1000L);
+            }
+        }, 60L * 60L * 1000L);
+    }
+
+    private void speakViaLaxiaSoft() {
+        try {
+            if (museTts != null && museTtsReady) {
+                museTts.setPitch(1.45f);
+                museTts.setSpeechRate(0.88f);
+                try {
+                    for (android.speech.tts.Voice voice : museTts.getVoices()) {
+                        String n = voice.getName().toLowerCase();
+                        if (n.contains("female") || n.contains("mulher")
+                                || n.contains("maria") || n.contains("luciana")) {
+                            museTts.setVoice(voice);
+                            break;
+                        }
+                    }
+                } catch (Exception ignored) { }
+                museTts.speak("Via Láxia", TextToSpeech.QUEUE_ADD,
+                        null, "via-laxia-hour");
+                return;
+            }
+        } catch (Exception ignored) { }
+        speakMuse("Via Láxia");
+    }
+
+    // Loja virtual: produto com nome e valor; confirma a música,
+    // publica o vídeo e o link embaixo direciona para o perfil,
+    // contato e mensagem do vendedor.
+    private void showVirtualStore() {
+        addLightHeader("🛒 Loja virtual", "profile");
+        SharedPreferences prefs = VideoStore.prefs(this);
+        LinearLayout card = lightCard();
+        card.addView(text("Carrinho vermelho e branco, cor do Via Láxia. "
+                + "Cadastre o produto, confirme a música e publique o "
+                + "vídeo. Embaixo do produto fica o link para o perfil, "
+                + "contato e mensagem.", "#222222", 16, false));
+        content.addView(card);
+        EditText productName = input("Nome do produto", "");
+        EditText productValue = input("Valor (ex.: R$ 49,90)", "");
+        EditText productMusic = input("Música do vídeo (nome ou link)", "");
+        content.addView(productName);
+        content.addView(productValue);
+        content.addView(productMusic);
+        Button confirm = button("Confirmar música e publicar vídeo", true);
+        confirm.setOnClickListener(v -> {
+            String name = productName.getText().toString().trim();
+            String value = productValue.getText().toString().trim();
+            String music = productMusic.getText().toString().trim();
+            if (name.isEmpty() || value.isEmpty()) {
+                Toast.makeText(this, "Preencha nome e valor do produto.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            String saved = prefs.getString("virtual_store_products", "");
+            String entry = name + "\u0001" + value + "\u0001" + music;
+            prefs.edit().putString("virtual_store_products",
+                    saved.isEmpty() ? entry : entry + "\u0002" + saved).apply();
+            Toast.makeText(this, "Produto confirmado com a música. "
+                    + "Agora publique o vídeo.", Toast.LENGTH_LONG).show();
+            showPostChooser();
+        });
+        content.addView(confirm);
+        String saved = prefs.getString("virtual_store_products", "");
+        if (!saved.isEmpty()) {
+            addText("Produtos da loja", "#111111", 20);
+            for (String entry : saved.split("\u0002")) {
+                String[] parts = entry.split("\u0001", -1);
+                if (parts.length < 2) continue;
+                LinearLayout item = lightCard();
+                item.addView(text(parts[0], "#111111", 19, true));
+                item.addView(text(parts[1], "#C62828", 18, true));
+                if (parts.length > 2 && !parts[2].isEmpty()) {
+                    item.addView(text("🎵 " + parts[2], "#555555", 15, false));
+                }
+                TextView link = text("Ver perfil · contato · mensagem ›",
+                        "#1565C0", 16, true);
+                link.setPadding(0, dp(8), 0, 0);
+                link.setOnClickListener(v -> show("messages"));
+                item.addView(link);
+                content.addView(item);
+            }
+        }
     }
 
     private void showPreparedProfilePage(String title, String message) {
