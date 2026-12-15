@@ -2458,17 +2458,16 @@ public class MainActivity extends Activity {
         int likeCount = realLikes != null ? realLikes
                 : video.baseLikes + (liked ? 1 : 0);
         actions.addView(actionButton(liked ? "♥" : "♡", formatCount(likeCount), liked ? "#FF2E4D" : "#FFFFFF", v -> {
-            // Curtir é permanente: clicar de novo não descurte, só solta
-            // coraçõezinhos rosa, azul, vermelho e violeta na tela.
-            boolean alreadyLiked = VideoStore.isLiked(this, video.id);
-            boolean next = VideoStore.likePermanently(this, video.id);
-            if (alreadyLiked) {
-                burstHearts(page);
-                return;
+            // Curtir e descurtir: tocar no coração curte, tocar de novo
+            // descurte. Só solta os coraçõezinhos quando curte.
+            boolean next = VideoStore.toggleLike(this, video.id);
+            Integer knownLikes = remoteLikeCounts.get(video.id);
+            if (knownLikes != null) {
+                remoteLikeCounts.put(video.id,
+                        Math.max(0, knownLikes + (next ? 1 : -1)));
             }
             renderFeedItem(video);
-            // Uma explosão só, na página nova (a antiga já saiu da tela).
-            burstHearts(currentFeedPage);
+            if (next) burstHearts(currentFeedPage);
             // Vídeo real registrado no servidor: curtida cruza para o dono
             // em até 25 segundos e aparece no painel dele com coração.
             boolean realVideo = video.remote
@@ -2489,6 +2488,11 @@ public class MainActivity extends Activity {
                     }
                     @Override public void onError(String message) {
                         VideoStore.toggleLike(MainActivity.this, video.id);
+                        Integer currentLikes = remoteLikeCounts.get(video.id);
+                        if (knownLikes != null && currentLikes != null) {
+                            remoteLikeCounts.put(video.id, Math.max(0,
+                                    currentLikes + (next ? -1 : 1)));
+                        }
                         Toast.makeText(MainActivity.this, message,
                                 Toast.LENGTH_LONG).show();
                         if ("home".equals(section)) renderFeedItem(video);
@@ -2718,7 +2722,7 @@ public class MainActivity extends Activity {
     }
 
 
-    // Clicar no coração (de novo também, sem descurtir) solta milhares
+    // Curtir no coração solta milhares
     // de corações coloridos por 5 segundos, em aurora ilustrativa única.
     // Uma só View no Canvas, otimizada para não travar o celular.
     private void burstHearts(FrameLayout page) {
@@ -6412,26 +6416,41 @@ public class MainActivity extends Activity {
     // Data de nascimento real: dia, mês e ano de verdade (15/58/2008 não
     // passa). Calendar com setLenient(false) só valida ao ler o tempo, por
     // isso getTimeInMillis() é chamado de propósito aqui.
+    // Aceita a data junta sem barra (18092000) e também com barra
+    // (18/09/2000). Devolve {dia, mês, ano} ou null se não der para ler.
+    private int[] birthDateParts(String value) {
+        if (value == null) return null;
+        String cleanValue = value.trim();
+        try {
+            if (cleanValue.matches("\\d{8}")) {
+                return new int[]{
+                        Integer.parseInt(cleanValue.substring(0, 2)),
+                        Integer.parseInt(cleanValue.substring(2, 4)),
+                        Integer.parseInt(cleanValue.substring(4, 8))};
+            }
+            String[] parts = cleanValue.split("/", -1);
+            if (parts.length != 3
+                    || parts[0].trim().length() > 2
+                    || parts[1].trim().length() > 2
+                    || parts[2].trim().length() != 4) return null;
+            return new int[]{
+                    Integer.parseInt(parts[0].trim()),
+                    Integer.parseInt(parts[1].trim()),
+                    Integer.parseInt(parts[2].trim())};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     private String birthDateError(String value) {
         String cleanValue = value == null ? "" : value.trim();
-        String[] parts = cleanValue.split("/", -1);
-        if (parts.length != 3) {
-            return "Data de nascimento inválida. Escreva dia/mês/ano, ex.: 12/12/1990.";
+        int[] parts = birthDateParts(cleanValue);
+        if (parts == null) {
+            return "Data de nascimento inválida. Escreva tudo junto, ex.: 18092000, ou com barra 18/09/2000.";
         }
-        int day;
-        int month;
-        int year;
-        try {
-            if (parts[0].trim().length() > 2 || parts[1].trim().length() > 2
-                    || parts[2].trim().length() != 4) {
-                return "Data de nascimento inválida. Escreva dia/mês/ano, ex.: 12/12/1990.";
-            }
-            day = Integer.parseInt(parts[0].trim());
-            month = Integer.parseInt(parts[1].trim());
-            year = Integer.parseInt(parts[2].trim());
-        } catch (NumberFormatException e) {
-            return "Data de nascimento inválida. Use só números: dia/mês/ano, ex.: 12/12/1990.";
-        }
+        int day = parts[0];
+        int month = parts[1];
+        int year = parts[2];
         if (month < 1 || month > 12) {
             return "Mês inválido: o mês vai de 01 a 12. Confira a data de nascimento.";
         }
@@ -6463,25 +6482,19 @@ public class MainActivity extends Activity {
     }
 
     private String normalizedBirthDate(String value) {
-        String[] parts = value.trim().split("/", -1);
-        if (parts.length != 3) return value.trim();
-        try {
-            int day = Integer.parseInt(parts[0].trim());
-            int month = Integer.parseInt(parts[1].trim());
-            int year = Integer.parseInt(parts[2].trim());
-            return String.format(Locale.ROOT, "%02d/%02d/%04d", day, month, year);
-        } catch (NumberFormatException e) {
-            return value.trim();
-        }
+        int[] parts = birthDateParts(value);
+        if (parts == null) return value == null ? "" : value.trim();
+        return String.format(Locale.ROOT, "%02d/%02d/%04d",
+                parts[0], parts[1], parts[2]);
     }
 
     private int ageFromBirthDate(String value) {
         try {
-            String[] parts = value.trim().split("/", -1);
-            if (parts.length != 3) return -1;
-            int day = Integer.parseInt(parts[0].trim());
-            int month = Integer.parseInt(parts[1].trim());
-            int year = Integer.parseInt(parts[2].trim());
+            int[] parts = birthDateParts(value);
+            if (parts == null) return -1;
+            int day = parts[0];
+            int month = parts[1];
+            int year = parts[2];
             if (day < 1 || day > 31 || month < 1 || month > 12) return -1;
             java.util.Calendar birth = java.util.Calendar.getInstance();
             birth.clear();
@@ -6521,9 +6534,9 @@ public class MainActivity extends Activity {
             suggestedUsername = "@" + ProfileStore.usernameForOwner(suggestedName);
         }
         EditText usernameInput = input("Apelido/@, ex.: @meunome", suggestedUsername);
-        EditText birthDateInput = input("Data de nascimento, ex.: 12/12/1990",
+        EditText birthDateInput = input("Data de nascimento, ex.: 18092000",
                 prefs.getString("profile_birth_date", ""));
-        birthDateInput.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE);
+        birthDateInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         content.addView(nameInput);
         content.addView(usernameInput);
         content.addView(birthDateInput);
