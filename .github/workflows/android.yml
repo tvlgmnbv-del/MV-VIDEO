@@ -9,6 +9,11 @@ on:
 permissions:
   contents: write
 
+# Evita duas compilações ao mesmo tempo gerarem chaves diferentes.
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-debug-apk:
     name: Compilar APK de teste
@@ -17,12 +22,92 @@ jobs:
     steps:
       - name: Baixar o código
         uses: actions/checkout@v4
+        with:
+          # Necessário para guardar de volta a nova chave criptografada.
+          persist-credentials: true
+          fetch-depth: 0
 
       - name: Preparar Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      # Nova assinatura estável do Via Láxia.
+      # A chave pura nunca entra no repositório: só a cópia criptografada
+      # com a senha guardada no segredo VIA_LAXIA_KEYSTORE_PASSWORD.
+      # Sem a senha ou sem a chave, a compilação para aqui, para nunca
+      # publicar APK com assinatura debug aleatória do servidor.
+      - name: Preparar nova chave de assinatura estável
+        env:
+          VIA_LAXIA_KEYSTORE_PASSWORD: ${{ secrets.VIA_LAXIA_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VIA_LAXIA_KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Segredo VIA_LAXIA_KEYSTORE_PASSWORD vazio ou ausente. Compilação interrompida para não publicar assinatura debug."
+            exit 1
+          fi
+          if [ "${#VIA_LAXIA_KEYSTORE_PASSWORD}" -lt 6 ]; then
+            echo "::error::A senha da chave precisa ter pelo menos 6 caracteres."
+            exit 1
+          fi
+
+          ENC_FILE="signing/via-laxia-new.keystore.enc.b64"
+          KEYSTORE_FILE="$RUNNER_TEMP/via-laxia-new.keystore"
+          rm -f "$KEYSTORE_FILE"
+
+          if [ -f "$ENC_FILE" ]; then
+            echo "Restaurando a chave de assinatura já guardada (criptografada)."
+            base64 -d "$ENC_FILE" > "$RUNNER_TEMP/via-laxia-new.keystore.enc"
+            openssl enc -d -aes-256-cbc -pbkdf2 -salt \
+              -in "$RUNNER_TEMP/via-laxia-new.keystore.enc" \
+              -out "$KEYSTORE_FILE" \
+              -pass env:VIA_LAXIA_KEYSTORE_PASSWORD
+            rm -f "$RUNNER_TEMP/via-laxia-new.keystore.enc"
+          else
+            if [ "$GITHUB_EVENT_NAME" = "pull_request" ] || [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::A nova chave ainda não foi criada na main. Compilação interrompida."
+              exit 1
+            fi
+            echo "Gerando a nova chave de assinatura estável do Via Láxia."
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -alias via-laxia-test \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass:env VIA_LAXIA_KEYSTORE_PASSWORD \
+              -keypass:env VIA_LAXIA_KEYSTORE_PASSWORD \
+              -dname "CN=Via Laxia, OU=Teste, O=Marco Lopes, L=Brasil, ST=Brasil, C=BR"
+
+            mkdir -p signing
+            openssl enc -aes-256-cbc -pbkdf2 -salt \
+              -in "$KEYSTORE_FILE" \
+              -out "$RUNNER_TEMP/via-laxia-new.keystore.enc" \
+              -pass env:VIA_LAXIA_KEYSTORE_PASSWORD
+            base64 -w 76 "$RUNNER_TEMP/via-laxia-new.keystore.enc" > "$ENC_FILE"
+            rm -f "$RUNNER_TEMP/via-laxia-new.keystore.enc"
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$ENC_FILE"
+            git commit -m "Via Láxia - guardar nova chave de assinatura criptografada [skip ci]"
+            if ! git push origin HEAD:main; then
+              echo "Push da chave recusado; atualizando a main e tentando de novo."
+              git pull --rebase origin main
+              git push origin HEAD:main
+            fi
+            echo "Nova chave guardada criptografada em $ENC_FILE."
+          fi
+
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Chave de assinatura não encontrada após a preparação."
+            exit 1
+          fi
+          keytool -list \
+            -keystore "$KEYSTORE_FILE" \
+            -alias via-laxia-test \
+            -storepass:env VIA_LAXIA_KEYSTORE_PASSWORD > /dev/null
+          echo "Chave de assinatura pronta (alias via-laxia-test)."
 
       - name: Instalar plataforma Android 35
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
@@ -39,7 +124,24 @@ jobs:
           fi
 
       - name: Compilar APK de teste
-        run: gradle :app:assembleDebug --stacktrace
+        env:
+          VIA_LAXIA_KEYSTORE: ${{ runner.temp }}/via-laxia-new.keystore
+          VIA_LAXIA_KEYSTORE_PASSWORD: ${{ secrets.VIA_LAXIA_KEYSTORE_PASSWORD }}
+          VIA_LAXIA_KEY_ALIAS: via-laxia-test
+          VIA_LAXIA_KEY_PASSWORD: ${{ secrets.VIA_LAXIA_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VIA_LAXIA_KEYSTORE_PASSWORD:-}" ] || [ ! -s "$VIA_LAXIA_KEYSTORE" ]; then
+            echo "::error::Assinatura estável indisponível. Compilação interrompida."
+            exit 1
+          fi
+          gradle :app:assembleDebug --stacktrace
+
+      - name: Conferir assinatura do APK
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs \
+            app/build/outputs/apk/debug/app-debug.apk
 
       - name: Guardar APK para baixar
         uses: actions/upload-artifact@v4
