@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mv_black">#2B1A12</color>
+    <color name="mv_red">#1E7A46</color>
+    <color name="mv_aquamarine">#D9C2A3</color>
+    <color name="mv_alexandrite">#556B2F</color>
+    <color name="mv_white">#F5E9DC</color>
+    <color name="via_dark_brown">#2B1A12</color>
+    <color name="via_camera_green">#1E7A46</color>
+    <color name="via_olive">#556B2F</color>
+    <color name="via_beige">#D9C2A3</color>
+    <color name="via_cream">#F5E9DC</color>
+    <color name="via_light_blue">#A9D6E8</color>
+</resources>

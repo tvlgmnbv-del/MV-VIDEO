@@ -1,0 +1,8179 @@
+package com.mvvideo.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.ContentUris;
+import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaMuxer;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.ContactsContract;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.speech.RecognizerIntent;
+import android.speech.tts.TextToSpeech;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.WindowInsets;
+import android.util.TypedValue;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.SeekBar;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.VideoView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Locale;
+import java.util.Random;
+
+import com.google.firebase.firestore.ListenerRegistration;
+
+public class MainActivity extends Activity {
+    private static final int REQ_PHOTO = 41;
+    private static final int REQ_PERMISSION = 42;
+    private static final int REQ_CONTACTS = 43;
+    private static final int REQ_QR_CAMERA = 44;
+    private static final int REQ_FACE_VERIFICATION = 45;
+    private static final int REQ_AUDIO = 46;
+    private static final int REQ_CHAT_GALLERY = 47;
+    private static final int REQ_SEARCH_VOICE = 48;
+    private static final int REQ_SEARCH_MIC_PERMISSION = 49;
+    private static final int REQ_CHAT_VOICE = 50;
+    private EditText chatVoiceInput;
+    private TextToSpeech museTts;
+    private boolean museTtsReady = false;
+    private String museTtsPending = "";
+    private boolean faceVerificationOpen;
+    private String facePendingContinuedUid = "";
+
+    private FrameLayout feedContainer;
+    private FrameLayout currentFeedPage;
+    private ScrollView contentScroll;
+    private LinearLayout content;
+    private View topTabs;
+    private View categoryTabs;
+    private View searchBar;
+    private EditText searchInput;
+    private boolean searchBarOpen = false;
+    private TextView navHome;
+    private TextView navGame;
+    private TextView navMessages;
+    private TextView navProfile;
+    private View bottomNav;
+    private int msgUnreadCount = 0;
+    private int notifUnreadCount = 0;
+    private String messagesTab = "chat";
+    private View playerButton;
+    private MediaPlayer localPlayer;
+    private String localPlayingTitle = "";
+    private String localPlayingArtist = "";
+    private boolean localPlayerPaused = false;
+    private final List<Uri> localSongUris = new ArrayList<>();
+    private final List<String[]> localSongInfos = new ArrayList<>();
+    private int localSongIndex = -1;
+    private SeekBar playerSeekBar;
+    private TextView playerTimeCurrent;
+    private TextView playerTimeTotal;
+    private PlayerDiscView playerDisc;
+    private EqualizerBarsView playerEqualizer;
+    private boolean playerTickRunning = false;
+    private ListenerRegistration unreadListener;
+    private ListenerRegistration newVideosListener;
+    private String newVideosListenerUid = "";
+    private String unreadListenerUid = "";
+    private final List<ListenerRegistration> likesListeners = new ArrayList<>();
+    private String likesListenerUid = "";
+    private final Map<String, Integer> remoteLikeCounts = new LinkedHashMap<>();
+    private final List<ListenerRegistration> commentsListeners = new ArrayList<>();
+    private String commentsListenerUid = "";
+    private final Map<String, Integer> remoteCommentCounts = new LinkedHashMap<>();
+    private String section = "home";
+    private String feedTab = "for_you";
+    private String categoryFilter = "all";
+    private static final int FEED_PAGE_SIZE = 30;
+    private static final int EXAMPLE_CATALOG_SIZE = 240;
+    private final Set<String> seenFeedIds = new HashSet<>();
+    private int feedTotal = 0;
+    private ObjectAnimator coverAnimator;
+    private Runnable watermarkCycle;
+    private String searchQuery = "";
+    private String pendingVoiceSearch = "";
+    private List<VideoStore.VideoItem> feedItems = new ArrayList<>();
+    private int feedIndex = 0;
+    private boolean profileFeedMode = false;
+    private boolean userPausedVideo = false;
+    private String profileFeedReturn = "profile";
+    private VideoView currentVideoView;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Runnable gameTicker;
+    private int gameScore;
+    private int gameSeconds;
+    private boolean gameRunning;
+    private String profileTab = "videos";
+    private String selectedProfileOwner = "";
+    private String selectedProfileReturn = "home";
+    private String conversationOwner = "";
+    private String conversationUid = "";
+    private String conversationUsername = "";
+    private String conversationReturn = "messages";
+    private ListenerRegistration conversationListener;
+    private ListenerRegistration conversationListListener;
+    private String conversationListenerKey = "";
+    private String conversationListUid = "";
+    private List<RealMessages.Message> realMessages = new ArrayList<>();
+    private List<RealMessages.Conversation> realConversations = new ArrayList<>();
+    private final Map<String, PublicProfileSearch.PublicProfile> conversationProfiles =
+            new LinkedHashMap<>();
+    private String realConversationsMessage = "";
+    private boolean sendingMessage = false;
+    private ListenerRegistration followersListener;
+    private String followersListenerUid = "";
+    private List<RealFollows.Follower> myFollowers = new ArrayList<>();
+    private String myFollowersMessage = "";
+    private LinearLayout followersBox;
+    private long realFollowerCount = -1;
+    private long realFollowingCount = -1;
+    private String realCountsUid = "";
+    private Boolean remoteFollowingState = null;
+    private String remoteFollowingUid = "";
+    private String friendSearchQuery = "";
+    private List<PublicProfileSearch.PublicProfile> onlinePeople = new ArrayList<>();
+    private String onlinePeopleQuery = null;
+    private String onlinePeopleMessage = "";
+    private boolean onlinePeopleLoading = false;
+    private PublicProfileSearch.PublicProfile selectedRemoteProfile;
+    private List<VideoStore.VideoItem> selectedRemoteVideos = new ArrayList<>();
+    private String selectedRemoteVideosMessage = "";
+    private List<VideoStore.VideoItem> remoteVideos = new ArrayList<>();
+    private long remoteVideosFetchedAt = 0;
+    private String pendingProfileUsername = "";
+    private boolean ownProfileSyncTried = false;
+    private boolean profileSyncInFlight = false;
+    private String profileLoadTriedUid = "";
+    private int profileSyncRetryCount = 0;
+    private boolean profileSyncFailureShown = false;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private String creatorReturn = "profile";
+    private boolean showAgendaContacts = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        applySafeAreasAndResponsiveLayout();
+        feedContainer = findViewById(R.id.feed_container);
+        contentScroll = findViewById(R.id.content_scroll);
+        content = findViewById(R.id.content);
+        topTabs = findViewById(R.id.top_tabs_scroll);
+        categoryTabs = null; // sem fileira de categorias no topo
+        searchBar = findViewById(R.id.search_bar);
+        searchInput = findViewById(R.id.search_input);
+        findViewById(R.id.search_back).setOnClickListener(v -> closeSearchBar());
+        findViewById(R.id.search_go).setOnClickListener(v -> {
+            String typed = searchInput.getText().toString().trim();
+            closeSearchBar();
+            if (!typed.isEmpty()) runSearch(typed);
+        });
+        findViewById(R.id.search_mic).setOnClickListener(v -> {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
+                        REQ_SEARCH_MIC_PERMISSION);
+                Toast.makeText(this, "Permita o microfone para pesquisar "
+                        + "falando. Depois toque no 🎙 de novo.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            startVoiceSearch((TextView) v);
+        });
+        searchInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                String typed = searchInput.getText().toString().trim();
+                closeSearchBar();
+                if (!typed.isEmpty()) runSearch(typed);
+                return true;
+            }
+            return false;
+        });
+        navHome = findViewById(R.id.nav_home);
+        navGame = findViewById(R.id.nav_game);
+        navMessages = findViewById(R.id.nav_messages);
+        navProfile = findViewById(R.id.nav_profile);
+        bottomNav = findViewById(R.id.bottom_nav);
+        playerButton = findViewById(R.id.player_button);
+        if (playerButton != null) playerButton.setOnClickListener(v -> show("player"));
+
+        navHome.setOnClickListener(v -> { profileFeedMode = false; show("home"); });
+        navGame.setOnClickListener(v -> show("player"));
+        navMessages.setOnClickListener(v -> show("messages"));
+        navProfile.setOnClickListener(v -> show(localProfileReady() ? "profile" : "complete_profile"));
+        View reportButton = findViewById(R.id.nav_report);
+        if (reportButton != null) {
+            reportButton.setOnClickListener(v -> openReportWhatsApp());
+        }
+        findViewById(R.id.nav_post).setOnClickListener(v -> showPostChooser());
+        findViewById(R.id.tab_local).setOnClickListener(v -> setFeedTab("local"));
+        findViewById(R.id.tab_live).setOnClickListener(v -> setFeedTab("live"));
+        findViewById(R.id.tab_shop).setOnClickListener(v -> setFeedTab("shop"));
+        findViewById(R.id.tab_following).setOnClickListener(v -> setFeedTab("following"));
+        findViewById(R.id.tab_followers).setOnClickListener(v -> {
+            feedTab = "followers";
+            updateTopTabs();
+            String ownName = VideoStore.prefs(this).getString("profile_name", "");
+            showPeopleList(AccountSync.currentUid(), ownName, true);
+        });
+        findViewById(R.id.tab_search).setOnClickListener(v -> showSearch());
+        handleProfileIntent(getIntent());
+        handleEmailLinkIntent(getIntent());
+        watchConnectivity();
+        // Baixou, abriu, já vê os vídeos: sem login no início. A
+        // identidade segura é criada por trás, sem travar a entrada.
+        show("home");
+        ensureIdentityInBackground();
+        autoSyncProfile(false);
+        refreshRemoteVideos();
+        RemoteVideos.registerPendingLocal(this);
+        startFollowersListener();
+        startUnreadListener();
+        startLikesListener();
+        startCommentsListener();
+        startNewVideosListener();
+        Presence.heartbeat();
+        scheduleVideoRelease();
+        schedulePeriodicRefresh();
+        // Atualização automática só se a pessoa ativou a chavinha
+        // no perfil: havendo versão nova, abre a tela de download
+        // para instalar por cima. Desativada, nada acontece.
+        if (VideoStore.prefs(this).getBoolean("auto_update", false)) {
+            handler.postDelayed(() -> checkForUpdate(true), 1500);
+        }
+    }
+
+
+    // Telas grandes e pequenas, sem sobrepor relógio/bateria em cima
+    // nem os botões do sistema embaixo: o Android novo desenha o app
+    // atrás das barras do sistema, então aplicamos as margens seguras
+    // (status, navegação e recorte da câmera) na raiz. A barra
+    // inferior (Início, Player, +, Bate-papos, Denúncia, Perfil) fica
+    // inteira acima dos botões do sistema e o topo (Local, Live,
+    // Shopping, Seguindo, Seguidores, lupa) abaixo do relógio.
+    // Em tela grande o conteúdo centraliza com largura máxima legível;
+    // em tela pequena os textos da barra inferior encolhem sozinhos.
+    private void applySafeAreasAndResponsiveLayout() {
+        View root = findViewById(R.id.root_layout);
+        if (root != null) {
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                int left, top, right, bottom;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets bars = insets.getInsets(
+                            WindowInsets.Type.systemBars()
+                                    | WindowInsets.Type.displayCutout());
+                    left = bars.left; top = bars.top;
+                    right = bars.right; bottom = bars.bottom;
+                } else {
+                    left = insets.getSystemWindowInsetLeft();
+                    top = insets.getSystemWindowInsetTop();
+                    right = insets.getSystemWindowInsetRight();
+                    bottom = insets.getSystemWindowInsetBottom();
+                }
+                view.setPadding(left, top, right, bottom);
+                return insets;
+            });
+            root.requestApplyInsets();
+        }
+        float widthDp = getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density;
+        View contentView = findViewById(R.id.content);
+        if (contentView != null && widthDp > 720) {
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                    dp(720), ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.gravity = Gravity.CENTER_HORIZONTAL;
+            contentView.setLayoutParams(params);
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            int[] navIds = {R.id.nav_home, R.id.nav_game, R.id.nav_messages,
+                    R.id.nav_report, R.id.nav_profile};
+            for (int id : navIds) {
+                TextView nav = findViewById(id);
+                if (nav != null) {
+                    nav.setAutoSizeTextTypeUniformWithConfiguration(
+                            9, 14, 1, TypedValue.COMPLEX_UNIT_SP);
+                }
+            }
+        }
+    }
+
+    // Largura útil da tela em dp, para disco e botões do Player
+    // caberem em celular pequeno e aproveitarem tela grande.
+    private float screenWidthDp() {
+        return getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density;
+    }
+
+    // Atualização periódica curta: mensagem, seguidor, curtida e vídeo
+    // novo cruzam em até 25 segundos com internet e aplicativo aberto.
+    private void schedulePeriodicRefresh() {
+        handler.postDelayed(() -> {
+            refreshRemoteVideos();
+            // Todos os dados registrados vão automaticamente para o
+            // Firebase em até 30 segundos, sem esquecer nenhum.
+            autoSyncProfile(false);
+            RemoteVideos.registerPendingLocal(this);
+            startFollowersListener();
+            startUnreadListener();
+            startLikesListener();
+            startCommentsListener();
+            startNewVideosListener();
+            Presence.heartbeat();
+            schedulePeriodicRefresh();
+        }, 20_000L);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleProfileIntent(intent);
+        handleEmailLinkIntent(intent);
+        show("home");
+    }
+
+    // Link de entrada recebido por e-mail: confirma o e-mail, sem senha
+    // e sem verificação facial. Só digitar o e-mail não entra sozinho.
+    private void handleEmailLinkIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        handleEmailLink(intent.getData().toString(), "");
+    }
+
+    // Conclui a entrada pelo link do e-mail, tenha ele aberto direto no
+    // aplicativo ou sido colado pela pessoa dentro do Via Láxia.
+    private void handleEmailLink(String link, String typedEmail) {
+        if (!AccountSync.isEmailSignInLink(link)) {
+            Toast.makeText(this, "Esse link não é o link de entrada. "
+                    + "Copie o link azul do e-mail e cole aqui no aplicativo.",
+                    Toast.LENGTH_LONG).show();
+            show("home");
+            return;
+        }
+        Toast.makeText(this, "Confirmando seu e-mail e entrando...",
+                Toast.LENGTH_SHORT).show();
+        AccountSync.completeEmailSignInLink(this, link, typedEmail, new AccountSync.Callback() {
+            @Override public void onSuccess(String message) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                AccountSync.prepareLocalProfileForUid(
+                        MainActivity.this, AccountSync.currentUid());
+                ownProfileSyncTried = false;
+                AccountSync.loadProfile(MainActivity.this, new AccountSync.Callback() {
+                    @Override public void onSuccess(String syncMessage) {
+                        autoSyncProfile(true);
+                        startFollowersListener();
+                        show("home");
+                    }
+                    @Override public void onError(String syncMessage) {
+                        autoSyncProfile(false);
+                        startFollowersListener();
+                        show("home");
+                    }
+                });
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                show("account_login");
+            }
+        });
+    }
+
+    // Link vialaxia://perfil/@nome tocado fora do aplicativo (WhatsApp etc.).
+    private void handleProfileIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        String username = PublicProfileSearch.extractUsername(intent.getData().toString());
+        if (!username.isEmpty()) pendingProfileUsername = username;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (feedContainer != null && !"game".equals(section)) show(section);
+        if (AccountSync.isSignedIn()) {
+            AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
+        }
+        boolean syncedForMe = "synced".equals(
+                VideoStore.prefs(this).getString("profile_sync_state", ""))
+                && AccountSync.currentUid().equals(
+                        VideoStore.prefs(this).getString("profile_sync_uid", ""));
+        if (!syncedForMe) {
+            autoSyncProfile(false);
+        }
+        refreshRemoteVideos();
+        RemoteVideos.registerPendingLocal(this);
+        startFollowersListener();
+        startUnreadListener();
+        startLikesListener();
+        startCommentsListener();
+        startNewVideosListener();
+        Presence.heartbeat();
+        scheduleVideoRelease();
+    }
+
+    // Vídeos públicos aprovados do servidor entram no feed junto dos
+    // exemplos locais. Sem regras publicadas/sem internet, fica só local
+    // e a tela de Adicionar amigos avisa com clareza.
+    private void refreshRemoteVideos() {
+        if (!AccountSync.isSignedIn()) return;
+        long now = System.currentTimeMillis();
+        if (now - remoteVideosFetchedAt < 5_000) return;
+        remoteVideosFetchedAt = now;
+        RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
+            @Override public void onResult(List<VideoStore.VideoItem> videos) {
+                remoteVideos = videos;
+                if ("home".equals(section)) renderFeed();
+            }
+            @Override public void onError(String message) {
+                // Feed continua com exemplos/locais; aviso honesto fica em
+                // Adicionar amigos e no perfil da pessoa.
+            }
+        });
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (profileFeedMode && "home".equals(section)) show(profileFeedReturn);
+        else if ("conversation".equals(section)) show(conversationReturn);
+        else if ("public_profile".equals(section) || "remote_profile".equals(section)) show(selectedProfileReturn);
+        else if (isSettingsSubpage(section)) show("settings");
+        else if (isProfileMenuPage(section)) show("profile_menu");
+        else if ("settings".equals(section) || "profile_menu".equals(section) || "server".equals(section)
+                || "creator".equals(section) || "mv_shop".equals(section) || "mv_credit".equals(section)
+                || "friends".equals(section)) show("profile");
+        else if (!"home".equals(section)) show("home");
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopConversationListeners();
+        if (followersListener != null) followersListener.remove();
+        followersListener = null;
+        if (unreadListener != null) unreadListener.remove();
+        unreadListener = null;
+        if (newVideosListener != null) newVideosListener.remove();
+        newVideosListener = null;
+        for (ListenerRegistration registration : likesListeners) registration.remove();
+        likesListeners.clear();
+        for (ListenerRegistration registration : commentsListeners) registration.remove();
+        commentsListeners.clear();
+        stopLocalPlayer();
+        handler.removeCallbacksAndMessages(null);
+        try {
+            ConnectivityManager manager =
+                    (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (manager != null && networkCallback != null) {
+                manager.unregisterNetworkCallback(networkCallback);
+            }
+        } catch (Exception ignored) {
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        pauseCurrentVideo();
+        Presence.setOffline();
+    }
+
+    /**
+     * Sincronização automática do perfil: logo após entrar/criar conta, ao
+     * completar/editar o perfil, ao abrir o aplicativo e quando a internet
+     * volta. Não depende de tocar em "Sincronizar perfil agora" (o botão
+     * continua como caminho manual). Se as regras do Firestore ainda não
+     * foram publicadas, avisa com clareza uma vez e tenta de novo depois.
+     */
+    private void autoSyncProfile(boolean notify) {
+        if (!AccountSync.isSignedIn() || profileSyncInFlight) return;
+        // Nunca sincronizar nome/@ da conta anterior na conta atual.
+        AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
+        String username = VideoStore.prefs(this).getString("profile_username", "");
+        if (ProfileStore.usernameError(username, null) != null) {
+            // Primeira abertura depois de trocar de conta/atualizar: baixa
+            // o perfil que já existe no servidor antes de pedir completar.
+            String uid = AccountSync.currentUid();
+            if (!uid.equals(profileLoadTriedUid)) {
+                profileLoadTriedUid = uid;
+                AccountSync.loadProfile(this, new AccountSync.Callback() {
+                    @Override public void onSuccess(String message) {
+                        if (profileGatePassed()) {
+                            autoSyncProfile(false);
+                            show(section);
+                        }
+                    }
+                    @Override public void onError(String message) {
+                        // Sem perfil no servidor ainda: completar perfil resolve.
+                    }
+                });
+            }
+            return;
+        }
+        profileSyncInFlight = true;
+        AccountSync.syncProfile(this, new AccountSync.Callback() {
+            @Override public void onSuccess(String message) {
+                profileSyncInFlight = false;
+                boolean wasPending = profileSyncRetryCount > 0 || profileSyncFailureShown;
+                profileSyncRetryCount = 0;
+                profileSyncFailureShown = false;
+                handler.removeCallbacksAndMessages("profile_sync_retry");
+                if (notify || wasPending) {
+                    Toast.makeText(MainActivity.this,
+                            "Perfil sincronizado. Outra conta já pode achar você pelo nome ou @.",
+                            Toast.LENGTH_LONG).show();
+                }
+                if ("friends".equals(section)) show("friends");
+            }
+            @Override public void onError(String message) {
+                profileSyncInFlight = false;
+                profileSyncRetryCount++;
+                if (notify || !profileSyncFailureShown) {
+                    profileSyncFailureShown = true;
+                    Toast.makeText(MainActivity.this, message
+                            + " Vou tentar sincronizar de novo automaticamente.",
+                            Toast.LENGTH_LONG).show();
+                }
+                scheduleProfileSyncRetry();
+                if ("friends".equals(section)) show("friends");
+            }
+        });
+    }
+
+    private void scheduleProfileSyncRetry() {
+        handler.removeCallbacksAndMessages("profile_sync_retry");
+        // Novas tentativas rápidas: bem dentro de um minuto quando há internet.
+        long[] delays = {5_000L, 15_000L, 30_000L, 60_000L, 120_000L, 300_000L};
+        long delay = delays[Math.min(profileSyncRetryCount - 1, delays.length - 1)];
+        handler.postAtTime(() -> autoSyncProfile(false),
+                "profile_sync_retry", android.os.SystemClock.uptimeMillis() + delay);
+    }
+
+    private void watchConnectivity() {
+        try {
+            ConnectivityManager manager =
+                    (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (manager == null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    handler.post(() -> {
+                        // Internet voltou: sincroniza perfil e vídeos pendentes.
+                        profileSyncRetryCount = 0;
+                        autoSyncProfile(false);
+                        remoteVideosFetchedAt = 0;
+                        refreshRemoteVideos();
+                        RemoteVideos.registerPendingLocal(MainActivity.this);
+                    });
+                }
+            };
+            manager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean anonymousIdentityInFlight = false;
+
+    private void ensureIdentityInBackground() {
+        if (AccountSync.isSignedIn()) {
+            AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
+            return;
+        }
+        if (anonymousIdentityInFlight) return;
+        anonymousIdentityInFlight = true;
+        AccountSync.ensureAnonymousIdentity(new AccountSync.Callback() {
+            @Override public void onSuccess(String message) {
+                anonymousIdentityInFlight = false;
+                AccountSync.prepareLocalProfileForUid(
+                        MainActivity.this, AccountSync.currentUid());
+                autoSyncProfile(false);
+                remoteVideosFetchedAt = 0;
+                refreshRemoteVideos();
+                RemoteVideos.registerPendingLocal(MainActivity.this);
+                startFollowersListener();
+                startUnreadListener();
+                startLikesListener();
+                startCommentsListener();
+                startNewVideosListener();
+                Presence.heartbeat();
+            }
+            @Override public void onError(String message) {
+                anonymousIdentityInFlight = false;
+                // Sem travar: vídeos e perfil local continuam funcionando.
+            }
+        });
+    }
+
+    private boolean localProfileReady() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        return !prefs.getString("profile_name", "").trim().isEmpty()
+                && ProfileStore.usernameError(
+                        prefs.getString("profile_username", ""), null) == null
+                && !prefs.getString("profile_birth_date", "").trim().isEmpty();
+    }
+
+    private boolean profileGatePassed() {
+        return localProfileReady();
+    }
+
+    // Verificação facial removida do fluxo a pedido do dono: depois de
+    // e-mail/senha vai direto completar perfil/entrar. Conta antiga não
+    // fica travada e nenhum dado já enviado é apagado por esta mudança.
+    private boolean faceGatePassed() {
+        return true;
+    }
+
+    private void maybeOpenFaceVerification() {
+        // Desativada: não pede rosto para entrar, publicar ou fazer live.
+    }
+
+    private void show(String next) {
+        // Sem login no início: vídeos abrem direto. Perfil é pedido só
+        // ao tocar em Perfil (nome, foto, apelido/@ e data de nascimento).
+        if (!pendingProfileUsername.isEmpty()
+                && !"remote_profile".equals(next)) {
+            String username = pendingProfileUsername;
+            pendingProfileUsername = "";
+            openRemoteProfileByUsername(username, "home");
+            return;
+        }
+        if (!"game".equals(next)) stopGame();
+        // Áudio só da tela atual: sair do Player para o perfil (ou
+        // qualquer outra tela) corta a música do aparelho na hora.
+        if (!"player".equals(next)) stopLocalPlayer();
+        if (!"conversation".equals(next)) stopConversationListener();
+        if (!"messages".equals(next)) stopConversationListListener();
+        section = next;
+        updateNav();
+        boolean home = "home".equals(next);
+        boolean entry = "account_login".equals(next);
+        if (bottomNav != null) bottomNav.setVisibility(entry ? View.GONE : View.VISIBLE);
+        if (playerButton != null) playerButton.setVisibility(View.GONE);
+        if (!home) searchBarOpen = false;
+        if (searchBar != null) {
+            searchBar.setVisibility(home && searchBarOpen ? View.VISIBLE : View.GONE);
+        }
+        topTabs.setVisibility(home && !searchBarOpen ? View.VISIBLE : View.GONE);
+        if (categoryTabs != null) {
+            categoryTabs.setVisibility(home && !searchBarOpen ? View.VISIBLE : View.GONE);
+        }
+        feedContainer.setVisibility(home ? View.VISIBLE : View.GONE);
+        contentScroll.setVisibility(home ? View.GONE : View.VISIBLE);
+        if ("creator".equals(next)) {
+            // Central do Criador: fundo verde-pinho gelatina, mesma
+            // tonalidade verde brilhante da imagem do Player, com
+            // brilho diagonal de vidro transparente por cima para
+            // chamar a atenção sem esconder o conteúdo.
+            GradientDrawable pineGel = new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{Color.parseColor("#3DFF73"),
+                            Color.parseColor("#00B248"),
+                            Color.parseColor("#14532D")});
+            GradientDrawable glassShine = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[]{Color.argb(115, 255, 255, 255),
+                            Color.argb(28, 255, 255, 255),
+                            Color.argb(0, 255, 255, 255),
+                            Color.argb(45, 255, 255, 255)});
+            contentScroll.setBackground(new LayerDrawable(
+                    new android.graphics.drawable.Drawable[]{
+                            pineGel, glassShine}));
+        } else {
+            contentScroll.setBackgroundColor("account_login".equals(next)
+                    ? Color.rgb(43, 26, 18)
+                    : "conversation".equals(next) ? Color.rgb(237, 231, 246)
+                    : isLightSection(next) ? Color.WHITE : Color.rgb(11, 11, 16));
+        }
+        contentScroll.scrollTo(0, 0);
+        if (home) {
+            if (profileFeedMode && !feedItems.isEmpty()) {
+                if (feedIndex < 0) feedIndex = 0;
+                if (feedIndex >= feedItems.size()) feedIndex = feedItems.size() - 1;
+                renderFeedItem(feedItems.get(feedIndex));
+            } else {
+                renderFeed();
+            }
+            return;
+        }
+        profileFeedMode = false;
+        userPausedVideo = false;
+        pauseCurrentVideo();
+        content.removeAllViews();
+        if ("profile".equals(next)) showProfile();
+        else if ("public_profile".equals(next)) showPublicProfile();
+        else if ("remote_profile".equals(next)) showRemoteProfile();
+        else if ("conversation".equals(next)) showConversation();
+        else if ("profile_menu".equals(next)) showProfileMenu();
+        else if ("history".equals(next)) showWatchHistory();
+        else if ("offline".equals(next)) showOfflineMode();
+        else if ("qr".equals(next)) showQrCode();
+        else if ("earn_money".equals(next)) showPreparedProfilePage("Ganhar dinheiro", "Área preparada para criadores acompanharem regras de monetização quando o servidor e os pagamentos oficiais estiverem ligados.\n\nNeste teste local não há dinheiro real, moeda, empréstimo, aposta nem promessa de ganho.");
+        else if ("creator".equals(next)) showCreatorStats();
+        else if ("gifts".equals(next)) showGifts();
+        else if ("boost".equals(next)) showBoost();
+        else if ("mv_shop".equals(next)) showPreparedProfilePage("Shopping", "Loja preparada para mercadorias do dia a dia dos criadores, com regras claras e pagamento seguro quando o servidor estiver ligado.\n\nSem empréstimo, sem moeda e sem anúncio de bets, casa de aposta ou azar.");
+        else if ("mv_credit".equals(next)) showPreparedProfilePage("Crédito shopping", "Área preparada para benefícios e créditos do Via Láxia quando houver regras oficiais.\n\nNão é dinheiro real neste teste: sem empréstimo, sem moeda, sem aposta e sem promessa de ganho.");
+        else if ("request_publications".equals(next)) showRequestPublications();
+        else if ("favorite_materials".equals(next)) showFavoriteMaterials();
+        else if ("friends".equals(next)) showAddFriends();
+        else if ("settings".equals(next)) showSettings();
+        else if ("phone_link".equals(next)) showPhoneLink();
+        else if ("account_management".equals(next)) showAccountManagement();
+        else if ("account_login".equals(next)) showAccountLogin();
+        else if ("complete_profile".equals(next)) showCompleteProfile();
+        else if ("privacy_settings".equals(next)) showPrivacySettings();
+        else if ("permissions".equals(next)) showPermissions();
+        else if ("push_notifications".equals(next)) showNotificationSettings(true);
+        else if ("other_notifications".equals(next)) showNotificationSettings(false);
+        else if ("wallet".equals(next)) showWallet();
+        else if ("parental".equals(next)) showParentalControl();
+        else if ("help".equals(next)) showHelpCenter();
+        else if ("about".equals(next)) showAbout();
+        else if ("switch_account".equals(next)) showSwitchAccount();
+        else if ("server".equals(next)) showServer();
+        else if ("music".equals(next)) showMusic();
+        else if ("game".equals(next)) showGame();
+        else if ("messages".equals(next)) showMessages();
+        else if ("player".equals(next)) showLocalPlayer();
+        else showProfile();
+    }
+
+    private void updateNav() {
+        // Barra inferior preta, ícones e textos brancos; bolinha vermelha
+        // no sininho quando chega mensagem/curtida/seguidor novo.
+        navHome.setTextColor(Color.WHITE);
+        navGame.setTextColor(Color.WHITE);
+        navMessages.setTextColor(Color.WHITE);
+        navProfile.setTextColor(Color.WHITE);
+        int badgeTotal = msgUnreadCount + notifUnreadCount;
+        navMessages.setText(badgeTotal > 0
+                ? "💬🔴 " + (badgeTotal > 99 ? "99+" : "+" + badgeTotal)
+                        + "\nBate-papos"
+                : "💬\nBate-papos");
+    }
+
+    // Bolinha do sininho com número: +1, +10, +94... conforme mensagens
+    // e notificações novas (curtida, comentário, novo seguidor).
+    private void setUnreadBadge(boolean value) {
+        if (value) {
+            notifUnreadCount++;
+            VideoStore.prefs(this).edit()
+                    .putInt("notif_unread_count", notifUnreadCount).apply();
+        } else {
+            msgUnreadCount = 0;
+            notifUnreadCount = 0;
+            VideoStore.prefs(this).edit().putInt("notif_unread_count", 0).apply();
+        }
+        updateNav();
+    }
+
+    private void clearNotificationBadge() {
+        notifUnreadCount = 0;
+        VideoStore.prefs(this).edit().putInt("notif_unread_count", 0).apply();
+        updateNav();
+    }
+
+    // Sininho: escuta as conversas da conta mesmo fora da tela Mensagens
+    // e conta quantas conversas têm mensagem nova para a bolinha +N.
+    private void startUnreadListener() {
+        if (!AccountSync.isSignedIn()) return;
+        String myUid = AccountSync.currentUid();
+        notifUnreadCount = VideoStore.prefs(this).getInt("notif_unread_count", 0);
+        updateNav();
+        if (myUid.equals(unreadListenerUid) && unreadListener != null) return;
+        if (unreadListener != null) unreadListener.remove();
+        unreadListenerUid = myUid;
+        unreadListener = RealMessages.listenConversations(
+                new RealMessages.ConversationsCallback() {
+                    @Override public void onResult(List<RealMessages.Conversation> list) {
+                        if (!myUid.equals(AccountSync.currentUid())) return;
+                        SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
+                        int unread = 0;
+                        for (RealMessages.Conversation conversation : list) {
+                            if (conversation.lastMessageText.isEmpty()) continue;
+                            long seen = prefs.getLong(
+                                    "conv_seen_" + myUid + "_" + conversation.id, 0L);
+                            boolean openHere = "conversation".equals(section)
+                                    && conversation.otherUid.equals(conversationUid);
+                            if (openHere || "messages".equals(section)) {
+                                prefs.edit().putLong("conv_seen_" + myUid + "_"
+                                        + conversation.id, conversation.updatedAt).apply();
+                            } else if (conversation.updatedAt > seen) {
+                                unread++;
+                            }
+                        }
+                        msgUnreadCount = "messages".equals(section) ? 0 : unread;
+                        updateNav();
+                    }
+                    @Override public void onError(String message) {}
+                });
+    }
+
+    private void markConversationsSeen() {
+        String myUid = AccountSync.currentUid();
+        SharedPreferences.Editor editor = VideoStore.prefs(this).edit();
+        for (RealMessages.Conversation conversation : realConversations) {
+            editor.putLong("conv_seen_" + myUid + "_" + conversation.id,
+                    Math.max(conversation.updatedAt, System.currentTimeMillis()));
+        }
+        editor.apply();
+        msgUnreadCount = 0;
+        updateNav();
+    }
+
+
+    // Vídeo novo publicado: aviso para todos os usuários da plataforma
+    // ("@Marlon acabou de publicar um vídeo") no sininho, em até 30
+    // segundos com o aplicativo aberto e internet. Só vídeo público e
+    // aprovado na análise; vídeo privado/em análise não avisa ninguém.
+    // Quem bloqueou o dono (ou foi bloqueado) não recebe o aviso.
+    // A primeira leitura só marca os vídeos que já existiam, para não
+    // inundar de aviso antigo; depois, cada vídeo novo avisa uma vez.
+    private void startNewVideosListener() {
+        if (!AccountSync.isSignedIn()) return;
+        String myUid = AccountSync.currentUid();
+        if (myUid.equals(newVideosListenerUid) && newVideosListener != null) return;
+        if (newVideosListener != null) newVideosListener.remove();
+        newVideosListenerUid = myUid;
+        newVideosListener = FirebaseBackend.videosCollection()
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("status", "approved")
+                .limit(50)
+                .addSnapshotListener((snapshot, error) -> {
+                    if (error != null || snapshot == null) return;
+                    if (!myUid.equals(AccountSync.currentUid())) return;
+                    SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
+                    String seenKey = "new_videos_seen_" + myUid;
+                    boolean firstTime = !prefs.contains(seenKey);
+                    Set<String> seen = new HashSet<>();
+                    String stored = prefs.getString(seenKey, "");
+                    if (!stored.isEmpty()) {
+                        for (String id : stored.split(",")) seen.add(id);
+                    }
+                    List<com.google.firebase.firestore.DocumentSnapshot> fresh =
+                            new ArrayList<>();
+                    for (com.google.firebase.firestore.DocumentSnapshot doc
+                            : snapshot.getDocuments()) {
+                        if (!seen.contains(doc.getId())) fresh.add(doc);
+                        seen.add(doc.getId());
+                    }
+                    // Guarda no máximo os últimos 300 ids vistos.
+                    List<String> capped = new ArrayList<>(seen);
+                    if (capped.size() > 300) {
+                        capped = capped.subList(capped.size() - 300, capped.size());
+                    }
+                    prefs.edit().putString(seenKey, String.join(",", capped)).apply();
+                    if (firstTime) return;
+                    for (com.google.firebase.firestore.DocumentSnapshot doc : fresh) {
+                        String ownerUid = doc.getString("ownerUid");
+                        if (ownerUid == null || ownerUid.isEmpty()
+                                || ownerUid.equals(myUid)) continue;
+                        String ownerName = doc.getString("ownerName");
+                        if (ownerName == null) ownerName = "";
+                        if (!ownerName.isEmpty()
+                                && VideoStore.isBlocked(MainActivity.this, ownerName)) {
+                            continue;
+                        }
+                        String username = doc.getString("ownerUsername");
+                        String title = doc.getString("title");
+                        if (title == null || title.trim().isEmpty()
+                                || "Vídeo sem título".equals(title.trim())) {
+                            title = ownerName.isEmpty() ? "Via Láxia" : ownerName;
+                        }
+                        String who = username != null && !username.isEmpty()
+                                ? "@" + username
+                                : (ownerName.isEmpty() ? "Uma conta do Via Láxia"
+                                        : ownerName);
+                        String notice = "🎬 " + who
+                                + " acabou de publicar um vídeo: \"" + title + "\".";
+                        // Respeita bloqueio nos dois sentidos antes de avisar.
+                        FirebaseBackend.blockedCollection(myUid).document(ownerUid).get()
+                                .addOnSuccessListener(blockedDoc -> {
+                                    if (blockedDoc.exists()) return;
+                                    FirebaseBackend.blockedCollection(ownerUid)
+                                            .document(myUid).get()
+                                            .addOnSuccessListener(reverseDoc -> {
+                                                if (reverseDoc.exists()) return;
+                                                VideoStore.addNotification(
+                                                        MainActivity.this, notice);
+                                                setUnreadBadge(true);
+                                                Toast.makeText(MainActivity.this, notice,
+                                                        Toast.LENGTH_LONG).show();
+                                                remoteVideosFetchedAt = 0;
+                                                refreshRemoteVideos();
+                                                if ("messages".equals(section)) {
+                                                    show("messages");
+                                                }
+                                            })
+                                            .addOnFailureListener(e -> {
+                                                // Sem confirmar bloqueio, não avisa:
+                                                // privacidade primeiro.
+                                            });
+                                })
+                                .addOnFailureListener(e -> {
+                                    // Sem confirmar bloqueio, não avisa.
+                                });
+                    }
+                });
+    }
+
+    // Painel do dono: curtida nova em vídeo meu vira aviso com coração
+    // vermelho em Mensagens > Notificações, quase na mesma hora.
+    private void startLikesListener() {
+        if (!AccountSync.isSignedIn()) return;
+        String myUid = AccountSync.currentUid();
+        if (myUid.equals(likesListenerUid) && !likesListeners.isEmpty()) return;
+        for (ListenerRegistration registration : likesListeners) registration.remove();
+        likesListeners.clear();
+        likesListenerUid = myUid;
+        List<VideoStore.VideoItem> mine =
+                VideoStore.loadForAccount(this, myUid, false);
+        int listened = 0;
+        for (VideoStore.VideoItem video : mine) {
+            if (video.draft || listened >= 30) continue;
+            listened++;
+            final VideoStore.VideoItem watched = video;
+            likesListeners.add(RealLikes.listen(video.id, new RealLikes.LikesCallback() {
+                @Override public void onResult(List<String> likerUids, boolean likedByMe) {
+                    if (!myUid.equals(AccountSync.currentUid())) return;
+                    remoteLikeCounts.put(watched.id, likerUids.size());
+                    SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
+                    String seenKey = "likes_seen_" + myUid + "_" + watched.id;
+                    boolean firstTime = !prefs.contains(seenKey);
+                    Set<String> seen = new HashSet<>();
+                    String stored = prefs.getString(seenKey, "");
+                    if (!stored.isEmpty()) {
+                        for (String uid : stored.split(",")) seen.add(uid);
+                    }
+                    List<String> fresh = new ArrayList<>();
+                    for (String uid : likerUids) {
+                        if (!seen.contains(uid) && !uid.equals(myUid)) fresh.add(uid);
+                        seen.add(uid);
+                    }
+                    prefs.edit().putString(seenKey, String.join(",", seen)).apply();
+                    if (!firstTime) {
+                        for (String likerUid : fresh) {
+                            PublicProfileSearch.findByUid(likerUid,
+                                    new PublicProfileSearch.Callback() {
+                                        @Override public void onResult(
+                                                List<PublicProfileSearch.PublicProfile> profiles) {
+                                            String name = profiles.isEmpty()
+                                                    ? "Uma conta do Via Láxia"
+                                                    : profiles.get(0).displayName;
+                                            String notice = "❤️ " + name + " curtiu seu vídeo \""
+                                                    + displayTitle(watched) + "\".";
+                                            VideoStore.addNotification(
+                                                    MainActivity.this, notice);
+                                            setUnreadBadge(true);
+                                            Toast.makeText(MainActivity.this, notice,
+                                                    Toast.LENGTH_LONG).show();
+                                            if ("messages".equals(section)) show("messages");
+                                        }
+                                        @Override public void onError(String message) {
+                                            String notice = "❤️ Uma conta do Via Láxia curtiu seu vídeo \""
+                                                    + displayTitle(watched) + "\".";
+                                            VideoStore.addNotification(
+                                                    MainActivity.this, notice);
+                                            setUnreadBadge(true);
+                                        }
+                                    });
+                        }
+                    }
+                    if ("profile".equals(section) || "creator".equals(section)) {
+                        // Contagem de curtidas recebidas atualiza no painel.
+                        content.removeAllViews();
+                        if ("profile".equals(section)) showProfile();
+                        else showCreatorStats();
+                    }
+                }
+                @Override public void onError(String message) {}
+            }));
+        }
+    }
+
+    // Comentário novo em vídeo meu: aviso + bolinha vermelha no sininho,
+    // quase na mesma hora e sempre dentro de 30 segundos (app aberto).
+    private void startCommentsListener() {
+        if (!AccountSync.isSignedIn()) return;
+        String myUid = AccountSync.currentUid();
+        if (myUid.equals(commentsListenerUid) && !commentsListeners.isEmpty()) return;
+        for (ListenerRegistration registration : commentsListeners) registration.remove();
+        commentsListeners.clear();
+        commentsListenerUid = myUid;
+        List<VideoStore.VideoItem> mine =
+                VideoStore.loadForAccount(this, myUid, false);
+        int listened = 0;
+        for (VideoStore.VideoItem video : mine) {
+            if (video.draft || listened >= 30) continue;
+            listened++;
+            final VideoStore.VideoItem watched = video;
+            commentsListeners.add(RealComments.listen(video.id,
+                    new RealComments.CommentsCallback() {
+                        @Override public void onResult(List<RealComments.Comment> comments) {
+                            if (!myUid.equals(AccountSync.currentUid())) return;
+                            remoteCommentCounts.put(watched.id, comments.size());
+                            SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
+                            String seenKey = "comments_seen_" + myUid + "_" + watched.id;
+                            boolean firstTime = !prefs.contains(seenKey);
+                            Set<String> seen = new HashSet<>();
+                            String stored = prefs.getString(seenKey, "");
+                            if (!stored.isEmpty()) {
+                                for (String id : stored.split(",")) seen.add(id);
+                            }
+                            List<RealComments.Comment> fresh = new ArrayList<>();
+                            for (RealComments.Comment comment : comments) {
+                                if (!seen.contains(comment.id)
+                                        && !comment.authorUid.equals(myUid)) {
+                                    fresh.add(comment);
+                                }
+                                seen.add(comment.id);
+                            }
+                            prefs.edit().putString(seenKey,
+                                    String.join(",", seen)).apply();
+                            if (!firstTime) {
+                                for (RealComments.Comment comment : fresh) {
+                                    PublicProfileSearch.findByUid(comment.authorUid,
+                                            new PublicProfileSearch.Callback() {
+                                                @Override public void onResult(
+                                                        List<PublicProfileSearch.PublicProfile> profiles) {
+                                                    String name = profiles.isEmpty()
+                                                            ? "Uma conta do Via Láxia"
+                                                            : profiles.get(0).displayName;
+                                                    String notice = "💬 " + name
+                                                            + " comentou no seu vídeo \""
+                                                            + displayTitle(watched) + "\": "
+                                                            + comment.text;
+                                                    VideoStore.addNotification(
+                                                            MainActivity.this, notice);
+                                                    setUnreadBadge(true);
+                                                    Toast.makeText(MainActivity.this, notice,
+                                                            Toast.LENGTH_LONG).show();
+                                                    if ("messages".equals(section)) {
+                                                        show("messages");
+                                                    }
+                                                }
+                                                @Override public void onError(String message) {
+                                                    VideoStore.addNotification(
+                                                            MainActivity.this,
+                                                            "💬 Novo comentário no seu vídeo \""
+                                                                    + displayTitle(watched)
+                                                                    + "\": " + comment.text);
+                                                    setUnreadBadge(true);
+                                                }
+                                            });
+                                }
+                            }
+                        }
+                        @Override public void onError(String message) {}
+                    }));
+        }
+    }
+
+    private int receivedLikesCount(List<VideoStore.VideoItem> mine) {
+        int total = 0;
+        for (VideoStore.VideoItem video : mine) {
+            Integer real = remoteLikeCounts.get(video.id);
+            total += real != null ? real
+                    : video.baseLikes + (VideoStore.isLiked(this, video.id) ? 1 : 0);
+        }
+        return total;
+    }
+
+    // Vídeo sem título usa o nome do dono como título, e abre normalmente.
+    private String displayTitle(VideoStore.VideoItem video) {
+        if (video == null) return "Via Láxia";
+        String title = video.title == null ? "" : video.title.trim();
+        if (!title.isEmpty() && !"Vídeo sem título".equals(title)) return title;
+        String owner = video.ownerName == null ? "" : video.ownerName.trim();
+        return owner.isEmpty() ? "Via Láxia" : owner;
+    }
+
+    private void setFeedTab(String tab) {
+        feedTab = tab;
+        feedIndex = 0;
+        updateTopTabs();
+        if ("live".equals(tab)) {
+            showSimpleFeedMessage("Live", "Nenhuma live real agora neste teste local.\n\nRequisitos da live: 250 seguidores, cerca de 7.800 curtidas e nenhuma denúncia. Cumprindo, live aprovada: toque no + e escolha Fazer live.");
+            return;
+        }
+        if ("shop".equals(tab)) {
+            showSimpleFeedMessage("Shopping", "Loja preparada de mercadorias do dia a dia, sem anúncio de bets, casa de aposta ou azar.\n\nQuando ligar o servidor, produtos dos criadores podem aparecer aqui com regras claras e pagamento seguro.");
+            return;
+        }
+        renderFeed();
+    }
+
+    private void setCategoryFilter(String category) {
+        categoryFilter = category;
+        feedIndex = 0;
+        section = "home";
+        show("home");
+    }
+
+    private void updateCategoryTabs() {
+        // Sem fileira de categorias no topo: só Local, Live, Shopping,
+        // Seguindo, Seguidores e a lupa de pesquisa.
+        categoryFilter = "all";
+    }
+
+    private void updateTopTabs() {
+        setTabState(R.id.tab_local, "local".equals(feedTab));
+        setTabState(R.id.tab_live, "live".equals(feedTab));
+        setTabState(R.id.tab_shop, "shop".equals(feedTab));
+        setTabState(R.id.tab_following, "following".equals(feedTab));
+        setTabState(R.id.tab_followers, "followers".equals(feedTab));
+    }
+
+    private void setTabState(int id, boolean selected) {
+        TextView tab = findViewById(id);
+        tab.setTextColor(selected ? Color.rgb(245, 233, 220) : Color.rgb(217, 194, 163));
+        tab.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
+        tab.setBackgroundColor(selected ? Color.argb(90, 85, 107, 47) : Color.TRANSPARENT);
+    }
+
+    // Barra de pesquisa com microfone: permissão só ao clicar no 🎙,
+    // a fala vira texto na barra e pesquisa com lupa/microfone rodando
+    // (carregando), buscando informações precisas quase em tempo real
+    // no Firebase (atualização de 20s; entrega em 30-40s no máximo).
+    // Lupa: abre a barra de pesquisa no topo, no lugar das abas
+    // (Local/Live/Shopping/Seguindo/Seguidores), sem texto escrito
+    // na barra. Pesquisou, aparecem os resultados.
+    private void showSearch() {
+        searchBarOpen = true;
+        if (!"home".equals(section)) {
+            show("home");
+        } else {
+            if (searchBar != null) searchBar.setVisibility(View.VISIBLE);
+            topTabs.setVisibility(View.GONE);
+            if (categoryTabs != null) categoryTabs.setVisibility(View.GONE);
+        }
+        if (searchInput != null) {
+            searchInput.setText(pendingVoiceSearch.isEmpty()
+                    ? searchQuery : pendingVoiceSearch);
+            pendingVoiceSearch = "";
+            searchInput.setSelection(searchInput.getText().length());
+            searchInput.requestFocus();
+            InputMethodManager keyboard = (InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+            if (keyboard != null) {
+                keyboard.showSoftInput(searchInput,
+                        InputMethodManager.SHOW_IMPLICIT);
+            }
+        }
+    }
+
+    private void closeSearchBar() {
+        searchBarOpen = false;
+        if (searchBar != null) searchBar.setVisibility(View.GONE);
+        if ("home".equals(section)) {
+            topTabs.setVisibility(View.VISIBLE);
+            if (categoryTabs != null) categoryTabs.setVisibility(View.VISIBLE);
+        }
+        InputMethodManager keyboard = (InputMethodManager)
+                getSystemService(INPUT_METHOD_SERVICE);
+        if (keyboard != null && searchInput != null) {
+            keyboard.hideSoftInputFromWindow(
+                    searchInput.getWindowToken(), 0);
+        }
+    }
+
+    private void startVoiceSearch(TextView mic) {
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR");
+        intent.putExtra(RecognizerIntent.EXTRA_PROMPT,
+                "Fale o que quer pesquisar no Via Láxia");
+        ObjectAnimator spin = ObjectAnimator.ofFloat(mic, "rotation", 0f, 360f);
+        spin.setDuration(900);
+        spin.setRepeatCount(ValueAnimator.INFINITE);
+        spin.start();
+        mic.setText("🎙…");
+        try {
+            startActivityForResult(intent, REQ_SEARCH_VOICE);
+        } catch (Exception e) {
+            spin.cancel();
+            mic.setRotation(0f);
+            mic.setText("🎙");
+            Toast.makeText(this, "Pesquisa por voz não disponível neste "
+                    + "aparelho. Digite na barra e toque na lupa 🔍.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        // A barra fecha para a tela de voz; o texto falado volta e a
+        // pesquisa roda sozinha, mostrando os resultados.
+        closeSearchBar();
+    }
+
+    private void runSearch(String typed) {
+        String linked = PublicProfileSearch.extractUsername(typed);
+        boolean looksLikeProfile = typed.toLowerCase(Locale.ROOT)
+                .contains("vialaxia://") || typed.toLowerCase(Locale.ROOT)
+                .contains("vialike://") || typed.startsWith("@");
+        Toast.makeText(this, "🔍 Pesquisando “" + typed
+                + "” no Firebase…", Toast.LENGTH_SHORT).show();
+        // Informações precisas quase em tempo real: atualiza vídeos e
+        // perfis do servidor antes de mostrar o resultado.
+        boolean looksLikeIdentification = typed.matches(
+                "(?i)[A-Za-zÀ-ÿ]+[0-9]+(ML|M)?[0-9]*");
+        Runnable finish = () -> {
+            if (looksLikeIdentification && !looksLikeProfile) {
+                // Nome de identificação (Gabriel03, Matheus2ML): acha a
+                // pessoa exata e abre o perfil dela.
+                PublicProfileSearch.search(typed,
+                        new PublicProfileSearch.Callback() {
+                            @Override public void onResult(
+                                    List<PublicProfileSearch.PublicProfile> profiles) {
+                                String wanted = ProfileStore
+                                        .identificationKey(typed);
+                                for (PublicProfileSearch.PublicProfile profile
+                                        : profiles) {
+                                    if (wanted.equals(ProfileStore
+                                            .identificationKey(
+                                                    profile.identification))) {
+                                        pauseCurrentVideo();
+                                        openRemoteProfile(profile, "home");
+                                        return;
+                                    }
+                                }
+                                searchQuery = typed;
+                                feedIndex = 0;
+                                show("home");
+                            }
+                            @Override public void onError(String message) {
+                                searchQuery = typed;
+                                feedIndex = 0;
+                                show("home");
+                            }
+                        });
+                return;
+            }
+            if (looksLikeProfile && !linked.isEmpty()) {
+                searchQuery = "";
+                friendSearchQuery = "@" + linked;
+                openRemoteProfileByUsername(linked, "home");
+                return;
+            }
+            searchQuery = typed;
+            feedIndex = 0;
+            section = "home";
+            show("home");
+        };
+        RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
+            @Override public void onResult(
+                    java.util.List<VideoStore.VideoItem> videos) {
+                remoteVideos = videos;
+                finish.run();
+            }
+            @Override public void onError(String message) {
+                finish.run();
+            }
+        });
+    }
+
+    // Termo de Compromisso e Danos Morais: assinar no aplicativo para
+    // voltar depois da suspensão de 7 dias; não assinar bane permanente
+    // na regra do aplicativo. Registro no app, sem fingir efeito
+    // jurídico além do Via Láxia.
+    private void showCommitmentDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(8));
+        TextView textView = text(ModerationStore.COMMITMENT_TEXT, "#222222", 16, false);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(textView);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(320)));
+        box.addView(scroll);
+        EditText name = new EditText(this);
+        name.setHint("Seu nome completo para assinar");
+        name.setSingleLine(true);
+        box.addView(name);
+        new AlertDialog.Builder(this)
+                .setTitle("Termo de Compromisso e Danos Morais")
+                .setView(box)
+                .setPositiveButton("Assinar o termo", (dialog, which) -> {
+                    String fullName = name.getText().toString().trim();
+                    if (fullName.length() < 3) {
+                        Toast.makeText(this, "Escreva seu nome completo para assinar.",
+                                Toast.LENGTH_LONG).show();
+                        showCommitmentDialog();
+                        return;
+                    }
+                    ModerationStore.signCommitment(this, fullName);
+                    Toast.makeText(this, "Termo assinado. A suspensão de 7 dias "
+                            + "continua até o fim; depois você volta.",
+                            Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("Não vou assinar", (dialog, which) ->
+                        new AlertDialog.Builder(this)
+                                .setTitle("Banimento permanente")
+                                .setMessage("Sem assinar o termo, sua conta fica banida "
+                                        + "permanentemente na regra do Via Láxia. "
+                                        + "Tem certeza?")
+                                .setPositiveButton("Sim, não assino", (d, w) -> {
+                                    ModerationStore.refuseCommitment(this);
+                                    Toast.makeText(this, "Conta banida permanentemente "
+                                            + "na regra do Via Láxia.",
+                                            Toast.LENGTH_LONG).show();
+                                })
+                                .setNegativeButton("Voltar e assinar", (d, w) ->
+                                        showCommitmentDialog())
+                                .show())
+                .setCancelable(false)
+                .show();
+    }
+
+
+    // Triângulo Denúncia entre o sininho e o Perfil: abre o WhatsApp do
+    // dono para denúncia, com texto pronto pedindo usuário e motivo.
+    private void openReportWhatsApp() {
+        String message = "Olá, equipe Via Láxia. Quero fazer uma denúncia.\n"
+                + "Usuário denunciado (@): \n"
+                + "Motivo: \n"
+                + "Link ou descrição do vídeo/live: ";
+        String url = "https://wa.me/5533997199832?text="
+                + Uri.encode(message);
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            Toast.makeText(this, "Não encontrei o WhatsApp neste celular. "
+                    + "Denuncie pelos três pontinhos do perfil/vídeo.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+
+    // ⬇ Atualização: confere a versão remota (Firestore config/appUpdate,
+    // com reserva no arquivo público do GitHub). Sem instalação silenciosa:
+    // havendo versão nova, a pessoa toca e abre o download para instalar
+    // por cima; não havendo, "Nada para você aqui".
+    private int currentVersionCode() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception e) {
+            return 39;
+        }
+    }
+
+    private void checkForUpdate() { checkForUpdate(false); }
+
+    private void checkForUpdate(boolean automatic) {
+        AlertDialog checking = automatic ? null : new AlertDialog.Builder(this)
+                .setTitle("Atualizar")
+                .setMessage("Procurando atualização...")
+                .setNegativeButton("Fechar", null)
+                .show();
+        final boolean[] done = {false};
+        Handler handler = new Handler(Looper.getMainLooper());
+        Runnable fallback = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            fetchUpdateConfigFromGithub(checking, automatic);
+        };
+        handler.postDelayed(fallback, 6000);
+        try {
+            com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                    .collection("config").document("appUpdate").get()
+                    .addOnSuccessListener(doc -> {
+                        if (done[0]) return;
+                        if (doc != null && doc.exists()
+                                && doc.getLong("latestVersionCode") != null) {
+                            done[0] = true;
+                            handler.removeCallbacks(fallback);
+                            showUpdateResult(checking, automatic,
+                                    doc.getLong("latestVersionCode").intValue(),
+                                    doc.getString("latestVersionName"),
+                                    doc.getString("downloadUrl"));
+                        } else {
+                            handler.removeCallbacks(fallback);
+                            fallback.run();
+                        }
+                    })
+                    .addOnFailureListener(e -> {
+                        handler.removeCallbacks(fallback);
+                        fallback.run();
+                    });
+        } catch (Exception e) {
+            handler.removeCallbacks(fallback);
+            fallback.run();
+        }
+    }
+
+    private void fetchUpdateConfigFromGithub(AlertDialog checking, boolean automatic) {
+        new Thread(() -> {
+            int latest = -1;
+            String name = "";
+            String url = "";
+            try {
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                        new java.net.URL("https://raw.githubusercontent.com/"
+                                + "tvlgmnbv-del/MV-VIDEO/main/app/update.json")
+                                .openConnection();
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                StringBuilder body = new StringBuilder();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] buffer = new byte[4096];
+                    int read;
+                    while ((read = in.read(buffer)) > 0) {
+                        body.append(new String(buffer, 0, read,
+                                java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                }
+                org.json.JSONObject json = new org.json.JSONObject(body.toString());
+                latest = json.optInt("latestVersionCode", -1);
+                name = json.optString("latestVersionName", "");
+                url = json.optString("downloadUrl", "");
+            } catch (Exception ignored) {
+            }
+            final int latestFinal = latest;
+            final String nameFinal = name;
+            final String urlFinal = url;
+            runOnUiThread(() -> {
+                if (latestFinal < 0) {
+                    if (automatic) return;
+                    if (checking != null && checking.isShowing()) checking.dismiss();
+                    new AlertDialog.Builder(this)
+                            .setTitle("Atualizar")
+                            .setMessage("Não consegui conferir agora. "
+                                    + "Confira a internet e tente de novo.")
+                            .setPositiveButton("Entendi", null)
+                            .show();
+                } else {
+                    showUpdateResult(checking, automatic, latestFinal, nameFinal, urlFinal);
+                }
+            });
+        }).start();
+    }
+
+    private void showUpdateResult(AlertDialog checking, boolean automatic, int latestCode,
+                                  String latestName, String downloadUrl) {
+        if (checking != null && checking.isShowing()) checking.dismiss();
+        // Janela de duas linhas: verde clicável se houver atualização
+        // recente; vermelho se não houver.
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(22), dp(20), dp(22), dp(20));
+        boolean available = latestCode > currentVersionCode();
+        if (automatic) {
+            // Chavinha ativada pela pessoa: havendo atualização nova,
+            // joga direto para a tela de download/instalar por cima.
+            if (available) openUpdateDownload(downloadUrl);
+            return;
+        }
+        // Surgindo atualização, aparece só "Atualizar": tocou, baixa
+        // e instala por cima, mudando o que tiver de mudar.
+        TextView line1 = text(available
+                        ? "Atualizar"
+                        : "Não há atualização",
+                available ? "#00C853" : "#FF1744", 24, true);
+        line1.setGravity(Gravity.CENTER);
+        box.addView(line1);
+        if (!available) {
+            TextView line2 = text("Você já está com a versão mais nova",
+                    "#FF1744", 16, true);
+            line2.setGravity(Gravity.CENTER);
+            line2.setPadding(0, dp(8), 0, 0);
+            box.addView(line2);
+        }
+        // Muse aparece e fala: com atualização, caderno escrevendo;
+        // sem atualização, acenando e jogando beijo.
+        android.graphics.Bitmap avatar = available
+                ? MuseAvatar.notebookBitmap() : MuseAvatar.waveBitmap();
+        if (avatar != null) {
+            ImageView muse = new ImageView(this);
+            muse.setImageBitmap(avatar);
+            muse.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            muse.setClipToOutline(true);
+            muse.setOutlineProvider(new ViewOutlineProvider() {
+                @Override public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(),
+                            view.getHeight(), dp(24));
+                }
+            });
+            LinearLayout.LayoutParams museParams =
+                    new LinearLayout.LayoutParams(dp(190), dp(190));
+            museParams.topMargin = dp(12);
+            muse.setLayoutParams(museParams);
+            box.addView(muse);
+        }
+        String museSpeech = available
+                ? "Opa! Chegou na hora certa, hein? Vamos atualizar?"
+                : "Olá! No momento, você está usando a atualização mais nova. "
+                        + "Até a próxima!";
+        TextView note = text(available
+                        ? "📝 " + museSpeech
+                        : "👋💋 Até a próxima!",
+                available ? "#00C853" : "#FF1744", 16, true);
+        note.setGravity(Gravity.CENTER);
+        note.setPadding(0, dp(10), 0, 0);
+        box.addView(note);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(box)
+                .setNegativeButton("Fechar", null)
+                .create();
+        if (available) {
+            // Download direto do APK público: sem login no GitHub, sem
+            // página de artefato e sem código para copiar.
+            String url = downloadUrl == null || !downloadUrl.startsWith("https://")
+                    || !downloadUrl.contains(".apk")
+                    ? "https://github.com/tvlgmnbv-del/MV-VIDEO"
+                            + "/releases/download/via-laxia-latest/via-laxia.apk"
+                    : downloadUrl;
+            box.setOnClickListener(v -> {
+                stopMuseSpeech();
+                dialog.dismiss();
+                openUpdateDownload(url);
+            });
+        }
+        dialog.setOnDismissListener(d -> stopMuseSpeech());
+        dialog.show();
+        speakMuse(museSpeech);
+    }
+
+    // Voz do Muse no aviso de atualização (TTS do próprio celular,
+    // em português). Se o celular não tiver voz em português, usa a
+    // voz padrão dele; o aviso escrito continua aparecendo igual.
+    private void speakMuse(String phrase) {
+        try {
+            if (currentVideoView != null && currentVideoView.isPlaying()) {
+                currentVideoView.pause();
+            }
+        } catch (Exception ignored) {
+        }
+        if (museTts != null && museTtsReady) {
+            museTts.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "muse-update");
+            return;
+        }
+        museTtsPending = phrase;
+        if (museTts == null) {
+            museTts = new TextToSpeech(this, status -> {
+                if (status == TextToSpeech.SUCCESS && museTts != null) {
+                    int result = museTts.setLanguage(new Locale("pt", "BR"));
+                    if (result == TextToSpeech.LANG_MISSING_DATA
+                            || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        museTts.setLanguage(Locale.getDefault());
+                    }
+                    museTts.setPitch(1.1f);
+                    museTts.setSpeechRate(0.95f);
+                    museTtsReady = true;
+                    if (!museTtsPending.isEmpty()) {
+                        museTts.speak(museTtsPending,
+                                TextToSpeech.QUEUE_FLUSH, null, "muse-update");
+                        museTtsPending = "";
+                    }
+                }
+            });
+        }
+    }
+
+    private void stopMuseSpeech() {
+        museTtsPending = "";
+        try {
+            if (museTts != null) museTts.stop();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void openUpdateDownload(String downloadUrl) {
+        String url = downloadUrl == null || !downloadUrl.startsWith("https://")
+                || !downloadUrl.contains(".apk")
+                ? "https://github.com/tvlgmnbv-del/MV-VIDEO"
+                        + "/releases/download/via-laxia-latest/via-laxia.apk"
+                : downloadUrl;
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        intent.setPackage("com.android.chrome");
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception ignored) {
+                Toast.makeText(this, "Não consegui abrir o download.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void showPostChooser() {
+        if (ModerationStore.commitmentRequired(this)) {
+            showCommitmentDialog();
+            return;
+        }
+        if (ModerationStore.isSuspended(this) || ModerationStore.isBannedLocally(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Conta suspensa")
+                    .setMessage(ModerationStore.isSuspended(this)
+                            ? ModerationStore.suspensionMessage(this)
+                            : "Conta bloqueada por moderação: não pode publicar vídeo nem fazer live.")
+                    .setPositiveButton("Entendi", null)
+                    .show();
+            return;
+        }
+        // Bolinha azul +: só desenhos/ícones lado a lado, sem texto longo.
+        String[] icons = {"🖼️", "🎥", "⏱️", "🎨", "🎵", "🔴"};
+        String[] labels = {"Álbum", "Longo", "Curto", "Montagem", "Música", "Live"};
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(dp(6), dp(18), dp(6), dp(14));
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(row).create();
+        for (int i = 0; i < icons.length; i++) {
+            final int which = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(2), dp(8), dp(2), dp(8));
+            item.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            item.setContentDescription(labels[i]);
+            TextView icon = text(icons[i], "#FFFFFF", 34, false);
+            icon.setGravity(Gravity.CENTER);
+            item.addView(icon);
+            TextView label = text(labels[i], "#FFFFFF", 11, true);
+            label.setGravity(Gravity.CENTER);
+            item.addView(label);
+            item.setOnClickListener(v -> {
+                dialog.dismiss();
+                if (which == 5) {
+                    startActivity(new Intent(this, LiveActivity.class));
+                    return;
+                }
+                Intent intent = new Intent(this, PostVideoActivity.class);
+                if (which == 0) intent.putExtra("mode", "album");
+                else if (which == 1) {
+                    intent.putExtra("mode", "long");
+                    intent.putExtra("durationSeconds", 360);
+                } else if (which == 2) {
+                    intent.putExtra("mode", "short");
+                    intent.putExtra("durationSeconds", 60);
+                } else if (which == 3) intent.putExtra("mode", "montage");
+                else if (which == 4) intent.putExtra("category", "Músicas");
+                startActivity(intent);
+            });
+            row.addView(item);
+        }
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(0xFF111318));
+        }
+    }
+
+    private List<VideoStore.VideoItem> buildAllFeedItems() {
+        return filterFeedItems(buildCatalogForFeed());
+    }
+
+    private List<VideoStore.VideoItem> buildFeedItems() {
+        return buildAllFeedItems();
+    }
+
+    private List<VideoStore.VideoItem> filterFeedItems(List<VideoStore.VideoItem> all) {
+        List<VideoStore.VideoItem> filtered = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        String query = searchQuery.toLowerCase(Locale.ROOT);
+        for (VideoStore.VideoItem video : all) {
+            if (!seen.add(video.id)) continue;
+            if (!video.own && VideoStore.isBlocked(this, video.ownerName)) continue;
+            if (!"all".equals(categoryFilter) && !categoryFilter.equals(video.category)) continue;
+            if ("following".equals(feedTab) && !video.own
+                    && !VideoStore.isFollowing(this, video.ownerName)
+                    && !(video.ownerUsername != null && !video.ownerUsername.isEmpty()
+                            && VideoStore.isFollowing(this, "@" + video.ownerUsername))) continue;
+            if ("local".equals(feedTab) && !video.own
+                    && !video.ownerName.toLowerCase(Locale.ROOT).contains("comunidade")
+                    && !video.ownerName.toLowerCase(Locale.ROOT).contains("brasil")) continue;
+            if (!query.isEmpty()) {
+                String haystack = (video.title + " " + video.caption + " " + video.ownerName + " " + video.category + " @" + ProfileStore.usernameForOwner(video.ownerName) + " @" + (video.ownerUsername == null ? "" : video.ownerUsername)).toLowerCase(Locale.ROOT);
+                if (!haystack.contains(query)) continue;
+            }
+            filtered.add(video);
+        }
+        return filtered;
+    }
+
+    // Catálogo de teste local: cerca de 240 capas de exemplo liberadas, geradas no
+    // aparelho sem copiar vídeo protegido, para quem entra ver o feed cheio.
+    // A paginação já está pronta para milhares reais vindos depois do
+    // servidor/Firebase e de envios liberados dos usuários, não embutidos no APK.
+    private List<VideoStore.VideoItem> exampleCatalog() {
+        String[] categories = {"Alegria", "Tristeza", "Comédia", "Aprenda a fazer"};
+        String[] icons = {"😄", "🙏", "😂", "🛠️"};
+        int[] colors = {0xFFFF8F00, 0xFF37474F, 0xFF6A1B9A, 0xFF00695C};
+        String[][] titles = {
+            {"Forró, teclado e alegria", "Dança coladinho em família", "Festa na comunidade", "Sorriso que contagia", "Música boa para animar", "Aniversário surpresa", "Brincadeira no quintal", "Alegria de viver", "Show de talentos da escola", "Domingo em família", "Piseiro para dançar", "Boa notícia do dia"},
+            {"Mensagem de força", "Saudade de quem partiu", "Carta para um amigo", "Não desista agora", "Oração da noite", "História de superação", "Abraço que consola", "Lembrança da infância", "Fé nos dias difíceis", "Despedida com carinho", "Choro e esperança", "Palavra de conforto"},
+            {"O tombo do vizinho", "Confusão na feira", "O cachorro esperto", "Pegadinha do bolo", "Imitando o locutor", "A galinha fujona", "Troca de nomes", "O telefone sem sinal", "Dança engraçada", "O gato no telhado", "História de pescador", "Risada garantida"},
+            {"Como fazer bolo de cenoura", "Aprenda teclado do zero", "Conserte a torneira pingando", "Plante tomate em casa", "Faça pão caseiro fofinho", "Costure um botão fácil", "Troque a lâmpada com segurança", "Faça sabão caseiro", "Aprenda a pescar", "Monte uma horta pequena", "Faça um banco de madeira", "Cuide das plantas no calor"}
+        };
+        String[][] captions = {
+            {"Toquinho para dançar coladinho 🎹", "Alegria para compartilhar com quem você ama.", "Vídeo de exemplo liberado do Via Láxia.", "Curta, comente e encaminhe para a família."},
+            {"Para quem precisa de força hoje. 🙏", "Mensagem de exemplo liberada do Via Láxia.", "Compartilhe com quem está precisando.", "Respire fundo: vai passar."},
+            {"Segura a risada 😂", "Comédia de exemplo liberada do Via Láxia.", "Encaminhe para aquele amigo engraçado.", "Final surpreendente!"},
+            {"Passo a passo devagar, para fazer em casa.", "Aula de exemplo liberada do Via Láxia.", "Salve para fazer depois.", "Comente se deu certo aí."}
+        };
+        String[] owners = {
+            "Forró da Comunidade", "Talentos do Brasil", "Alegria do Brasil", "Família Comunidade",
+            "Mensagens do Brasil", "Fé e Comunidade", "Risada do Brasil", "Comédia da Comunidade",
+            "Aprenda no Brasil", "Oficina da Comunidade", "Cozinha do Brasil", "Horta da Comunidade",
+            "Criadores Via Láxia", "Comunidade do Brasil", "Vozes do Brasil", "Quintal da Comunidade"
+        };
+        List<VideoStore.VideoItem> result = new ArrayList<>(EXAMPLE_CATALOG_SIZE);
+        long now = System.currentTimeMillis();
+        Random random = new Random(42L);
+        for (int i = 0; i < EXAMPLE_CATALOG_SIZE; i++) {
+            int cat = i % categories.length;
+            int part = i / categories.length + 1;
+            String title = titles[cat][(i / categories.length) % titles[cat].length] + " • parte " + part;
+            String caption = captions[cat][i % captions[cat].length];
+            String owner = owners[i % owners.length];
+            boolean allowDownload = i % 5 != 4;
+            boolean ai = i % 17 == 0;
+            int likes = 80 + random.nextInt(9800);
+            int comments = 3 + random.nextInt(420);
+            int shares = 2 + random.nextInt(900);
+            long createdAt = now - (long) (i % 720) * 60L * 60L * 1000L;
+            result.add(new VideoStore.VideoItem(
+                    "ex_" + cat + "_" + part, "", title, caption, false, createdAt,
+                    owner, "", false, allowDownload, ai, likes, comments, shares)
+                    .withCover(categories[cat], icons[cat], colors[cat]));
+        }
+        Collections.shuffle(result, new Random(20261213L));
+        return result;
+    }
+
+    private int loadNextFeedPage() {
+        List<VideoStore.VideoItem> filtered = filterFeedItems(buildCatalogForFeed());
+        feedTotal = filtered.size();
+        int added = 0;
+        for (VideoStore.VideoItem video : filtered) {
+            if (added >= FEED_PAGE_SIZE) break;
+            if (!seenFeedIds.add(video.id)) continue;
+            feedItems.add(video);
+            added++;
+        }
+        return added;
+    }
+
+    // Vídeos iniciais do aplicativo, para incentivar e mostrar como
+    // funciona. Nomes genéricos (Vídeo feliz, Vídeo alegre...), dono
+    // Via Láxia, sem identificar nenhuma pessoa.
+    private List<VideoStore.VideoItem> seedCatalog() {
+        String[][] seeds = {
+            {"Vídeo feliz", "Vídeo do aplicativo para mostrar como funciona.", "Alegria"},
+            {"Vídeo alegre", "Assista, curta, comente e compartilhe.", "Alegria"},
+            {"Vídeo de conversa boa", "Papo curto para assistir e compartilhar.", "Alegria"},
+            {"Vídeo de conselho", "Mensagem curta para o seu dia.", "Alegria"},
+            {"Vídeo de força", "Para quem precisa de força hoje.", "Tristeza"},
+            {"Vídeo com carinho", "Mensagem curta para a família.", "Alegria"},
+            {"Vídeo de ofertas", "Veja como um vídeo de divulgação aparece aqui.", "Alegria"},
+            {"Vídeo engraçado", "Resenha para rir e encaminhar.", "Comédia"},
+            {"Vídeo de música", "Toquinho para dançar coladinho.", "Músicas"},
+            {"Vídeo de som ligado", "Som bom para animar o dia.", "Músicas"},
+            {"Vídeo da natureza", "Paisagem calma para respirar.", "Alegria"},
+            {"Vídeo da chuva", "Natureza forte e bonita.", "Tristeza"},
+            {"Vídeo curioso", "Curiosidade para aprender.", "Aprenda a fazer"},
+            {"Vídeo emocionante", "História para assistir até o fim.", "Tristeza"},
+            {"Vídeo de resenha", "Resenha curta no Via Láxia.", "Comédia"},
+            {"Natureza calma", "Paisagem para respirar e relaxar.", "Alegria"},
+            {"Caminho da natureza", "Vídeo exemplar do Via Láxia.", "Alegria"},
+            {"Ano novo chegando", "Vídeo exemplar do Via Láxia.", "Alegria"},
+            {"Força no trabalho", "Mensagem de força para o dia a dia.", "Alegria"},
+            {"Resenha do ventilador", "Resenha curta para rir e encaminhar.", "Comédia"},
+            {"Bichinhos curiosos", "Vídeo exemplar do Via Láxia.", "Alegria"},
+            {"Som ligado no carro", "Som bom para animar o dia.", "Músicas"}
+        };
+        List<VideoStore.VideoItem> result = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        for (int i = 4; i < seeds.length; i++) {
+            int n = i + 1;
+            VideoStore.VideoItem video = new VideoStore.VideoItem(
+                    "seed_marco_" + n,
+                    "android.resource://" + getPackageName() + "/raw/seed_marco_" + n,
+                    seeds[i][0], seeds[i][1], false,
+                    now - (long) n * 60L * 60L * 1000L,
+                    "Via Láxia", "", false, true, n != 10, 0, 0, 0)
+                    .withCover(seeds[i][2], "▶", 0xFF263238);
+            video.ownerUsername = "vialaxia";
+            video.status = "approved";
+            result.add(video);
+        }
+        return result;
+    }
+
+    private List<VideoStore.VideoItem> buildCatalogForFeed() {
+        List<VideoStore.VideoItem> all = new ArrayList<>();
+        // Locais primeiro (arquivo neste aparelho toca), depois vídeos
+        // públicos aprovados do servidor, depois exemplos locais.
+        all.addAll(VideoStore.loadForAccount(this, AccountSync.currentUid(), false));
+        all.addAll(seedCatalog());
+        all.addAll(remoteVideos);
+        all.addAll(exampleCatalog());
+        return all;
+    }
+
+    private void renderFeed() {
+        updateTopTabs();
+        updateCategoryTabs();
+        feedItems = new ArrayList<>();
+        seenFeedIds.clear();
+        loadNextFeedPage();
+        if (feedItems.isEmpty()) {
+            String title = "following".equals(feedTab) ? "Seguindo" : "Nenhum vídeo encontrado";
+            String message = "following".equals(feedTab)
+                    ? "Você ainda não segue ninguém neste teste.\n\nVolte para Para você e toque em Seguir na bolinha do dono do vídeo."
+                    : "Tente outra pesquisa, outra categoria ou toque no + para publicar um vídeo.";
+            showSimpleFeedMessage(title, message);
+            return;
+        }
+        if (feedIndex < 0) feedIndex = 0;
+        if (feedIndex >= feedItems.size()) feedIndex = feedItems.size() - 1;
+        renderFeedItem(feedItems.get(feedIndex));
+    }
+
+    private void showSimpleFeedMessage(String title, String message) {
+        pauseCurrentVideo();
+        feedContainer.removeAllViews();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(28), dp(28), dp(28), dp(28));
+        box.setBackgroundResource(R.drawable.bg_video_placeholder);
+        TextView titleView = text(title, "#FFFFFF", 30, true);
+        titleView.setGravity(Gravity.CENTER);
+        TextView messageView = text(message, "#FFFFFF", 18, false);
+        messageView.setGravity(Gravity.CENTER);
+        messageView.setPadding(0, dp(16), 0, 0);
+        box.addView(titleView);
+        box.addView(messageView);
+        if (!searchQuery.isEmpty() || !"all".equals(categoryFilter)
+                || !"for_you".equals(feedTab)) {
+            Button all = button("Ver todos os vídeos", true);
+            all.setOnClickListener(v -> {
+                searchQuery = "";
+                categoryFilter = "all";
+                feedTab = "for_you";
+                feedIndex = 0;
+                show("home");
+            });
+            box.addView(all);
+        }
+        feedContainer.addView(box, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void renderFeedItem(VideoStore.VideoItem video) {
+        VideoStore.addHistory(this, video);
+        pauseCurrentVideo();
+        feedContainer.removeAllViews();
+
+        FrameLayout page = new FrameLayout(this);
+        currentFeedPage = page;
+        page.setBackgroundColor(Color.BLACK);
+        feedContainer.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        if (video.uri != null && !video.uri.isEmpty()) {
+            VideoView videoView = new VideoView(this);
+            currentVideoView = videoView;
+            page.addView(videoView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            videoView.setVideoURI(Uri.parse(video.uri));
+            videoView.setOnPreparedListener(mp -> {
+                mp.setLooping(true);
+                // Tela cheia de verdade: amplia e corta no centro
+                // (center-crop) até encostar na barrinha inferior,
+                // sem faixa preta enorme em cima/embaixo.
+                try {
+                    int videoWidth = mp.getVideoWidth();
+                    int videoHeight = mp.getVideoHeight();
+                    int pageWidth = page.getWidth();
+                    int pageHeight = page.getHeight();
+                    if (videoWidth > 0 && videoHeight > 0
+                            && pageWidth > 0 && pageHeight > 0) {
+                        float scale = Math.max(
+                                (float) pageWidth / videoWidth,
+                                (float) pageHeight / videoHeight);
+                        int width = Math.round(videoWidth * scale);
+                        int height = Math.round(videoHeight * scale);
+                        FrameLayout.LayoutParams cropParams =
+                                new FrameLayout.LayoutParams(width, height,
+                                        Gravity.CENTER);
+                        videoView.setLayoutParams(cropParams);
+                    }
+                } catch (Exception ignored) {
+                }
+                // Só toca na tela atual: se já saiu para um perfil,
+                // o vídeo do feed não volta a falar lá dentro.
+                if (!userPausedVideo && "home".equals(section)
+                        && currentVideoView == videoView) {
+                    videoView.start();
+                }
+            });
+            videoView.setOnErrorListener((mp, what, extra) -> {
+                Toast.makeText(this, "Não consegui tocar este vídeo neste aparelho.", Toast.LENGTH_LONG).show();
+                return true;
+            });
+        } else {
+            View cover = new View(this);
+            int baseColor = video.coverColor == 0 ? 0xFF263238 : video.coverColor;
+            GradientDrawable gradientCover = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[]{baseColor, Color.rgb(8, 8, 14), baseColor});
+            cover.setBackground(gradientCover);
+            page.addView(cover, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            TextView play = text(video.coverIcon == null || video.coverIcon.isEmpty() ? "▶" : video.coverIcon,
+                    "#FFFFFF", 110, true);
+            play.setGravity(Gravity.CENTER);
+            play.setShadowLayer(10, 0, 3, Color.BLACK);
+            FrameLayout.LayoutParams playParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+            playParams.bottomMargin = dp(90);
+            page.addView(play, playParams);
+            coverAnimator = ObjectAnimator.ofFloat(play, "scaleX", 1f, 1.18f);
+            coverAnimator.setDuration(900);
+            coverAnimator.setRepeatMode(ValueAnimator.REVERSE);
+            coverAnimator.setRepeatCount(ValueAnimator.INFINITE);
+            coverAnimator.start();
+            ObjectAnimator floatY = ObjectAnimator.ofFloat(play, "translationY", 0f, -dp(18));
+            floatY.setDuration(1200);
+            floatY.setRepeatMode(ValueAnimator.REVERSE);
+            floatY.setRepeatCount(ValueAnimator.INFINITE);
+            floatY.start();
+        }
+
+        // Selo próprio do Via Láxia no canto: só vídeo publicado e
+        // aprovado na moderação, com direitos autorais respeitados.
+        // Não é certificação externa nem entidade inventada.
+        boolean verifiedSeal = "approved".equals(video.status)
+                && (video.remote || video.own
+                        || "vialaxia".equals(video.ownerUsername));
+        if (verifiedSeal) {
+            TextView seal = text("✓ Via Láxia verificado", "#FFFFFF", 12, true);
+            seal.setGravity(Gravity.CENTER);
+            seal.setBackgroundResource(R.drawable.bg_seal);
+            seal.setPadding(dp(10), dp(5), dp(10), dp(5));
+            FrameLayout.LayoutParams sealParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.START);
+            sealParams.setMargins(dp(12), dp(12), 0, 0);
+            seal.setOnClickListener(v -> Toast.makeText(this,
+                    "Vídeo verificado e analisado pela moderação do Via Láxia. "
+                            + "Direitos autorais respeitados: publique só conteúdo seu "
+                            + "ou com licença. Selo próprio do Via Láxia.",
+                    Toast.LENGTH_LONG).show());
+            page.addView(seal, sealParams);
+        }
+
+        View gradient = new View(this);
+        gradient.setBackgroundResource(R.drawable.bg_feed_gradient);
+        FrameLayout.LayoutParams gradientParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(280), Gravity.BOTTOM);
+        page.addView(gradient, gradientParams);
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setPadding(dp(16), dp(12), dp(92), dp(18));
+        FrameLayout.LayoutParams infoParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        page.addView(info, infoParams);
+
+        String ownerLabel = (video.aiContent || video.aiInterference ? "IA " : "")
+                + video.ownerName
+                + (video.ownerUsername != null && !video.ownerUsername.isEmpty()
+                        ? "  @" + video.ownerUsername : "")
+                + "  ·  " + timeAgo(video.createdAt);
+        TextView owner = text(ownerLabel, "#FFFFFF", 18, true);
+        owner.setShadowLayer(6, 0, 1, Color.BLACK);
+        owner.setOnClickListener(v -> openOwnerProfile(video));
+        info.addView(owner);
+        TextView title = text(displayTitle(video), "#FFFFFF", 20, true);
+        title.setShadowLayer(6, 0, 1, Color.BLACK);
+        title.setPadding(0, dp(6), 0, 0);
+        info.addView(title);
+        // Feed limpo: sem legenda/textos de modelo, sem texto longo
+        // de IA e sem posição/categoria. Se for IA, só "IA" na frente
+        // do nome do usuário, acima.
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        actions.setGravity(Gravity.CENTER_HORIZONTAL);
+        actions.setPadding(dp(4), dp(8), dp(8), dp(12));
+        FrameLayout.LayoutParams actionsParams = new FrameLayout.LayoutParams(
+                dp(86), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.BOTTOM);
+        actionsParams.bottomMargin = dp(18);
+        page.addView(actions, actionsParams);
+
+        actions.addView(ownerAvatar(video));
+        if (!video.own) {
+            boolean realOwner = video.remote && video.ownerId != null
+                    && !video.ownerId.isEmpty()
+                    && !video.ownerId.equals(AccountSync.currentUid());
+            boolean following = VideoStore.isFollowing(this, video.ownerName)
+                    || (realOwner && VideoStore.isFollowing(this, "uid:" + video.ownerId));
+            TextView follow = text(following ? "Seguindo" : "Seguir", "#FFFFFF", 13, true);
+            follow.setGravity(Gravity.CENTER);
+            follow.setBackgroundResource(following ? R.drawable.bg_following_pill : R.drawable.bg_follow_pill);
+            LinearLayout.LayoutParams followParams = new LinearLayout.LayoutParams(dp(76), dp(34));
+            followParams.topMargin = dp(6);
+            followParams.bottomMargin = dp(10);
+            follow.setLayoutParams(followParams);
+            follow.setOnClickListener(v -> {
+                if (!realOwner) {
+                    boolean next = VideoStore.toggleFollowing(this, video.ownerName);
+                    Toast.makeText(this, next ? "Você está seguindo " + video.ownerName + "." : "Você deixou de seguir " + video.ownerName + ".", Toast.LENGTH_SHORT).show();
+                    renderFeedItem(video);
+                    return;
+                }
+                follow.setEnabled(false);
+                follow.setText("...");
+                RealFollows.setFollowing(video.ownerId, !following,
+                        new RealFollows.Callback() {
+                            @Override public void onSuccess(boolean nowFollowing) {
+                                setLocalFollowingKeys(video.ownerName,
+                                        video.ownerUsername, video.ownerId, nowFollowing);
+                                Toast.makeText(MainActivity.this, nowFollowing
+                                        ? "Você está seguindo " + video.ownerName + "."
+                                        : "Você deixou de seguir " + video.ownerName + ".",
+                                        Toast.LENGTH_SHORT).show();
+                                renderFeedItem(video);
+                            }
+                            @Override public void onError(String message) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                                renderFeedItem(video);
+                            }
+                        });
+            });
+            actions.addView(follow);
+        } else {
+            TextView mine = text("Seu vídeo", "#35A05E", 13, true);
+            mine.setGravity(Gravity.CENTER);
+            mine.setPadding(0, dp(6), 0, dp(10));
+            actions.addView(mine);
+        }
+
+        boolean liked = VideoStore.isLiked(this, video.id);
+        Integer realLikes = remoteLikeCounts.get(video.id);
+        int likeCount = realLikes != null ? realLikes
+                : video.baseLikes + (liked ? 1 : 0);
+        actions.addView(actionButton(liked ? "♥" : "♡", formatCount(likeCount), liked ? "#FF2E4D" : "#FFFFFF", v -> {
+            // Curtir é permanente: clicar de novo não descurte, só solta
+            // coraçõezinhos rosa, azul, vermelho e violeta na tela.
+            boolean alreadyLiked = VideoStore.isLiked(this, video.id);
+            boolean next = VideoStore.likePermanently(this, video.id);
+            if (alreadyLiked) {
+                burstHearts(page);
+                return;
+            }
+            renderFeedItem(video);
+            // Uma explosão só, na página nova (a antiga já saiu da tela).
+            burstHearts(currentFeedPage);
+            // Vídeo real registrado no servidor: curtida cruza para o dono
+            // em até 25 segundos e aparece no painel dele com coração.
+            boolean realVideo = video.remote
+                    || (video.own && "synced".equals(video.syncState));
+            if (realVideo && AccountSync.isSignedIn()) {
+                RealLikes.setLiked(video.id, next, new RealLikes.Callback() {
+                    @Override public void onSuccess(boolean nowLiked) {
+                        RealLikes.count(video.id, new RealLikes.LikesCallback() {
+                            @Override public void onResult(List<String> likers, boolean mine) {
+                                remoteLikeCounts.put(video.id, likers.size());
+                                if ("home".equals(section) && !feedItems.isEmpty()
+                                        && feedItems.get(feedIndex).id.equals(video.id)) {
+                                    renderFeedItem(video);
+                                }
+                            }
+                            @Override public void onError(String message) {}
+                        });
+                    }
+                    @Override public void onError(String message) {
+                        VideoStore.toggleLike(MainActivity.this, video.id);
+                        Toast.makeText(MainActivity.this, message,
+                                Toast.LENGTH_LONG).show();
+                        if ("home".equals(section)) renderFeedItem(video);
+                    }
+                });
+            }
+        }));
+
+        Integer realComments = remoteCommentCounts.get(video.id);
+        int commentCount = realComments != null ? realComments
+                : video.baseComments + VideoStore.comments(this, video.id).size();
+        actions.addView(actionButton("💬", !video.own && video.forbidComments ? "Sem comentar" : formatCount(commentCount), "#FFFFFF", v -> showComments(video)));
+        actions.addView(actionButton("➦", !video.own && video.forbidShare ? "Sem encaminhar" : formatCount(VideoStore.shareCount(this, video)), "#FFFFFF", v -> shareVideo(video)));
+        actions.addView(actionButton("⬇", video.own || video.allowDownload || video.allowVideoOnlyDownload ? "Baixar" : "Sem baixar", "#FFFFFF", v -> downloadVideo(video)));
+        actions.addView(audioDiscButton(video));
+        boolean saved = VideoStore.isSaved(this, video.id);
+        actions.addView(actionButton(saved ? "🔖" : "♡", saved ? "Salvo" : "Salvar", saved ? "#35A05E" : "#F5E9DC", v -> {
+            boolean next = VideoStore.toggleSaved(this, video.id);
+            if (video.remote || (video.own && "synced".equals(video.syncState))) {
+                CloudSync.setSaved(video.id, next);
+            }
+            Toast.makeText(this, next ? "Vídeo salvo no seu perfil." : "Vídeo removido dos salvos.", Toast.LENGTH_SHORT).show();
+            renderFeedItem(video);
+        }));
+
+        if (profileFeedMode) {
+            TextView backArrow = text("←", "#FFFFFF", 34, true);
+            backArrow.setGravity(Gravity.CENTER);
+            backArrow.setShadowLayer(8, 0, 2, Color.BLACK);
+            FrameLayout.LayoutParams backParams = new FrameLayout.LayoutParams(
+                    dp(56), dp(56), Gravity.TOP | Gravity.START);
+            backParams.setMargins(dp(6), dp(44), 0, 0);
+            backArrow.setLayoutParams(backParams);
+            backArrow.setOnClickListener(v -> show(profileFeedReturn));
+            page.addView(backArrow);
+            LinearLayout arrows = new LinearLayout(this);
+            arrows.setOrientation(LinearLayout.VERTICAL);
+            arrows.setGravity(Gravity.CENTER);
+            FrameLayout.LayoutParams arrowsParams = new FrameLayout.LayoutParams(
+                    dp(56), ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.START | Gravity.CENTER_VERTICAL);
+            arrowsParams.setMargins(dp(6), 0, 0, 0);
+            arrows.setLayoutParams(arrowsParams);
+            TextView up = text("↑", "#FFFFFF", 36, true);
+            up.setGravity(Gravity.CENTER);
+            up.setShadowLayer(8, 0, 2, Color.BLACK);
+            up.setOnClickListener(v -> {
+                if (feedIndex > 0) {
+                    feedIndex--;
+                    userPausedVideo = false;
+                    renderFeedItem(feedItems.get(feedIndex));
+                }
+            });
+            arrows.addView(up);
+            TextView down = text("↓", "#FFFFFF", 36, true);
+            down.setGravity(Gravity.CENTER);
+            down.setShadowLayer(8, 0, 2, Color.BLACK);
+            down.setOnClickListener(v -> {
+                if (feedIndex < feedItems.size() - 1) {
+                    feedIndex++;
+                    userPausedVideo = false;
+                    renderFeedItem(feedItems.get(feedIndex));
+                } else {
+                    Toast.makeText(this, "Você viu todos os vídeos deste perfil.",
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+            arrows.addView(down);
+            page.addView(arrows);
+        }
+
+        // Pausa sem mostrar botão nenhum: clicou na tela, o vídeo
+        // para; clicou de novo, volta. Nada aparece no meio.
+
+        // Marca d'água móvel do criador: o nome do dono/usuário
+        // aparece numa quina de baixo, some devagar e aparece na
+        // outra quina, sucessivamente, como logo do criador.
+        String watermarkName = video.ownerUsername != null
+                && !video.ownerUsername.isEmpty()
+                ? "@" + video.ownerUsername : video.ownerName;
+        if (watermarkName != null && !watermarkName.trim().isEmpty()) {
+            TextView watermark = text("◆ " + watermarkName.trim(),
+                    "#FFFFFF", 14, true);
+            watermark.setShadowLayer(6, 0, 1, Color.BLACK);
+            watermark.setPadding(dp(10), dp(5), dp(10), dp(5));
+            watermark.setBackgroundColor(Color.argb(70, 0, 0, 0));
+            watermark.setAlpha(0f);
+            FrameLayout.LayoutParams wmParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.START);
+            wmParams.setMargins(dp(14), 0, dp(14), dp(178));
+            page.addView(watermark, wmParams);
+            boolean[] rightCorner = {false};
+            watermarkCycle = new Runnable() {
+                @Override public void run() {
+                    if (page.getParent() == null) return;
+                    wmParams.gravity = Gravity.BOTTOM
+                            | (rightCorner[0] ? Gravity.END : Gravity.START);
+                    // Na quina direita, sobe acima dos botões laterais.
+                    wmParams.bottomMargin = rightCorner[0] ? dp(430) : dp(178);
+                    watermark.setLayoutParams(wmParams);
+                    watermark.animate().alpha(0.85f).setDuration(900)
+                            .withEndAction(() -> watermark.animate()
+                                    .alpha(0f).setStartDelay(2200)
+                                    .setDuration(1200)
+                                    .withEndAction(() -> {
+                                        rightCorner[0] = !rightCorner[0];
+                                        if (watermarkCycle != null) {
+                                            handler.postDelayed(
+                                                    watermarkCycle, 350);
+                                        }
+                                    }).start())
+                            .start();
+                }
+            };
+            handler.postDelayed(watermarkCycle, 600);
+        }
+
+        GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(MotionEvent e) { return true; }
+
+            @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
+                if (e1 == null || e2 == null) return false;
+                float dy = e2.getY() - e1.getY();
+                if (Math.abs(dy) < dp(70)) return false;
+                if (dy < 0) {
+                    if (!profileFeedMode && feedIndex >= feedItems.size() - 1) loadNextFeedPage();
+                    if (feedIndex < feedItems.size() - 1) {
+                        feedIndex++;
+                        userPausedVideo = false;
+                        renderFeedItem(feedItems.get(feedIndex));
+                        return true;
+                    }
+                    Toast.makeText(MainActivity.this, "Você viu todos os vídeos desta lista. Troque de categoria para ver mais.", Toast.LENGTH_SHORT).show();
+                    return true;
+                }
+                if (dy > 0 && feedIndex > 0) {
+                    feedIndex--;
+                    userPausedVideo = false;
+                    renderFeedItem(feedItems.get(feedIndex));
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (currentVideoView != null) {
+                    // Clicou, pausa e fica pausado até clicar de novo
+                    // para despausar. Nada retoma o som sozinho.
+                    if (currentVideoView.isPlaying()) {
+                        userPausedVideo = true;
+                        currentVideoView.pause();
+                    } else {
+                        userPausedVideo = false;
+                        currentVideoView.start();
+                    }
+                } else if (video.uri == null || video.uri.isEmpty()) {
+                    Toast.makeText(MainActivity.this, video.remote
+                            ? "Este vídeo foi aprovado, mas o arquivo ainda não está no armazenamento gratuito. Outra conta ainda não consegue assistir."
+                            : "Vídeo de exemplo liberado. Curta, comente, encaminhe ou baixe quando o dono permitir.", Toast.LENGTH_LONG).show();
+                }
+                return true;
+            }
+        });
+        page.setOnTouchListener((v, event) -> detector.onTouchEvent(event));
+        // O toque também vale direto na superfície do vídeo, para
+        // pausar/despausar e passar o dedo sem depender da página.
+        if (currentVideoView != null) {
+            currentVideoView.setOnTouchListener(
+                    (v, event) -> detector.onTouchEvent(event));
+        }
+    }
+
+    // Perfil da casa: foto é a imagem/ícone do aplicativo, nunca só "V".
+    private boolean isHouseName(String name) {
+        return name != null && ("Via Láxia".equals(name.trim())
+                || "vialaxia".equalsIgnoreCase(name.trim())
+                || "@vialaxia".equalsIgnoreCase(name.trim()));
+    }
+
+    private boolean applyHousePhoto(ImageView photo, String name) {
+        if (!isHouseName(name)) return false;
+        android.graphics.Bitmap bitmap = CoverImage.bitmap(this);
+        if (bitmap == null) return false;
+        photo.setImageBitmap(bitmap);
+        return true;
+    }
+
+    private FrameLayout ownerAvatar(VideoStore.VideoItem video) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setLayoutParams(new LinearLayout.LayoutParams(dp(58), dp(58)));
+        ImageView photo = new ImageView(this);
+        photo.setBackgroundResource(R.drawable.bg_avatar);
+        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photo.setClipToOutline(true);
+        photo.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        String photoUri = video.ownerPhotoUri;
+        if ((photoUri == null || photoUri.isEmpty()) && video.own) {
+            photoUri = VideoStore.prefs(this).getString("profile_photo", "");
+        }
+        boolean housePhoto = applyHousePhoto(photo, video.ownerName)
+                || applyHousePhoto(photo, video.ownerUsername);
+        if (!housePhoto && photoUri != null && !photoUri.isEmpty()) {
+            try { photo.setImageURI(Uri.parse(photoUri)); } catch (Exception ignored) {}
+        }
+        frame.addView(photo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (!housePhoto && (photoUri == null || photoUri.isEmpty())) {
+            String initial = video.ownerName == null || video.ownerName.isEmpty()
+                    ? "M" : video.ownerName.substring(0, 1).toUpperCase(Locale.ROOT);
+            TextView letter = text(initial, "#FFFFFF", 26, true);
+            letter.setGravity(Gravity.CENTER);
+            frame.addView(letter, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        frame.setOnClickListener(v -> openOwnerProfile(video));
+        return frame;
+    }
+
+
+    // Clicar no coração (de novo também, sem descurtir) solta milhares
+    // de corações coloridos por 5 segundos, em aurora ilustrativa única.
+    // Uma só View no Canvas, otimizada para não travar o celular.
+    private void burstHearts(FrameLayout page) {
+        if (page == null) return;
+        View old = page.findViewWithTag("hearts_overlay");
+        if (old instanceof HeartsOverlayView) {
+            ((HeartsOverlayView) old).stop();
+        }
+        if (old != null) page.removeView(old);
+        HeartsOverlayView overlay = new HeartsOverlayView(this);
+        overlay.setTag("hearts_overlay");
+        page.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.start(() -> page.removeView(overlay));
+    }
+
+    private LinearLayout actionButton(String icon, String label, String color, View.OnClickListener listener) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(0, dp(7), 0, dp(7));
+        box.setOnClickListener(listener);
+        TextView iconView = text(icon, color, 30, true);
+        iconView.setGravity(Gravity.CENTER);
+        iconView.setShadowLayer(7, 0, 1, Color.BLACK);
+        TextView labelView = text(label, "#FFFFFF", 13, true);
+        labelView.setGravity(Gravity.CENTER);
+        labelView.setShadowLayer(7, 0, 1, Color.BLACK);
+        box.addView(iconView);
+        box.addView(labelView);
+        return box;
+    }
+
+    private void showComments(VideoStore.VideoItem video) {
+        if (!video.own && video.forbidComments) {
+            Toast.makeText(this, "O dono proibiu comentar neste vídeo.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        boolean realVideo = (video.remote
+                || (video.own && "synced".equals(video.syncState)))
+                && AccountSync.isSignedIn();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(8));
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(listBox);
+        Runnable renderLocal = () -> {
+            listBox.removeAllViews();
+            List<String> comments = new ArrayList<>(VideoStore.comments(this, video.id));
+            comments.addAll(VideoStore.seedComments(video));
+            if (comments.isEmpty()) {
+                listBox.addView(text("Ainda não há comentários. Seja o primeiro.",
+                        "#333333", 16, false));
+            } else {
+                for (String comment : comments) {
+                    TextView view = text(comment, "#222222", 16, false);
+                    view.setPadding(0, dp(7), 0, dp(7));
+                    listBox.addView(view);
+                }
+            }
+        };
+        renderLocal.run();
+        EditText input = new EditText(this);
+        input.setHint("Escreva um comentário");
+        input.setSingleLine(false);
+        input.setMinLines(2);
+        box.addView(input);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        final ListenerRegistration[] registration = new ListenerRegistration[1];
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Comentários")
+                .setView(scroll)
+                .setPositiveButton("Comentar", null)
+                .setNegativeButton("Fechar", null)
+                .show();
+        dialog.setOnDismissListener(d -> {
+            if (registration[0] != null) registration[0].remove();
+        });
+        if (realVideo) {
+            listBox.removeAllViews();
+            listBox.addView(text("Carregando comentários...", "#333333", 16, false));
+            registration[0] = RealComments.listen(video.id,
+                    new RealComments.CommentsCallback() {
+                        @Override public void onResult(List<RealComments.Comment> comments) {
+                            remoteCommentCounts.put(video.id, comments.size());
+                            listBox.removeAllViews();
+                            if (comments.isEmpty()) {
+                                listBox.addView(text("Ainda não há comentários. Seja o primeiro.",
+                                        "#333333", 16, false));
+                                return;
+                            }
+                            for (RealComments.Comment comment : comments) {
+                                TextView view = text("💬 " + comment.text,
+                                        "#222222", 16, false);
+                                view.setPadding(0, dp(7), 0, dp(7));
+                                listBox.addView(view);
+                                PublicProfileSearch.findByUid(comment.authorUid,
+                                        new PublicProfileSearch.Callback() {
+                                            @Override public void onResult(
+                                                    List<PublicProfileSearch.PublicProfile> profiles) {
+                                                if (!profiles.isEmpty()) {
+                                                    view.setText(profiles.get(0).displayName
+                                                            + ": " + comment.text);
+                                                }
+                                            }
+                                            @Override public void onError(String message) {}
+                                        });
+                            }
+                        }
+                        @Override public void onError(String message) {
+                            renderLocal.run();
+                        }
+                    });
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String value = input.getText().toString().trim();
+            if (value.isEmpty()) {
+                Toast.makeText(this, "Escreva um comentário primeiro.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String author = VideoStore.prefs(this).getString("profile_name", "Meu perfil");
+            if (!realVideo) {
+                VideoStore.addComment(this, video.id, author, value);
+                dialog.dismiss();
+                renderFeedItem(video);
+                return;
+            }
+            // Comentário real: cruza para o dono em até 30 segundos e
+            // acende a bolinha vermelha no sininho dele.
+            RealComments.send(video.id, value, new RealComments.Callback() {
+                @Override public void onSuccess(RealComments.Comment comment) {
+                    input.setText("");
+                    Toast.makeText(MainActivity.this, "Comentário publicado.",
+                            Toast.LENGTH_SHORT).show();
+                }
+                @Override public void onError(String message) {
+                    Toast.makeText(MainActivity.this, message,
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
+    private void shareVideo(VideoStore.VideoItem video) {
+        if (!video.own && video.forbidShare) {
+            Toast.makeText(this, "O dono proibiu encaminhar este vídeo.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Encaminhar vídeo")
+                .setItems(new CharSequence[]{"Para pessoas no Via Láxia", "Compartilhar fora do Via Láxia"}, (dialog, which) -> {
+                    if (which == 0) showForwardInside(video);
+                    else shareOutside(video);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void showForwardInside(VideoStore.VideoItem video) {
+        List<String> people = new ArrayList<>();
+        for (VideoStore.VideoItem item : buildAllFeedItems()) {
+            if (!item.own && VideoStore.isFollowing(this, item.ownerName) && !people.contains(item.ownerName)) {
+                people.add(item.ownerName);
+            }
+            if (people.size() >= 12) break;
+        }
+        String[] contacts = {"Maria Clara", "João Pedro", "Ana Beatriz", "Carlos Eduardo",
+                "Fernanda Lima", "Lucas Santos", "Juliana Costa", "Família Comunidade"};
+        for (String contact : contacts) if (!people.contains(contact)) people.add(contact);
+        CharSequence[] names = people.toArray(new CharSequence[0]);
+        new AlertDialog.Builder(this)
+                .setTitle("Encaminhar para quem?")
+                .setItems(names, (dialog, which) -> {
+                    String person = people.get(which);
+                    VideoStore.addForward(this, video, person);
+                    Toast.makeText(this, "Vídeo encaminhado para " + person + " no Via Láxia (teste local).", Toast.LENGTH_LONG).show();
+                    renderFeedItem(video);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void shareOutside(VideoStore.VideoItem video) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType(video.uri != null && !video.uri.isEmpty() ? "video/*" : "text/plain");
+        intent.putExtra(Intent.EXTRA_SUBJECT, displayTitle(video));
+        intent.putExtra(Intent.EXTRA_TEXT, displayTitle(video) + "\n" + video.caption + "\n\nVi no Via Láxia.");
+        if (video.uri != null && !video.uri.isEmpty()) {
+            intent.putExtra(Intent.EXTRA_STREAM, Uri.parse(video.uri));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        try {
+            startActivity(Intent.createChooser(intent, "Encaminhar vídeo"));
+            VideoStore.addShare(this, video);
+            renderFeedItem(video);
+        } catch (Exception e) {
+            Toast.makeText(this, "Não encontrei aplicativo para encaminhar.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // Abaixo da setinha baixar: bolinha de disco antigo (borda preta,
+    // centro branco) para extrair/baixar só o áudio do vídeo, somente
+    // quando o dono permite e os direitos são respeitados.
+    private View audioDiscButton(VideoStore.VideoItem video) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(4), dp(6), dp(4), dp(6));
+        TextView disc = new TextView(this);
+        disc.setText("●");
+        disc.setTextColor(Color.WHITE);
+        disc.setTextSize(13);
+        disc.setGravity(Gravity.CENTER);
+        GradientDrawable outer = new GradientDrawable();
+        outer.setShape(GradientDrawable.OVAL);
+        outer.setColor(Color.BLACK);
+        outer.setStroke(dp(2), Color.rgb(60, 60, 60));
+        GradientDrawable inner = new GradientDrawable();
+        inner.setShape(GradientDrawable.OVAL);
+        inner.setColor(Color.WHITE);
+        LayerDrawable layers = new LayerDrawable(
+                new android.graphics.drawable.Drawable[]{outer, inner});
+        layers.setLayerInset(1, dp(14), dp(14), dp(14), dp(14));
+        disc.setBackground(layers);
+        disc.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        box.addView(disc);
+        TextView label = text(video.own || video.allowAudioDownload
+                ? "Áudio" : "Sem áudio", "#FFFFFF", 11, true);
+        label.setGravity(Gravity.CENTER);
+        box.addView(label);
+        box.setOnClickListener(v -> downloadAudioOnly(video));
+        return box;
+    }
+
+    private void downloadAudioOnly(VideoStore.VideoItem video) {
+        if (!video.own && !video.allowAudioDownload) {
+            Toast.makeText(this, "O dono deste vídeo não permitiu baixar "
+                    + "nem o áudio. Direitos respeitados.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "💿 Extraindo só o áudio do vídeo…",
+                Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String result;
+            try {
+                result = extractAudioToDownloads(video);
+            } catch (Exception e) {
+                result = null;
+            }
+            String message = result == null
+                    ? "Não consegui extrair o áudio deste vídeo neste aparelho."
+                    : "Áudio baixado: " + result;
+            runOnUiThread(() -> Toast.makeText(this, message,
+                    Toast.LENGTH_LONG).show());
+        }).start();
+    }
+
+    private String extractAudioToDownloads(VideoStore.VideoItem video)
+            throws Exception {
+        // Copia o vídeo para cache, extrai a trilha de áudio com
+        // MediaExtractor/MediaMuxer e salva .m4a em Downloads.
+        File source = new File(getCacheDir(), "audio-source.mp4");
+        try (InputStream input = video.uri == null || video.uri.isEmpty()
+                ? getResources().openRawResource(R.raw.mv_example)
+                : getContentResolver().openInputStream(Uri.parse(video.uri));
+             OutputStream output = new FileOutputStream(source)) {
+            if (input == null) return null;
+            copy(input, output);
+        }
+        MediaExtractor extractor = new MediaExtractor();
+        extractor.setDataSource(source.getAbsolutePath());
+        int audioTrack = -1;
+        MediaFormat audioFormat = null;
+        for (int i = 0; i < extractor.getTrackCount(); i++) {
+            MediaFormat format = extractor.getTrackFormat(i);
+            String mime = format.getString(MediaFormat.KEY_MIME);
+            if (mime != null && mime.startsWith("audio/")) {
+                audioTrack = i;
+                audioFormat = format;
+                break;
+            }
+        }
+        if (audioTrack < 0) {
+            extractor.release();
+            return null;
+        }
+        extractor.selectTrack(audioTrack);
+        File audioFile = new File(getCacheDir(), "audio-extraido.m4a");
+        MediaMuxer muxer = new MediaMuxer(audioFile.getAbsolutePath(),
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        int muxerTrack = muxer.addTrack(audioFormat);
+        muxer.start();
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(512 * 1024);
+        android.media.MediaCodec.BufferInfo info =
+                new android.media.MediaCodec.BufferInfo();
+        while (true) {
+            int size = extractor.readSampleData(buffer, 0);
+            if (size < 0) break;
+            info.offset = 0;
+            info.size = size;
+            info.presentationTimeUs = extractor.getSampleTime();
+            info.flags = extractor.getSampleFlags();
+            muxer.writeSampleData(muxerTrack, buffer, info);
+            extractor.advance();
+        }
+        muxer.stop();
+        muxer.release();
+        extractor.release();
+        String safeTitle = displayTitle(video)
+                .replaceAll("[^A-Za-z0-9 _-]", "").trim();
+        if (safeTitle.isEmpty()) safeTitle = "via-laxia-audio";
+        String fileName = safeTitle + "-audio-"
+                + System.currentTimeMillis() + ".m4a";
+        try (InputStream input = new java.io.FileInputStream(audioFile)) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "audio/mp4");
+                values.put(MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/Via Láxia");
+                Uri target = getContentResolver().insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (target == null) return null;
+                try (OutputStream output =
+                             getContentResolver().openOutputStream(target)) {
+                    if (output == null) return null;
+                    copy(input, output);
+                }
+                return "Downloads/Via Láxia/" + fileName;
+            }
+            File dir = new File(getExternalFilesDir(
+                    Environment.DIRECTORY_DOWNLOADS), "Via Láxia");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            File target = new File(dir, fileName);
+            try (OutputStream output = new FileOutputStream(target)) {
+                copy(input, output);
+            }
+            return target.getAbsolutePath();
+        }
+    }
+
+    private void downloadVideo(VideoStore.VideoItem video) {
+        if (!video.own && !video.allowDownload && !video.allowVideoOnlyDownload) {
+            Toast.makeText(this, "O dono deste vídeo não permitiu baixar.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        // Vídeo de exemplo liberado: baixa o arquivo de exemplo gerado pelo MV.
+        // Vídeo real de outra pessoa só baixa quando o dono permite (acima).
+        new Thread(() -> {
+            String result;
+            try {
+                result = copyVideoToDownloads(video);
+            } catch (Exception e) {
+                result = null;
+            }
+            String message = result == null
+                    ? "Não consegui baixar este vídeo neste aparelho."
+                    : "Vídeo baixado: " + result;
+            runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+        }).start();
+    }
+
+    private String copyVideoToDownloads(VideoStore.VideoItem video) throws Exception {
+        String safeTitle = displayTitle(video).replaceAll("[^A-Za-z0-9 _-]", "").trim();
+        if (safeTitle.isEmpty()) safeTitle = "mv-video";
+        String fileName = safeTitle + "-" + System.currentTimeMillis() + ".mp4";
+        try (InputStream input = video.uri == null || video.uri.isEmpty()
+                ? getResources().openRawResource(R.raw.mv_example)
+                : getContentResolver().openInputStream(Uri.parse(video.uri))) {
+            if (input == null) return null;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "video/mp4");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Via Láxia");
+                Uri target = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (target == null) return null;
+                try (OutputStream output = getContentResolver().openOutputStream(target)) {
+                    if (output == null) return null;
+                    copy(input, output);
+                }
+                return "Downloads/Via Láxia/" + fileName;
+            }
+            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Via Láxia");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            File target = new File(dir, fileName);
+            try (OutputStream output = new FileOutputStream(target)) {
+                copy(input, output);
+            }
+            return target.getAbsolutePath();
+        }
+    }
+
+    private void copy(InputStream input, OutputStream output) throws Exception {
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+        output.flush();
+    }
+
+    private void pauseCurrentVideo() {
+        if (watermarkCycle != null) {
+            handler.removeCallbacks(watermarkCycle);
+            watermarkCycle = null;
+        }
+        if (coverAnimator != null) {
+            coverAnimator.cancel();
+            coverAnimator = null;
+        }
+        if (currentVideoView != null) {
+            try {
+                currentVideoView.stopPlayback();
+            } catch (Exception ignored) {
+            }
+            currentVideoView = null;
+        }
+    }
+
+    private String timeAgo(long createdAt) {
+        if (createdAt <= 0) return "agora";
+        long diff = Math.max(0, System.currentTimeMillis() - createdAt);
+        long minutes = diff / 60000L;
+        if (minutes < 1) return "agora";
+        if (minutes < 60) return minutes + " min atrás";
+        long hours = minutes / 60L;
+        if (hours < 24) return hours + "h atrás";
+        long days = hours / 24L;
+        return days == 1 ? "1 dia atrás" : days + " dias atrás";
+    }
+
+    private String formatCount(int value) {
+        if (value < 1000) return String.valueOf(value);
+        if (value < 1000000) return String.format(Locale.ROOT, "%.1f mil", value / 1000.0).replace(".0", "");
+        return String.format(Locale.ROOT, "%.1f mi", value / 1000000.0).replace(".0", "");
+    }
+
+    // Músicas no lugar do Jogo: músicas e vídeos com foto publicados.
+    private void showMusic() {
+        addTitle("🎵 Músicas");
+        addText("Músicas e vídeos com foto publicados no Via Láxia. "
+                + "Toque no + e escolha Publicar música / vídeo com foto.",
+                "#CFCFD8", 16);
+        List<VideoStore.VideoItem> music = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (VideoStore.VideoItem video : buildCatalogForFeed()) {
+            if (!seen.add(video.id) || video.draft) continue;
+            String haystack = (displayTitle(video) + " " + video.caption + " "
+                    + video.category).toLowerCase(Locale.ROOT);
+            if ("Músicas".equals(video.category)
+                    || haystack.contains("música") || haystack.contains("musica")
+                    || haystack.contains("forró") || haystack.contains("forro")
+                    || haystack.contains("teclado") || haystack.contains("piseiro")
+                    || haystack.contains("arrocha") || haystack.contains("sertanejo")
+                    || haystack.contains("toquinho")) {
+                music.add(video);
+            }
+            if (music.size() >= 30) break;
+        }
+        if (music.isEmpty()) {
+            addText("Nenhuma música publicada ainda. Toque no + azul e publique "
+                    + "a primeira música ou vídeo com foto.", "#CFCFD8", 16);
+            return;
+        }
+        for (VideoStore.VideoItem video : music) addProfileVideo(video);
+    }
+
+    // Jogos aleatórios dentro da plataforma (topo, perto da lupa):
+    // passatempos simples, sem aposta e sem dinheiro.
+    private void showGame() {
+        addTitle("🎲 Jogos");
+        addText("Passatempos simples dentro do Via Láxia, para todas as idades. "
+                + "Sem aposta, sem dinheiro e sem prêmio.", "#CFCFD8", 16);
+
+        LinearLayout city = card();
+        city.addView(text("🏙️ Siti Marcoteoflo", "#FFFFFF", 20, true));
+        city.addView(text("Jogo de cidade inspirado em Teófilo Otoni: atalho "
+                + "preparado aqui dentro. O jogo completo é aplicativo separado "
+                + "em construção; quando estiver pronto, este botão abre ele.",
+                "#CFCFD8", 16, false));
+        Button cityButton = button("Abrir Siti Marcoteoflo (preparado)", true);
+        cityButton.setOnClickListener(v -> Toast.makeText(this,
+                "Siti Marcoteoflo ainda está em construção como aplicativo "
+                        + "separado. O atalho fica aqui no Via Láxia.",
+                Toast.LENGTH_LONG).show());
+        city.addView(cityButton);
+        content.addView(city);
+
+        gameHubButton("🐍 Cobrinha", "Coma as maçãs e cresça sem bater.",
+                v -> showSnakeGame());
+        gameHubButton("🁢 Dominó", "Encaixe a pedra na ponta igual.",
+                v -> showDominoGame());
+        gameHubButton("🃏 Baralho", "A próxima carta é maior ou menor?",
+                v -> showCardsGame());
+        gameHubButton("🎯 Toque no alvo", "Toque no alvo o máximo em 30 segundos.",
+                v -> showTargetGame());
+        gameHubButton("🎲 Jogo aleatório", "Deixa o Via Láxia escolher um passatempo.",
+                v -> {
+                    int pick = new Random().nextInt(4);
+                    if (pick == 0) showSnakeGame();
+                    else if (pick == 1) showDominoGame();
+                    else if (pick == 2) showCardsGame();
+                    else showTargetGame();
+                });
+    }
+
+    private void gameHubButton(String title, String body,
+                               View.OnClickListener listener) {
+        LinearLayout card = card();
+        card.addView(text(title, "#FFFFFF", 20, true));
+        card.addView(text(body, "#CFCFD8", 16, false));
+        Button open = button("Jogar", false);
+        open.setOnClickListener(listener);
+        card.addView(open);
+        content.addView(card);
+    }
+
+    // Cobrinha simples em grade de texto.
+    private void showSnakeGame() {
+        content.removeAllViews();
+        addTitle("🐍 Cobrinha");
+        addText("Use as setinhas para comer a maçã 🍎 e crescer. Sem aposta.",
+                "#CFCFD8", 16);
+        final int size = 12;
+        final List<int[]> snake = new ArrayList<>();
+        snake.add(new int[]{6, 6});
+        snake.add(new int[]{5, 6});
+        snake.add(new int[]{4, 6});
+        final int[] food = {9, 6};
+        final int[] dir = {1, 0};
+        final boolean[] running = {false};
+        final int[] score = {0};
+        TextView board = text("", "#7FFFD4", 20, true);
+        board.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        board.setPadding(0, dp(14), 0, dp(8));
+        content.addView(board);
+        TextView scoreView = text("Pontos: 0", "#FFFFFF", 18, true);
+        content.addView(scoreView);
+        Runnable draw = () -> {
+            StringBuilder grid = new StringBuilder();
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    boolean head = snake.get(0)[0] == x && snake.get(0)[1] == y;
+                    boolean body = false;
+                    for (int i = 1; i < snake.size(); i++) {
+                        if (snake.get(i)[0] == x && snake.get(i)[1] == y) body = true;
+                    }
+                    grid.append(head ? "🐍" : body ? "🟩"
+                            : (food[0] == x && food[1] == y ? "🍎" : "⬛"));
+                }
+                grid.append('\n');
+            }
+            board.setText(grid.toString());
+            scoreView.setText("Pontos: " + score[0]);
+        };
+        draw.run();
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        Button up = button("⬆", false);
+        up.setOnClickListener(v -> { if (dir[1] != 1) { dir[0] = 0; dir[1] = -1; } });
+        row1.addView(up);
+        content.addView(row1);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        Button left = button("⬅", false);
+        left.setOnClickListener(v -> { if (dir[0] != 1) { dir[0] = -1; dir[1] = 0; } });
+        Button down = button("⬇", false);
+        down.setOnClickListener(v -> { if (dir[1] != -1) { dir[0] = 0; dir[1] = 1; } });
+        Button right = button("➡", false);
+        right.setOnClickListener(v -> { if (dir[0] != -1) { dir[0] = 1; dir[1] = 0; } });
+        row2.addView(left);
+        row2.addView(down);
+        row2.addView(right);
+        content.addView(row2);
+        Button start = button("Começar cobrinha", true);
+        content.addView(start);
+        Button back = button("Voltar aos jogos", false);
+        back.setOnClickListener(v -> { stopGame(); show("game"); });
+        content.addView(back);
+        start.setOnClickListener(v -> {
+            stopGame();
+            running[0] = true;
+            gameRunning = true;
+            start.setText("Jogando...");
+            gameTicker = new Runnable() {
+                @Override public void run() {
+                    if (!running[0] || !gameRunning) return;
+                    int[] head = {snake.get(0)[0] + dir[0], snake.get(0)[1] + dir[1]};
+                    boolean hitWall = head[0] < 0 || head[1] < 0
+                            || head[0] >= size || head[1] >= size;
+                    boolean hitBody = false;
+                    for (int[] part : snake) {
+                        if (part[0] == head[0] && part[1] == head[1]) hitBody = true;
+                    }
+                    if (hitWall || hitBody) {
+                        running[0] = false;
+                        gameRunning = false;
+                        start.setText("Jogar de novo");
+                        Toast.makeText(MainActivity.this,
+                                "Fim da cobrinha! Pontos: " + score[0],
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    snake.add(0, head);
+                    if (head[0] == food[0] && head[1] == food[1]) {
+                        score[0] += 10;
+                        Random random = new Random();
+                        food[0] = random.nextInt(size);
+                        food[1] = random.nextInt(size);
+                    } else {
+                        snake.remove(snake.size() - 1);
+                    }
+                    draw.run();
+                    handler.postDelayed(this, 420);
+                }
+            };
+            handler.postDelayed(gameTicker, 420);
+        });
+    }
+
+    // Dominó simples: encaixar pedra em ponta igual.
+    private void showDominoGame() {
+        content.removeAllViews();
+        addTitle("🁢 Dominó");
+        addText("Toque numa pedra sua que encaixe numa das pontas da mesa. "
+                + "Sem encaixe, compre uma pedra. Sem aposta.", "#CFCFD8", 16);
+        Random random = new Random();
+        final int[] ends = {random.nextInt(7), random.nextInt(7)};
+        final List<int[]> hand = new ArrayList<>();
+        for (int i = 0; i < 5; i++) hand.add(new int[]{random.nextInt(7), random.nextInt(7)});
+        TextView table = text("", "#FFFFFF", 20, true);
+        table.setPadding(0, dp(14), 0, dp(8));
+        content.addView(table);
+        LinearLayout handBox = new LinearLayout(this);
+        handBox.setOrientation(LinearLayout.VERTICAL);
+        content.addView(handBox);
+        Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            table.setText("Mesa:  [" + ends[0] + " ··· " + ends[1] + "]"
+                    + "\nSuas pedras: " + hand.size());
+            handBox.removeAllViews();
+            if (hand.isEmpty()) {
+                handBox.addView(text("🏆 Você baixou todas as pedras. Parabéns!",
+                        "#7FFFD4", 19, true));
+                return;
+            }
+            for (int i = 0; i < hand.size(); i++) {
+                int[] tile = hand.get(i);
+                Button tileButton = button("[ " + tile[0] + " | " + tile[1] + " ]", false);
+                tileButton.setOnClickListener(v -> {
+                    if (tile[0] == ends[0]) ends[0] = tile[1];
+                    else if (tile[1] == ends[0]) ends[0] = tile[0];
+                    else if (tile[0] == ends[1]) ends[1] = tile[1];
+                    else if (tile[1] == ends[1]) ends[1] = tile[0];
+                    else {
+                        Toast.makeText(this, "Essa pedra não encaixa. "
+                                + "Compre uma pedra.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    hand.remove(tile);
+                    render[0].run();
+                });
+                handBox.addView(tileButton);
+            }
+        };
+        render[0].run();
+        Button drawTile = button("Comprar pedra", true);
+        drawTile.setOnClickListener(v -> {
+            hand.add(new int[]{random.nextInt(7), random.nextInt(7)});
+            render[0].run();
+        });
+        content.addView(drawTile);
+        Button back = button("Voltar aos jogos", false);
+        back.setOnClickListener(v -> show("game"));
+        content.addView(back);
+    }
+
+    // Baralho simples: maior ou menor.
+    private void showCardsGame() {
+        content.removeAllViews();
+        addTitle("🃏 Baralho");
+        addText("A próxima carta é maior ou menor? Acerte e some pontos. "
+                + "Sem aposta e sem dinheiro.", "#CFCFD8", 16);
+        String[] ranks = {"A", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+                "J", "Q", "K"};
+        String[] suits = {"♠", "♥", "♦", "♣"};
+        Random random = new Random();
+        final int[] current = {random.nextInt(13)};
+        final int[] score = {0};
+        TextView cardView = text("", "#FFFFFF", 54, true);
+        cardView.setGravity(Gravity.CENTER);
+        cardView.setPadding(0, dp(22), 0, dp(10));
+        content.addView(cardView);
+        TextView scoreView = text("Pontos: 0", "#7FFFD4", 19, true);
+        scoreView.setGravity(Gravity.CENTER);
+        content.addView(scoreView);
+        Runnable draw = () -> cardView.setText(
+                ranks[current[0]] + suits[random.nextInt(4)]);
+        draw.run();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button higher = button("Maior ⬆", true);
+        Button lower = button("Menor ⬇", false);
+        row.addView(higher);
+        row.addView(lower);
+        content.addView(row);
+        View.OnClickListener guess = v -> {
+            boolean saidHigher = v == higher;
+            int next = random.nextInt(13);
+            boolean correct = next == current[0]
+                    || (saidHigher && next > current[0])
+                    || (!saidHigher && next < current[0]);
+            score[0] += correct ? 10 : 0;
+            current[0] = next;
+            draw.run();
+            scoreView.setText("Pontos: " + score[0]
+                    + (correct ? "  ·  acertou! 🎉" : "  ·  errou, tenta de novo"));
+        };
+        higher.setOnClickListener(guess);
+        lower.setOnClickListener(guess);
+        Button back = button("Voltar aos jogos", false);
+        back.setOnClickListener(v -> show("game"));
+        content.addView(back);
+    }
+
+    private void showTargetGame() {
+        addTitle("🎯 Toque no alvo");
+        addText("Toque no alvo vermelho o máximo de vezes em 30 segundos. Jogo simples local, sem aposta e sem prêmio.", "#CFCFD8", 16);
+
+        TextView score = text("Pontos: 0  ·  Tempo: 30", "#7FFFD4", 20, true);
+        score.setPadding(0, dp(16), 0, dp(10));
+        content.addView(score);
+
+        FrameLayout arena = new FrameLayout(this);
+        arena.setBackgroundResource(R.drawable.bg_video_placeholder);
+        LinearLayout.LayoutParams arenaParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(430));
+        arenaParams.topMargin = dp(8);
+        arena.setLayoutParams(arenaParams);
+        content.addView(arena);
+
+        TextView target = text("◎", "#FFFFFF", 42, true);
+        target.setGravity(Gravity.CENTER);
+        target.setBackgroundResource(R.drawable.bg_plus);
+        FrameLayout.LayoutParams targetParams = new FrameLayout.LayoutParams(dp(72), dp(72));
+        target.setLayoutParams(targetParams);
+        arena.addView(target);
+
+        int best = VideoStore.prefs(this).getInt("game_best", 0);
+        TextView bestView = text("Recorde neste aparelho: " + best, "#CFCFD8", 16, false);
+        bestView.setPadding(0, dp(12), 0, 0);
+        content.addView(bestView);
+
+        Button start = button("Começar jogo", true);
+        content.addView(start);
+        Random random = new Random();
+
+        Runnable moveTarget = () -> {
+            int maxX = Math.max(1, arena.getWidth() - dp(72));
+            int maxY = Math.max(1, arena.getHeight() - dp(72));
+            target.setX(random.nextInt(maxX));
+            target.setY(random.nextInt(maxY));
+        };
+        arena.post(moveTarget);
+
+        target.setOnClickListener(v -> {
+            if (!gameRunning) return;
+            gameScore++;
+            score.setText("Pontos: " + gameScore + "  ·  Tempo: " + gameSeconds);
+            moveTarget.run();
+        });
+
+        start.setOnClickListener(v -> {
+            stopGame();
+            gameRunning = true;
+            gameScore = 0;
+            gameSeconds = 30;
+            start.setText("Jogando...");
+            score.setText("Pontos: 0  ·  Tempo: 30");
+            moveTarget.run();
+            gameTicker = new Runnable() {
+                @Override
+                public void run() {
+                    if (!gameRunning) return;
+                    gameSeconds--;
+                    score.setText("Pontos: " + gameScore + "  ·  Tempo: " + Math.max(0, gameSeconds));
+                    if (gameSeconds <= 0) {
+                        gameRunning = false;
+                        start.setText("Jogar de novo");
+                        int oldBest = VideoStore.prefs(MainActivity.this).getInt("game_best", 0);
+                        if (gameScore > oldBest) {
+                            VideoStore.prefs(MainActivity.this).edit().putInt("game_best", gameScore).apply();
+                            bestView.setText("Novo recorde neste aparelho: " + gameScore);
+                        }
+                        Toast.makeText(MainActivity.this, "Fim do jogo! Você fez " + gameScore + " pontos.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    handler.postDelayed(this, 1000);
+                }
+            };
+            handler.postDelayed(gameTicker, 1000);
+        });
+    }
+
+    private void stopGame() {
+        gameRunning = false;
+        if (gameTicker != null) handler.removeCallbacks(gameTicker);
+        gameTicker = null;
+    }
+
+
+    // Novo seguidor quase em tempo real: escuta users/{meuUid}/followers
+    // enquanto o aplicativo está aberto, separado por conta. Ao trocar de
+    // conta, o listener troca junto; aviso novo vira notificação + toast.
+    private void startFollowersListener() {
+        if (!AccountSync.isSignedIn()) return;
+        String myUid = AccountSync.currentUid();
+        if (myUid.equals(followersListenerUid) && followersListener != null) return;
+        if (followersListener != null) followersListener.remove();
+        followersListenerUid = myUid;
+        myFollowersMessage = "";
+        followersListener = RealFollows.listenMyFollowers(
+                new RealFollows.FollowersCallback() {
+                    @Override public void onResult(List<RealFollows.Follower> followers) {
+                        if (!myUid.equals(AccountSync.currentUid())
+                                || !myUid.equals(followersListenerUid)) return;
+                        myFollowers = followers;
+                        myFollowersMessage = "";
+                        realFollowerCount = followers.size();
+                        realCountsUid = myUid;
+                        String seenKey = "followers_seen_" + myUid;
+                        SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
+                        boolean firstTime = !prefs.contains(seenKey);
+                        Set<String> seen = new HashSet<>();
+                        String stored = prefs.getString(seenKey, "");
+                        if (!stored.isEmpty()) {
+                            for (String uid : stored.split(",")) seen.add(uid);
+                        }
+                        List<RealFollows.Follower> fresh = new ArrayList<>();
+                        for (RealFollows.Follower follower : followers) {
+                            if (!seen.contains(follower.uid)) fresh.add(follower);
+                            seen.add(follower.uid);
+                        }
+                        prefs.edit().putString(seenKey,
+                                String.join(",", seen)).apply();
+                        if (!firstTime) {
+                            for (RealFollows.Follower follower : fresh) {
+                                PublicProfileSearch.findByUid(follower.uid,
+                                        new PublicProfileSearch.Callback() {
+                                            @Override public void onResult(
+                                                    List<PublicProfileSearch.PublicProfile> profiles) {
+                                                String name = profiles.isEmpty()
+                                                        ? "Uma conta do Via Láxia"
+                                                        : profiles.get(0).displayName
+                                                                + " (@" + profiles.get(0).username + ")";
+                                                String notice = name + " começou a seguir você.";
+                                                VideoStore.addNotification(
+                                                        MainActivity.this, notice);
+                                                setUnreadBadge(true);
+                                                Toast.makeText(MainActivity.this, notice,
+                                                        Toast.LENGTH_LONG).show();
+                                                if ("messages".equals(section)) show("messages");
+                                            }
+                                            @Override public void onError(String message) {
+                                                String notice =
+                                                        "Uma conta do Via Láxia começou a seguir você.";
+                                                VideoStore.addNotification(
+                                                        MainActivity.this, notice);
+                                                setUnreadBadge(true);
+                                                Toast.makeText(MainActivity.this, notice,
+                                                        Toast.LENGTH_LONG).show();
+                                            }
+                                        });
+                            }
+                        }
+                        if ("messages".equals(section) && followersBox != null) {
+                            renderMyFollowers(followersBox);
+                        }
+                    }
+
+                    @Override public void onError(String message) {
+                        if (!myUid.equals(AccountSync.currentUid())) return;
+                        myFollowersMessage = message;
+                        if ("messages".equals(section) && followersBox != null) {
+                            renderMyFollowers(followersBox);
+                        }
+                    }
+                });
+    }
+
+    private void renderMyFollowers(LinearLayout box) {
+        box.removeAllViews();
+        if (!myFollowersMessage.isEmpty()) {
+            box.addView(text(myFollowersMessage, "#FF8A80", 16, false));
+            return;
+        }
+        if (myFollowers.isEmpty()) {
+            box.addView(text("Nenhum seguidor real ainda. Quando alguém seguir você, "
+                    + "o aviso aparece aqui quase na mesma hora.", "#CFCFD8", 16, false));
+            return;
+        }
+        for (RealFollows.Follower follower : myFollowers) {
+            PublicProfileSearch.PublicProfile profile =
+                    conversationProfiles.get(follower.uid);
+            String name = profile == null || profile.displayName.isEmpty()
+                    ? "Conta Via Láxia" : profile.displayName;
+            String username = profile == null ? "" : profile.username;
+            LinearLayout card = card();
+            card.addView(text("👥 " + name
+                    + (username.isEmpty() ? "" : "  @" + username)
+                    + " começou a seguir você.", "#FFFFFF", 17, true));
+            card.setOnClickListener(v -> PublicProfileSearch.findByUid(follower.uid,
+                    new PublicProfileSearch.Callback() {
+                        @Override public void onResult(
+                                List<PublicProfileSearch.PublicProfile> profiles) {
+                            if (!profiles.isEmpty()) {
+                                openRemoteProfile(profiles.get(0), "messages");
+                            }
+                        }
+                        @Override public void onError(String message) {
+                            Toast.makeText(MainActivity.this, message,
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }));
+            box.addView(card);
+            if (profile == null && !conversationProfiles.containsKey(follower.uid)) {
+                conversationProfiles.put(follower.uid, null);
+                PublicProfileSearch.findByUid(follower.uid,
+                        new PublicProfileSearch.Callback() {
+                            @Override public void onResult(
+                                    List<PublicProfileSearch.PublicProfile> profiles) {
+                                if (!profiles.isEmpty()) {
+                                    conversationProfiles.put(follower.uid, profiles.get(0));
+                                }
+                                if ("messages".equals(section) && followersBox != null) {
+                                    renderMyFollowers(followersBox);
+                                }
+                            }
+                            @Override public void onError(String message) {}
+                        });
+            }
+        }
+    }
+
+    // Vídeo em análise libera em até 1 minuto sem bloqueio conhecido.
+    private void scheduleVideoRelease() {
+        handler.postDelayed(() -> {
+            RemoteVideos.registerPendingLocal(this);
+            remoteVideosFetchedAt = 0;
+            refreshRemoteVideos();
+            if ("profile".equals(section) || "home".equals(section)) show(section);
+        }, 62_000L);
+    }
+
+    private void setLocalFollowingKeys(String name, String username, String uid,
+                                       boolean following) {
+        VideoStore.setFollowing(this, name, following);
+        if (username != null && !username.isEmpty()) {
+            VideoStore.setFollowing(this, "@" + username, following);
+        }
+        if (uid != null && !uid.isEmpty()) {
+            VideoStore.setFollowing(this, "uid:" + uid, following);
+        }
+    }
+
+    private void showMessages() {
+        boolean signedIn = AccountSync.isSignedIn();
+        addTitle("💬 MV Chat");
+        // Abas: Conversas | Status | Chamadas, sino de notificações e lápis.
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(0, dp(8), 0, dp(4));
+        int notifTotal = msgUnreadCount + notifUnreadCount;
+        tabs.addView(messagesTabButton("💬 Conversas", "chat"));
+        tabs.addView(messagesTabButton("◉ Status", "status"));
+        tabs.addView(messagesTabButton("📞 Chamadas", "calls"));
+        TextView bell = text("🔔" + (notifTotal > 0
+                ? (notifTotal > 99 ? "99+" : String.valueOf(notifTotal)) : ""),
+                "#FFFFFF", 20, true);
+        bell.setGravity(Gravity.CENTER);
+        bell.setBackgroundResource(R.drawable.bg_plus);
+        LinearLayout.LayoutParams bellParams = new LinearLayout.LayoutParams(
+                dp(54), dp(54));
+        bellParams.setMargins(dp(4), 0, dp(4), 0);
+        bell.setLayoutParams(bellParams);
+        bell.setOnClickListener(v -> {
+            messagesTab = "notifications";
+            show("messages");
+        });
+        tabs.addView(bell);
+        // Quadradinho com lápis: pesquisar pessoa para mandar mensagem,
+        // mesmo se ela nunca mandou mensagem antes.
+        TextView pencil = text("✏️", "#FFFFFF", 24, true);
+        pencil.setGravity(Gravity.CENTER);
+        pencil.setBackgroundResource(R.drawable.bg_plus);
+        LinearLayout.LayoutParams pencilParams = new LinearLayout.LayoutParams(
+                dp(54), dp(54));
+        pencilParams.setMargins(dp(4), 0, dp(4), 0);
+        pencil.setLayoutParams(pencilParams);
+        pencil.setOnClickListener(v -> showMessageSearch());
+        tabs.addView(pencil);
+        content.addView(tabs);
+        if ("notifications".equals(messagesTab)) {
+            clearNotificationBadge();
+            showNotificationsTab(signedIn);
+            addChatBottomBar();
+            return;
+        }
+        if ("status".equals(messagesTab)) {
+            showStatusTab(signedIn);
+            addChatBottomBar();
+            return;
+        }
+        if ("calls".equals(messagesTab)) {
+            showCallsTab(signedIn);
+            addChatBottomBar();
+            return;
+        }
+        // Fileira de fotos das pessoas (conversas recentes).
+        if (signedIn && !realConversations.isEmpty()) {
+            HorizontalScrollView peopleScroll = new HorizontalScrollView(this);
+            peopleScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout peopleRow = new LinearLayout(this);
+            peopleRow.setOrientation(LinearLayout.HORIZONTAL);
+            peopleRow.setPadding(0, dp(10), 0, dp(4));
+            for (RealMessages.Conversation conversation : realConversations) {
+                PublicProfileSearch.PublicProfile profile =
+                        conversationProfiles.get(conversation.otherUid);
+                String personName = profile == null
+                        || profile.displayName.isEmpty()
+                        ? "Conta" : profile.displayName;
+                boolean onlineNow = profile != null && Presence.isOnline(
+                        profile.online, profile.lastSeenAt);
+                LinearLayout person = new LinearLayout(this);
+                person.setOrientation(LinearLayout.VERTICAL);
+                person.setGravity(Gravity.CENTER_HORIZONTAL);
+                person.setPadding(dp(6), 0, dp(6), 0);
+                person.addView(genericAvatarView(personName, "", dp(58), 24,
+                        onlineNow));
+                TextView personLabel = text(personName.split(" ")[0],
+                        "#FFFFFF", 13, false);
+                personLabel.setGravity(Gravity.CENTER);
+                person.addView(personLabel);
+                String personUsername = profile == null ? "" : profile.username;
+                person.setOnClickListener(v -> {
+                    conversationOwner = personName;
+                    conversationUid = conversation.otherUid;
+                    conversationUsername = personUsername;
+                    conversationReturn = "messages";
+                    show("conversation");
+                });
+                peopleRow.addView(person);
+            }
+            peopleScroll.addView(peopleRow);
+            content.addView(peopleScroll);
+        }
+        markConversationsSeen();
+        addText(signedIn
+                ? "Pessoas que mandaram mensagem para você. Toque numa conversa para abrir; "
+                        + "mensagem nova aparece aqui e dentro da conversa."
+                : "Entre na sua conta para ver conversas reais.", "#CFCFD8", 16);
+
+        addSectionTitle("Bate-papo");
+        LinearLayout realBox = new LinearLayout(this);
+        realBox.setOrientation(LinearLayout.VERTICAL);
+        content.addView(realBox);
+        if (!signedIn) {
+            realBox.addView(text("Sem login, nenhuma conversa real aparece.",
+                    "#CFCFD8", 16, false));
+        } else {
+            realBox.addView(text("Carregando suas conversas...", "#CFCFD8", 16, false));
+            startConversationListListener(realBox);
+        }
+        showChatExtra();
+        addChatBottomBar();
+    }
+
+    // Barra de baixo do MV Chat: Conversas, Status, Chamadas, Configurações.
+    private void addChatBottomBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundResource(R.drawable.bg_card);
+        bar.setPadding(dp(6), dp(8), dp(6), dp(8));
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        barParams.topMargin = dp(16);
+        bar.setLayoutParams(barParams);
+        String[][] items = {{"💬", "Conversas", "chat"}, {"◉", "Status", "status"},
+                {"📞", "Chamadas", "calls"}, {"⚙️", "Configurações", "settings"}};
+        for (String[] item : items) {
+            boolean selected = item[2].equals(messagesTab);
+            TextView cell = text(item[0] + "\n" + item[1],
+                    selected ? "#22C55E" : "#CFCFD8", 13, selected);
+            cell.setGravity(Gravity.CENTER);
+            cell.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            cell.setOnClickListener(v -> {
+                if ("settings".equals(item[2])) show("settings");
+                else {
+                    messagesTab = item[2];
+                    show("messages");
+                }
+            });
+            bar.addView(cell);
+        }
+        content.addView(bar);
+    }
+
+    private void showStatusTab(boolean signedIn) {
+        addSectionTitle("Status");
+        LinearLayout mine = new LinearLayout(this);
+        mine.setOrientation(LinearLayout.HORIZONTAL);
+        mine.setGravity(Gravity.CENTER_VERTICAL);
+        mine.setBackgroundResource(R.drawable.bg_card);
+        mine.setPadding(dp(12), dp(12), dp(12), dp(12));
+        mine.addView(genericAvatarView(VideoStore.prefs(this).getString("profile_name", "Meu perfil"), "", dp(58), 24));
+        LinearLayout mineTexts = new LinearLayout(this);
+        mineTexts.setOrientation(LinearLayout.VERTICAL);
+        mineTexts.setPadding(dp(12), 0, 0, 0);
+        mineTexts.addView(text("Meu status", "#FFFFFF", 18, true));
+        mineTexts.addView(text("Toque para adicionar um status",
+                "#CFCFD8", 15, false));
+        mine.addView(mineTexts);
+        mine.setOnClickListener(v -> Toast.makeText(this,
+                "Status preparado: publicar status entra quando o servidor "
+                        + "de status estiver ligado. Nada foi publicado ainda.",
+                Toast.LENGTH_LONG).show());
+        content.addView(mine);
+        if (!signedIn || realConversations.isEmpty()) {
+            addText("Status das pessoas com quem você conversa aparecem aqui.",
+                    "#CFCFD8", 16);
+            return;
+        }
+        addSectionTitle("Atualizações recentes");
+        for (RealMessages.Conversation conversation : realConversations) {
+            PublicProfileSearch.PublicProfile profile =
+                    conversationProfiles.get(conversation.otherUid);
+            String name = profile == null || profile.displayName.isEmpty()
+                    ? "Conta Via Láxia" : profile.displayName;
+            boolean onlineNow = profile != null && Presence.isOnline(
+                    profile.online, profile.lastSeenAt);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.addView(genericAvatarView(name, "", dp(58), 24, onlineNow, 100));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, 0, 0);
+            texts.addView(text(name, "#FFFFFF", 18, true));
+            texts.addView(text(onlineNow ? "online agora" : "toque para conversar",
+                    onlineNow ? "#22C55E" : "#CFCFD8", 15, false));
+            row.addView(texts);
+            String username = profile == null ? "" : profile.username;
+            row.setOnClickListener(v -> {
+                conversationOwner = name;
+                conversationUid = conversation.otherUid;
+                conversationUsername = username;
+                conversationReturn = "messages";
+                messagesTab = "chat";
+                show("conversation");
+            });
+            content.addView(row);
+        }
+    }
+
+    private void showCallsTab(boolean signedIn) {
+        addSectionTitle("Chamadas");
+        addText("Chamada de voz e vídeo preparada: a ligação real ainda não "
+                + "está ligada no servidor, então nenhuma chamada é feita "
+                + "por aqui ainda. Quando ligar, você chama com aviso na "
+                + "tela e botão para desligar.", "#CFCFD8", 16);
+        if (!signedIn || realConversations.isEmpty()) {
+            addText("Pessoas com quem você conversa aparecem aqui para ligar.",
+                    "#CFCFD8", 16);
+            return;
+        }
+        for (RealMessages.Conversation conversation : realConversations) {
+            PublicProfileSearch.PublicProfile profile =
+                    conversationProfiles.get(conversation.otherUid);
+            String name = profile == null || profile.displayName.isEmpty()
+                    ? "Conta Via Láxia" : profile.displayName;
+            boolean onlineNow = profile != null && Presence.isOnline(
+                    profile.online, profile.lastSeenAt);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundResource(R.drawable.bg_card);
+            row.setPadding(dp(12), dp(12), dp(12), dp(12));
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowParams.topMargin = dp(10);
+            row.setLayoutParams(rowParams);
+            row.addView(genericAvatarView(name, "", dp(58), 24, onlineNow));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, dp(8), 0);
+            texts.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            texts.addView(text(name, "#FFFFFF", 18, true));
+            texts.addView(text(onlineNow ? "online agora" : "offline",
+                    onlineNow ? "#22C55E" : "#8E8E99", 15, false));
+            row.addView(texts);
+            TextView video = text("📹", "#22C55E", 26, true);
+            video.setGravity(Gravity.CENTER);
+            video.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+            video.setOnClickListener(v -> showCallPreparedDialog(name, true));
+            row.addView(video);
+            TextView voice = text("📞", "#22C55E", 24, true);
+            voice.setGravity(Gravity.CENTER);
+            voice.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+            voice.setOnClickListener(v -> showCallPreparedDialog(name, false));
+            row.addView(voice);
+            content.addView(row);
+        }
+    }
+
+    private void showCallPreparedDialog(String name, boolean video) {
+        new AlertDialog.Builder(this)
+                .setTitle(video ? "📹 Chamada de vídeo" : "📞 Chamada de voz")
+                .setMessage("Chamada preparada: a ligação real ainda não "
+                        + "está ligada no servidor, então nenhuma chamada "
+                        + "foi feita para " + name + ". Quando o servidor "
+                        + "de chamadas ligar, aqui você liga com aviso na "
+                        + "tela e botão para desligar.")
+                .setPositiveButton("Entendi", null)
+                .show();
+    }
+
+    private Button messagesTabButton(String label, String tab) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(17);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        boolean selected = tab.equals(messagesTab);
+        button.setTextColor(selected ? Color.WHITE : Color.rgb(6, 35, 31));
+        button.setBackgroundResource(selected
+                ? R.drawable.bg_button_red : R.drawable.bg_button_aqua);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, dp(54), 1);
+        params.setMargins(dp(4), 0, dp(4), 0);
+        button.setLayoutParams(params);
+        button.setOnClickListener(v -> {
+            messagesTab = tab;
+            show("messages");
+        });
+        return button;
+    }
+
+
+    // Lápis ao lado do Bate-papo: pesquisa seguidores/pessoas por nome ou
+    // @ semelhante e abre a conversa, mesmo sem mensagem anterior.
+    private void showMessageSearch() {
+        if (!AccountSync.isSignedIn()) {
+            Toast.makeText(this, "Entre na sua conta para mandar mensagem.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(8));
+        EditText query = new EditText(this);
+        query.setHint("Nome ou @ da pessoa");
+        query.setSingleLine(true);
+        box.addView(query);
+        Button search = new Button(this);
+        search.setText("Pesquisar");
+        search.setAllCaps(false);
+        box.addView(search);
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(results);
+        box.addView(scroll);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("✏️ Nova mensagem")
+                .setView(box)
+                .setNegativeButton("Fechar", null)
+                .show();
+        Runnable runSearch = () -> {
+            String text = query.getText().toString().trim();
+            results.removeAllViews();
+            results.addView(text("Pesquisando pessoas...", "#333333", 16, false));
+            PublicProfileSearch.search(text, new PublicProfileSearch.Callback() {
+                @Override public void onResult(
+                        List<PublicProfileSearch.PublicProfile> profiles) {
+                    results.removeAllViews();
+                    if (profiles.isEmpty()) {
+                        results.addView(text("Nenhuma pessoa encontrada com esse "
+                                + "nome/@. Confira a escrita e tente de novo.",
+                                "#333333", 16, false));
+                        return;
+                    }
+                    for (PublicProfileSearch.PublicProfile profile : profiles) {
+                        boolean isMe = profile.uid.equals(AccountSync.currentUid());
+                        boolean onlineNow = Presence.isOnline(
+                                profile.online, profile.lastSeenAt);
+                        TextView row = text((onlineNow ? "🔵 " : "💬 ")
+                                + profile.displayName
+                                + (onlineNow ? "  · online" : "")
+                                + "\n@" + profile.username
+                                + (isMe ? "  · você" : "  · toque para conversar"),
+                                "#111111", 17, true);
+                        row.setPadding(0, dp(10), 0, dp(10));
+                        if (!isMe) {
+                            row.setOnClickListener(v -> {
+                                dialog.dismiss();
+                                conversationOwner = profile.displayName;
+                                conversationUid = profile.uid;
+                                conversationUsername = profile.username;
+                                conversationReturn = "messages";
+                                messagesTab = "chat";
+                                show("conversation");
+                            });
+                        }
+                        results.addView(row);
+                    }
+                }
+                @Override public void onError(String message) {
+                    results.removeAllViews();
+                    results.addView(text(message, "#B00020", 16, false));
+                }
+            });
+        };
+        search.setOnClickListener(v -> runSearch.run());
+        runSearch.run();
+    }
+
+    private void showNotificationsTab(boolean signedIn) {
+        addSectionTitle("Novos seguidores");
+        followersBox = new LinearLayout(this);
+        followersBox.setOrientation(LinearLayout.VERTICAL);
+        content.addView(followersBox);
+        if (!signedIn) {
+            followersBox.addView(text("Entre na sua conta para ver novos seguidores.",
+                    "#CFCFD8", 16, false));
+        } else {
+            startFollowersListener();
+            renderMyFollowers(followersBox);
+        }
+
+        addSectionTitle("❤️ Curtidas, seguidores e avisos");
+        for (String notification : VideoStore.notifications(this)) {
+            LinearLayout card = card();
+            card.addView(text("🔔 " + notification, "#FFFFFF", 16, false));
+            content.addView(card);
+        }
+
+    }
+
+    private void showChatExtra() {
+        addSectionTitle("Quem você segue");
+        List<String> following = new ArrayList<>();
+        for (VideoStore.VideoItem video : buildFeedItems()) {
+            if (!video.own && VideoStore.isFollowing(this, video.ownerName) && !following.contains(video.ownerName)) {
+                following.add(video.ownerName);
+            }
+        }
+        if (following.isEmpty()) {
+            addText("Você ainda não segue ninguém. No feed, toque em Seguir na bolinha do dono do vídeo.", "#CFCFD8", 16);
+        } else {
+            for (String owner : following) {
+                LinearLayout card = card();
+                card.addView(text("● " + owner, "#FFFFFF", 18, true));
+                card.addView(text("Toque para ver o perfil ou mandar mensagem.", "#CFCFD8", 15, false));
+                card.setOnClickListener(v -> openPublicProfile(owner, "messages"));
+                content.addView(card);
+            }
+        }
+
+        List<String> conversations = VideoStore.conversationOwners(this);
+        if (!conversations.isEmpty()) {
+            addSectionTitle("Conversas de exemplo neste aparelho");
+            addText("Estas são só dos perfis de exemplo. Conversa com conta real fica em "
+                    + "\"Conversas reais\", acima.", "#8E8E99", 14);
+            for (String owner : conversations) {
+                List<String> messages = VideoStore.localMessages(this, owner);
+                LinearLayout card = card();
+                card.addView(text("💬 " + owner, "#FFFFFF", 18, true));
+                card.addView(text(messages.isEmpty() ? "Toque para conversar."
+                        : messages.get(messages.size() - 1), "#CFCFD8", 15, false));
+                card.setOnClickListener(v -> {
+                    conversationOwner = owner;
+                    conversationUid = "";
+                    conversationUsername = "";
+                    conversationReturn = "messages";
+                    show("conversation");
+                });
+                content.addView(card);
+            }
+        }
+    }
+
+    private void startConversationListListener(LinearLayout box) {
+        String myUid = AccountSync.currentUid();
+        stopConversationListListener();
+        conversationListUid = myUid;
+        realConversationsMessage = "";
+        conversationListListener = RealMessages.listenConversations(
+                new RealMessages.ConversationsCallback() {
+                    @Override public void onResult(List<RealMessages.Conversation> list) {
+                        if (!"messages".equals(section)
+                                || !myUid.equals(AccountSync.currentUid())
+                                || !myUid.equals(conversationListUid)) return;
+                        realConversations = list;
+                        realConversationsMessage = "";
+                        renderRealConversations(box);
+                        for (RealMessages.Conversation conversation : list) {
+                            if (!conversationProfiles.containsKey(conversation.otherUid)) {
+                                // Marca para não buscar o mesmo perfil várias vezes.
+                                conversationProfiles.put(conversation.otherUid, null);
+                                PublicProfileSearch.findByUid(conversation.otherUid,
+                                        new PublicProfileSearch.Callback() {
+                                            @Override public void onResult(
+                                                    List<PublicProfileSearch.PublicProfile> profiles) {
+                                                if (!profiles.isEmpty()) {
+                                                    conversationProfiles.put(
+                                                            conversation.otherUid, profiles.get(0));
+                                                }
+                                                if ("messages".equals(section)
+                                                        && myUid.equals(AccountSync.currentUid())) {
+                                                    renderRealConversations(box);
+                                                }
+                                            }
+                                            @Override public void onError(String message) {
+                                                // Mantém nome genérico; conversa continua abrindo.
+                                            }
+                                        });
+                            }
+                        }
+                    }
+
+                    @Override public void onError(String message) {
+                        if (!"messages".equals(section)
+                                || !myUid.equals(AccountSync.currentUid())) return;
+                        realConversationsMessage = message;
+                        renderRealConversations(box);
+                    }
+                });
+    }
+
+    private void renderRealConversations(LinearLayout box) {
+        box.removeAllViews();
+        if (!realConversationsMessage.isEmpty()) {
+            box.addView(text(realConversationsMessage, "#FF8A80", 16, false));
+            return;
+        }
+        if (realConversations.isEmpty()) {
+            LinearLayout card = card();
+            card.addView(text("Nenhuma conversa real ainda.", "#FFFFFF", 18, true));
+            card.addView(text("Procure a outra conta em Adicionar amigos, abra o perfil "
+                    + "dela e toque em Mensagem. A conversa aparece aqui para as duas contas.",
+                    "#CFCFD8", 16, false));
+            box.addView(card);
+            return;
+        }
+        for (RealMessages.Conversation conversation : realConversations) {
+            PublicProfileSearch.PublicProfile profile =
+                    conversationProfiles.get(conversation.otherUid);
+            String name = profile == null || profile.displayName.isEmpty()
+                    ? "Conta Via Láxia" : profile.displayName;
+            String username = profile == null ? "" : profile.username;
+            boolean onlineNow = profile != null && Presence.isOnline(
+                    profile.online, profile.lastSeenAt);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundResource(R.drawable.bg_card);
+            row.setPadding(dp(12), dp(12), dp(12), dp(12));
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowParams.setMargins(0, dp(10), 0, 0);
+            row.setLayoutParams(rowParams);
+            row.addView(genericAvatarView(name, "", dp(58), 24, onlineNow));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, dp(8), 0);
+            texts.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            texts.addView(text(name, "#FFFFFF", 18, true));
+            TextView last = text(conversation.lastMessageText.isEmpty()
+                    ? "Toque para conversar."
+                    : CleanText.clean(conversation.lastMessageText),
+                    "#CFCFD8", 15, false);
+            last.setSingleLine(true);
+            last.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            texts.addView(last);
+            row.addView(texts);
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.VERTICAL);
+            right.setGravity(Gravity.END);
+            String date = conversation.updatedAt > 0
+                    ? new java.text.SimpleDateFormat("dd/MM HH:mm",
+                            Locale.ROOT).format(
+                            new java.util.Date(conversation.updatedAt))
+                    : "";
+            long seenAt = VideoStore.prefs(this).getLong(
+                    "conv_seen_" + AccountSync.currentUid() + "_"
+                            + conversation.id, 0L);
+            boolean unread = conversation.updatedAt > seenAt
+                    && !conversation.lastMessageText.isEmpty();
+            right.addView(text(date, unread ? "#22C55E" : "#8E8E99", 13, unread));
+            if (unread) {
+                TextView badge = text("1", "#FFFFFF", 13, true);
+                badge.setGravity(Gravity.CENTER);
+                badge.setBackgroundResource(R.drawable.bg_badge_green);
+                badge.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(24)));
+                right.addView(badge);
+            }
+            row.addView(right);
+            row.setOnClickListener(v -> {
+                conversationOwner = name;
+                conversationUid = conversation.otherUid;
+                conversationUsername = username;
+                conversationReturn = "messages";
+                show("conversation");
+            });
+            box.addView(row);
+        }
+    }
+
+    private void stopConversationListener() {
+        if (conversationListener != null) conversationListener.remove();
+        conversationListener = null;
+        conversationListenerKey = "";
+    }
+
+    private void stopConversationListListener() {
+        if (conversationListListener != null) conversationListListener.remove();
+        conversationListListener = null;
+        conversationListUid = "";
+    }
+
+    private void stopConversationListeners() {
+        stopConversationListener();
+        stopConversationListListener();
+    }
+
+    private void showProfile() {
+        if (!localProfileReady()) {
+            showCompleteProfile();
+            return;
+        }
+        SharedPreferences prefs = VideoStore.prefs(this);
+        String name = prefs.getString("profile_name", "Meu perfil");
+        String username = prefs.getString("profile_username", "");
+        if (username.isEmpty()) username = "@" + name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "");
+        if (username.equals("@")) username = "@meuperfil";
+        String bio = prefs.getString("profile_bio", "");
+        String instagram = prefs.getString("profile_instagram", "");
+        String email = prefs.getString("profile_email", "");
+        String gender = prefs.getString("profile_gender", "");
+        String sign = prefs.getString("profile_sign", "");
+        List<VideoStore.VideoItem> mine = VideoStore.loadForAccount(this, AccountSync.currentUid(), true);
+        int published = 0;
+        int likes = 0;
+        for (VideoStore.VideoItem video : mine) {
+            if (!video.draft && !VideoStore.isPrivate(this, video.id)) published++;
+            likes += video.baseLikes + (VideoStore.isLiked(this, video.id) ? 1 : 0);
+        }
+        int following = 0;
+        List<String> seenOwners = new ArrayList<>();
+        for (VideoStore.VideoItem video : buildFeedItems()) {
+            if (!video.own && VideoStore.isFollowing(this, video.ownerName) && !seenOwners.contains(video.ownerName)) {
+                seenOwners.add(video.ownerName);
+                following++;
+            }
+        }
+        String myUid = AccountSync.currentUid();
+        int followers = realFollowerCount >= 0 && myUid.equals(realCountsUid)
+                ? (int) Math.min(Integer.MAX_VALUE, realFollowerCount)
+                : prefs.getInt("profile_followers", 0);
+        if (realFollowingCount >= 0 && myUid.equals(realCountsUid)) {
+            following = (int) Math.min(Integer.MAX_VALUE, realFollowingCount);
+        }
+        if (AccountSync.isSignedIn() && !myUid.equals(realCountsUid)) {
+            realCountsUid = myUid;
+            RealFollows.counts(myUid, new RealFollows.CountCallback() {
+                @Override public void onResult(long followerCount, long followingCount) {
+                    realFollowerCount = followerCount;
+                    realFollowingCount = followingCount;
+                    if ("profile".equals(section)
+                            && myUid.equals(AccountSync.currentUid())) {
+                        content.removeAllViews();
+                        showProfile();
+                    }
+                }
+                @Override public void onError(String message) {}
+            });
+        }
+        likes = receivedLikesCount(mine);
+        int badgeLevel = ProfileStore.badgeLevelFor(published, likes, followers);
+        String badge = ProfileStore.badgeNameForLevel(badgeLevel);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, dp(16), 0, dp(8));
+        TextView topName = text(name, "#FFFFFF", 24, true);
+        topName.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        top.addView(topName);
+        TextView topDots = text("⋮", "#FFFFFF", 34, true);
+        topDots.setGravity(Gravity.CENTER);
+        topDots.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(52)));
+        topDots.setOnClickListener(v -> show("profile_menu"));
+        top.addView(topDots);
+        content.addView(top);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(10), 0, dp(6));
+        FrameLayout photoFrame = new FrameLayout(this);
+        photoFrame.setLayoutParams(new LinearLayout.LayoutParams(dp(118), dp(118)));
+        ImageView photo = new ImageView(this);
+        photo.setBackgroundResource(R.drawable.bg_avatar);
+        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photo.setClipToOutline(true);
+        photo.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) { outline.setOval(0, 0, view.getWidth(), view.getHeight()); }
+        });
+        String photoUri = prefs.getString("profile_photo", "");
+        if (!photoUri.isEmpty()) {
+            try { photo.setImageURI(Uri.parse(photoUri)); } catch (Exception ignored) {}
+        }
+        photoFrame.addView(photo, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (photoUri.isEmpty()) {
+            TextView initial = text(name.isEmpty() ? "M" : name.substring(0, 1).toUpperCase(Locale.ROOT), "#FFFFFF", 48, true);
+            initial.setGravity(Gravity.CENTER);
+            photoFrame.addView(initial, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        // Anel colorido ao redor da foto primeiro: a cruzinha +
+        // passa por cima da linha do anel, nunca a linha por cima
+        // da cruzinha.
+        applyPhotoRing(photoFrame, followers);
+        // Bolinha + para adicionar/trocar a foto do perfil, por cima
+        // do anel (última a entrar e com elevação maior).
+        TextView addPhoto = text("＋", "#FFFFFF", 22, true);
+        addPhoto.setGravity(Gravity.CENTER);
+        addPhoto.setBackgroundResource(R.drawable.bg_plus);
+        addPhoto.setElevation(dp(8));
+        FrameLayout.LayoutParams addPhotoParams = new FrameLayout.LayoutParams(
+                dp(38), dp(38), Gravity.BOTTOM | Gravity.END);
+        photoFrame.addView(addPhoto, addPhotoParams);
+        addPhoto.bringToFront();
+        if (AccountSync.isSignedIn()) {
+            View dot = onlineDot(dp(20));
+            dot.setElevation(dp(8));
+            photoFrame.addView(dot,
+                    new FrameLayout.LayoutParams(dp(20), dp(20),
+                            Gravity.BOTTOM | Gravity.START));
+            dot.bringToFront();
+        }
+        photoFrame.setOnClickListener(v -> chooseProfilePhoto());
+        header.addView(photoFrame);
+        final String ownUid = myUid;
+        final String ownName = name;
+        header.addView(profileStatClickable(formatCount(followers), "Seguidores",
+                v -> showPeopleList(ownUid, ownName, true)));
+        header.addView(profileStatClickable(formatCount(following), "Seguindo",
+                v -> showPeopleList(ownUid, ownName, false)));
+        // Curtidas só aparecem dentro da Central do Criador.
+        content.addView(header);
+
+        String nickname = prefs.getString("profile_nickname", "");
+        String age = prefs.getString("profile_age", "");
+        String identification = prefs.getString("profile_identification", "");
+        String details = identification.isEmpty()
+                ? username : identification + "  ·  " + username;
+        if (ProfileStore.isQualifiedUser(followers)) {
+            details += "  ·  ✓ Usuário qualificado";
+        }
+        if (!nickname.isEmpty()) details += "  ·  Apelido: " + nickname;
+        if (!age.isEmpty()) details += "  ·  " + age + " anos";
+        String birthDate = prefs.getString("profile_birth_date", "");
+        if (!birthDate.isEmpty()) details += "  ·  Nascimento: " + birthDate;
+        TextView detailView = text(details, "#CFCFD8", 16, false);
+        detailView.setPadding(0, dp(5), 0, 0);
+        content.addView(detailView);
+        TextView bioView = text(bio.isEmpty() ? "Adicione uma biografia e você poderá ganhar mais seguidores  ›" : bio, bio.isEmpty() ? "#CFCFD8" : "#FFFFFF", 17, false);
+        bioView.setPadding(0, dp(10), 0, dp(4));
+        bioView.setOnClickListener(v -> showEditProfile());
+        content.addView(bioView);
+
+        LinearLayout shortcuts = new LinearLayout(this);
+        shortcuts.setOrientation(LinearLayout.HORIZONTAL);
+        shortcuts.setPadding(0, dp(18), 0, dp(4));
+        shortcuts.addView(profileShortcut("⚡\nCentral do\nCriador", v -> { creatorReturn = "profile"; show("creator"); }));
+        shortcuts.addView(profileShortcut("🛍\nShopping", v -> show("mv_shop")));
+        shortcuts.addView(profileShortcut("⬇\nAtualização", "#00E5C7", v -> checkForUpdate()));
+        shortcuts.addView(profileShortcut("◷\nHistórico de\nvisualização", v -> show("history")));
+        content.addView(shortcuts);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(0, dp(14), 0, dp(8));
+        Button edit = profileButton("Editar perfil");
+        edit.setOnClickListener(v -> showEditProfile());
+        buttons.addView(edit);
+        // No lugar de Adicionar amigos: chavinha de atualização
+        // automática. Só funciona se a pessoa quiser e ativar.
+        Switch autoUpdate = new Switch(this);
+        autoUpdate.setText("Atualização automática");
+        autoUpdate.setTextColor(Color.WHITE);
+        autoUpdate.setTextSize(16);
+        autoUpdate.setChecked(prefs.getBoolean("auto_update", false));
+        LinearLayout.LayoutParams autoParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        autoParams.setMargins(dp(8), 0, 0, 0);
+        autoUpdate.setLayoutParams(autoParams);
+        autoUpdate.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            prefs.edit().putBoolean("auto_update", isChecked).apply();
+            Toast.makeText(this, isChecked
+                    ? "Atualização automática ativada: ao entrar, se houver "
+                            + "versão nova, abre o download para instalar por cima."
+                    : "Atualização automática desativada.",
+                    Toast.LENGTH_LONG).show();
+        });
+        buttons.addView(autoUpdate);
+        content.addView(buttons);
+        // Sem quadrado verde, cadeado, coração nem fitinha vermelha
+        // no perfil: direto os vídeos publicados. A informação de
+        // nenhum vídeo fica enquanto não publicar; publicou, ela
+        // some e entra a grade de vídeos.
+        profileTab = "videos";
+        List<VideoStore.VideoItem> shown = profileVideos(mine);
+        if (shown.isEmpty()) {
+            addText("Nenhum vídeo publicado nesta conta ainda. Vídeos de "
+                    + "outra conta ficam guardados nela e voltam quando você "
+                    + "entrar nela de novo. Toque no + para publicar.",
+                    "#CFCFD8", 16);
+        } else {
+            addProfileGrid(shown);
+        }
+    }
+
+    private LinearLayout profileStatClickable(String value, String label,
+                                              View.OnClickListener listener) {
+        LinearLayout box = profileStat(value, label);
+        box.setOnClickListener(listener);
+        return box;
+    }
+
+    private String badgeLine(int published, int likes, int followers) {
+        int level = ProfileStore.badgeLevelFor(published, likes, followers);
+        return "◉ Nível " + level + " · Distintivo "
+                + ProfileStore.badgeNameForLevel(level);
+    }
+
+    // Lista quem segue / quem a pessoa segue, com botão Seguir em cada um:
+    // Marlon abre o perfil do Marcos, vê os seguidores dele e segue também.
+    private void showPeopleList(String uid, String ownerName, boolean followersList) {
+        String title = followersList
+                ? "Quem segue " + ownerName : "Quem " + ownerName + " segue";
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(8));
+        box.addView(text("Carregando pessoas...", "#333333", 16, false));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(scroll)
+                .setNegativeButton("Fechar", null)
+                .show();
+        RealFollows.FollowersCallback callback = new RealFollows.FollowersCallback() {
+            @Override public void onResult(List<RealFollows.Follower> people) {
+                box.removeAllViews();
+                if (people.isEmpty()) {
+                    box.addView(text(followersList
+                            ? "Ninguém segue ainda."
+                            : "Ainda não segue ninguém.", "#333333", 16, false));
+                    return;
+                }
+                for (RealFollows.Follower person : people) {
+                    LinearLayout row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, dp(8), 0, dp(8));
+                    TextView nameView = text("Conta Via Láxia", "#111111", 17, true);
+                    nameView.setLayoutParams(new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                    row.addView(nameView);
+                    boolean isMe = person.uid.equals(AccountSync.currentUid());
+                    Button followButton = new Button(MainActivity.this);
+                    followButton.setText(isMe ? "Você" : "Seguir");
+                    followButton.setAllCaps(false);
+                    followButton.setTextColor(Color.WHITE);
+                    followButton.setBackgroundResource(R.drawable.bg_button_pine);
+                    followButton.setEnabled(!isMe);
+                    row.addView(followButton);
+                    box.addView(row);
+                    final PublicProfileSearch.PublicProfile[] holder =
+                            new PublicProfileSearch.PublicProfile[1];
+                    nameView.setOnClickListener(v -> {
+                        if (holder[0] != null) {
+                            dialog.dismiss();
+                            openRemoteProfile(holder[0], section);
+                        }
+                    });
+                    PublicProfileSearch.findByUid(person.uid,
+                            new PublicProfileSearch.Callback() {
+                                @Override public void onResult(
+                                        List<PublicProfileSearch.PublicProfile> profiles) {
+                                    if (!profiles.isEmpty()) {
+                                        holder[0] = profiles.get(0);
+                                        nameView.setText(profiles.get(0).displayName
+                                                + (Presence.isOnline(profiles.get(0).online,
+                                                        profiles.get(0).lastSeenAt)
+                                                        ? "  🔵 online" : "")
+                                                + "\n@" + profiles.get(0).username);
+                                    }
+                                }
+                                @Override public void onError(String message) {}
+                            });
+                    if (!isMe) {
+                        RealFollows.isFollowing(person.uid,
+                                new RealFollows.StateCallback() {
+                                    @Override public void onResult(boolean following) {
+                                        followButton.setText(following ? "Seguindo" : "Seguir");
+                                    }
+                                    @Override public void onError(String message) {}
+                                });
+                        followButton.setOnClickListener(v -> {
+                            boolean next = !"Seguindo".equals(
+                                    followButton.getText().toString());
+                            followButton.setEnabled(false);
+                            RealFollows.setFollowing(person.uid, next,
+                                    new RealFollows.Callback() {
+                                        @Override public void onSuccess(boolean nowFollowing) {
+                                            followButton.setEnabled(true);
+                                            followButton.setText(nowFollowing
+                                                    ? "Seguindo" : "Seguir");
+                                            if (holder[0] != null) {
+                                                setLocalFollowingKeys(
+                                                        holder[0].displayName,
+                                                        holder[0].username,
+                                                        person.uid, nowFollowing);
+                                            }
+                                            Toast.makeText(MainActivity.this, nowFollowing
+                                                    ? "Você está seguindo esta pessoa."
+                                                    : "Você deixou de seguir.",
+                                                    Toast.LENGTH_SHORT).show();
+                                        }
+                                        @Override public void onError(String message) {
+                                            followButton.setEnabled(true);
+                                            Toast.makeText(MainActivity.this, message,
+                                                    Toast.LENGTH_LONG).show();
+                                        }
+                                    });
+                        });
+                    }
+                }
+            }
+            @Override public void onError(String message) {
+                box.removeAllViews();
+                box.addView(text(message, "#B00020", 16, false));
+            }
+        };
+        if (followersList) RealFollows.listFollowers(uid, callback);
+        else RealFollows.listFollowing(uid, callback);
+    }
+
+    private LinearLayout profileStat(String value, String label) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView number = text(value, "#FFFFFF", 25, true);
+        number.setGravity(Gravity.CENTER);
+        TextView name = text(label, "#CFCFD8", 15, false);
+        name.setGravity(Gravity.CENTER);
+        box.addView(number);
+        box.addView(name);
+        return box;
+    }
+
+    private TextView profileShortcut(String label, View.OnClickListener listener) {
+        return profileShortcut(label, "#FFFFFF", listener);
+    }
+
+    private TextView profileShortcut(String label, String color,
+                                     View.OnClickListener listener) {
+        TextView view = text(label, color, 16, true);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(4), dp(12), dp(4), dp(12));
+        view.setBackgroundResource(R.drawable.bg_card);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(92), 1);
+        params.setMargins(dp(4), 0, dp(4), 0);
+        view.setLayoutParams(params);
+        view.setOnClickListener(listener);
+        return view;
+    }
+
+    private Button profileButton(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(17);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setTextColor(Color.WHITE);
+        // Botão Seguir verde-pinho; os outros do perfil seguem o cartão.
+        button.setBackgroundResource(
+                "Seguir".equals(label) || "Seguindo".equals(label)
+                        ? R.drawable.bg_button_pine : R.drawable.bg_card);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(58), 1);
+        params.setMargins(dp(4), 0, dp(4), 0);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private TextView profileTabButton(String icon, String tab) {
+        boolean selected = tab.equals(profileTab);
+        TextView view = text(icon, selected ? "#FFFFFF" : "#8E8E99", 30, true);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(0, dp(8), 0, dp(8));
+        view.setBackgroundColor(selected ? Color.rgb(85, 107, 47) : Color.TRANSPARENT);
+        view.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        view.setOnClickListener(v -> {
+            profileTab = tab;
+            content.removeAllViews();
+            showProfile();
+        });
+        return view;
+    }
+
+    private List<VideoStore.VideoItem> profileVideos(List<VideoStore.VideoItem> mine) {
+        List<VideoStore.VideoItem> result = new ArrayList<>();
+        if ("videos".equals(profileTab)) {
+            for (VideoStore.VideoItem video : mine) if (!video.draft && !VideoStore.isPrivate(this, video.id)) result.add(video);
+        } else if ("private".equals(profileTab)) {
+            for (VideoStore.VideoItem video : mine) if (video.draft || VideoStore.isPrivate(this, video.id)) result.add(video);
+        } else if ("liked".equals(profileTab)) {
+            for (VideoStore.VideoItem video : buildFeedItems()) if (VideoStore.isLiked(this, video.id)) result.add(video);
+        } else if ("saved".equals(profileTab)) {
+            for (VideoStore.VideoItem video : buildFeedItems()) if (VideoStore.isSaved(this, video.id)) result.add(video);
+        }
+        return result;
+    }
+
+    private void addProfileGrid(List<VideoStore.VideoItem> videos) {
+        LinearLayout row = null;
+        for (int i = 0; i < videos.size(); i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, dp(3), 0, dp(3));
+                content.addView(row);
+            }
+            row.addView(profileGridItem(videos, i));
+        }
+        int remainder = videos.size() % 3;
+        if (row != null && remainder != 0) {
+            for (int i = remainder; i < 3; i++) {
+                View spacer = new View(this);
+                spacer.setLayoutParams(new LinearLayout.LayoutParams(0, dp(190), 1));
+                row.addView(spacer);
+            }
+        }
+    }
+
+    private FrameLayout profileGridItem(List<VideoStore.VideoItem> videos, int index) {
+        VideoStore.VideoItem video = videos.get(index);
+        FrameLayout frame = new FrameLayout(this);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(190), 1);
+        params.setMargins(dp(2), 0, dp(2), 0);
+        frame.setLayoutParams(params);
+        ImageView image = new ImageView(this);
+        image.setBackgroundResource(R.drawable.bg_video_placeholder);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        frame.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
+        TextView views = text("▶ " + formatCount(VideoStore.viewCount(this, video)), "#FFFFFF", 15, true);
+        views.setShadowLayer(7, 0, 1, Color.BLACK);
+        views.setPadding(dp(8), dp(6), dp(8), dp(6));
+        FrameLayout.LayoutParams viewsParams = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+        frame.addView(views, viewsParams);
+        if (video.own) {
+            TextView status = text(VideoStore.statusLabel(video), "#FFFFFF", 12, true);
+            status.setShadowLayer(7, 0, 1, Color.BLACK);
+            status.setPadding(dp(8), dp(6), dp(8), dp(6));
+            frame.addView(status, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
+        }
+        if (video.draft || VideoStore.isPrivate(this, video.id)) {
+            TextView lock = text("🔒", "#FFFFFF", 18, true);
+            lock.setPadding(dp(8), dp(6), dp(8), dp(6));
+            frame.addView(lock, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+        }
+        frame.setOnClickListener(v -> {
+            VideoStore.addView(this, video);
+            // Vídeo do perfil abre em tela cheia igual à tela inicial:
+            // curtir, comentar, compartilhar, baixar, disco, setinhas,
+            // botão + da barra e passar o dedo para o próximo vídeo
+            // deste perfil. Voltar retorna ao perfil.
+            feedItems = new ArrayList<>(videos);
+            feedIndex = index;
+            feedTotal = videos.size();
+            profileFeedReturn = section;
+            profileFeedMode = true;
+            userPausedVideo = false;
+            show("home");
+        });
+        frame.setOnLongClickListener(v -> {
+            if (!video.own) return false;
+            boolean priv = VideoStore.isPrivate(this, video.id);
+            new AlertDialog.Builder(this)
+                    .setTitle(displayTitle(video))
+                    .setItems(new CharSequence[]{priv ? "Tornar público" : "Tornar privado"}, (dialog, which) -> {
+                        VideoStore.setPrivate(this, video.id, !priv);
+                        refreshProfileSection();
+                    })
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+            return true;
+        });
+        return frame;
+    }
+
+    // ---- Perfil público das pessoas ----
+    // Neste teste os perfis de exemplo são locais. Com Authentication,
+    // Firestore e Storage ativados e as regras publicadas, esta mesma tela
+    // lê users/{uid} (público), vídeos públicos e contadores do servidor.
+
+    private void openOwnerProfile(VideoStore.VideoItem video) {
+        if (video.own) {
+            show("profile");
+            return;
+        }
+        if (video.remote && video.ownerUsername != null && !video.ownerUsername.isEmpty()) {
+            openRemoteProfileByUsername(video.ownerUsername, "home");
+            return;
+        }
+        openPublicProfile(video.ownerName, "home");
+    }
+
+    private void openRemoteProfileByUsername(String username, String returnSection) {
+        // Clicou no perfil de outra pessoa: corta a voz do feed já,
+        // sem esperar a procura no servidor terminar.
+        pauseCurrentVideo();
+        stopLocalPlayer();
+        userPausedVideo = false;
+        selectedProfileReturn = returnSection;
+        Toast.makeText(this, "Procurando @" + ProfileStore.normalizeUsername(username) + "...",
+                Toast.LENGTH_SHORT).show();
+        PublicProfileSearch.findByUsername(username, new PublicProfileSearch.Callback() {
+            @Override public void onResult(List<PublicProfileSearch.PublicProfile> profiles) {
+                String wanted = ProfileStore.normalizeUsername(username);
+                for (PublicProfileSearch.PublicProfile profile : profiles) {
+                    if (wanted.equals(profile.username)) {
+                        openRemoteProfile(profile, returnSection);
+                        return;
+                    }
+                }
+                Toast.makeText(MainActivity.this,
+                        "Não achei perfil público sincronizado com @" + wanted
+                                + ". Confira o @ e se a outra conta já completou o perfil.",
+                        Toast.LENGTH_LONG).show();
+                show(returnSection);
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                show(returnSection);
+            }
+        });
+    }
+
+    private void openRemoteProfile(PublicProfileSearch.PublicProfile profile, String returnSection) {
+        pauseCurrentVideo();
+        stopLocalPlayer();
+        selectedRemoteProfile = profile;
+        selectedProfileReturn = returnSection;
+        selectedRemoteVideos = new ArrayList<>();
+        selectedRemoteVideosMessage = "Procurando vídeos públicos aprovados desta pessoa...";
+        show("remote_profile");
+        handler.postDelayed(() -> {
+            if ("remote_profile".equals(section) && selectedRemoteProfile != null
+                    && profile.uid.equals(selectedRemoteProfile.uid)) {
+                openRemoteProfile(profile, returnSection);
+            }
+        }, 65_000L);
+        RemoteVideos.fetchApprovedByOwner(profile.uid, new RemoteVideos.FetchCallback() {
+            @Override public void onResult(List<VideoStore.VideoItem> videos) {
+                selectedRemoteVideos = videos;
+                selectedRemoteVideosMessage = videos.isEmpty()
+                        ? "Nenhum vídeo público liberado ainda. Vídeo em análise libera em "
+                                + "até 1 minuto sem bloqueio conhecido; com arquivo ainda no "
+                                + "aparelho do dono, a publicação aparece, mas assistir ao "
+                                + "arquivo depende do armazenamento gratuito sem cartão."
+                        : "";
+                if ("remote_profile".equals(section)) {
+                    content.removeAllViews();
+                    showRemoteProfile();
+                }
+                // Curtidas recebidas de verdade, somando os vídeos públicos.
+                final int[] remaining = {videos.size()};
+                final long[] totalLikes = {0};
+                for (VideoStore.VideoItem remoteVideo : videos) {
+                    RealLikes.count(remoteVideo.id, new RealLikes.LikesCallback() {
+                        @Override public void onResult(List<String> likers, boolean mine) {
+                            remoteLikeCounts.put(remoteVideo.id, likers.size());
+                            totalLikes[0] += likers.size();
+                            if (--remaining[0] <= 0
+                                    && profile.likeCount != totalLikes[0]) {
+                                profile.likeCount = totalLikes[0];
+                                if ("remote_profile".equals(section)
+                                        && selectedRemoteProfile != null
+                                        && profile.uid.equals(selectedRemoteProfile.uid)) {
+                                    content.removeAllViews();
+                                    showRemoteProfile();
+                                }
+                            }
+                        }
+                        @Override public void onError(String message) {
+                            if (--remaining[0] <= 0) {
+                                // Mantém o contador que já estava na tela.
+                            }
+                        }
+                    });
+                }
+            }
+            @Override public void onError(String message) {
+                selectedRemoteVideosMessage = message;
+                if ("remote_profile".equals(section)) {
+                    content.removeAllViews();
+                    showRemoteProfile();
+                }
+            }
+        });
+    }
+
+    // Perfil público real de outra conta: só dados públicos do Firestore.
+    private void showRemoteProfile() {
+        PublicProfileSearch.PublicProfile profile = selectedRemoteProfile;
+        if (profile == null) {
+            addTitle("Perfil");
+            addText("Perfil não carregado. Volte e procure a pessoa pelo nome ou @.",
+                    "#CFCFD8", 16);
+            Button back = button("Voltar", false);
+            back.setOnClickListener(v -> show(selectedProfileReturn));
+            content.addView(back);
+            return;
+        }
+        boolean mine = profile.uid.equals(AccountSync.currentUid());
+        String followKey = "@" + profile.username;
+        boolean following = remoteFollowingState != null
+                && profile.uid.equals(remoteFollowingUid)
+                ? remoteFollowingState
+                : VideoStore.isFollowing(this, followKey)
+                        || VideoStore.isFollowing(this, profile.displayName)
+                        || VideoStore.isFollowing(this, "uid:" + profile.uid);
+        if (!mine && !profile.uid.equals(remoteFollowingUid)) {
+            remoteFollowingUid = profile.uid;
+            remoteFollowingState = null;
+            RealFollows.isFollowing(profile.uid, new RealFollows.StateCallback() {
+                @Override public void onResult(boolean nowFollowing) {
+                    remoteFollowingState = nowFollowing;
+                    setLocalFollowingKeys(profile.displayName, profile.username,
+                            profile.uid, nowFollowing);
+                    if ("remote_profile".equals(section)
+                            && selectedRemoteProfile != null
+                            && profile.uid.equals(selectedRemoteProfile.uid)) {
+                        content.removeAllViews();
+                        showRemoteProfile();
+                    }
+                }
+                @Override public void onError(String message) {}
+            });
+            RealFollows.counts(profile.uid, new RealFollows.CountCallback() {
+                @Override public void onResult(long followers, long followingCount) {
+                    profile.followerCount = followers;
+                    profile.followingCount = followingCount;
+                    if ("remote_profile".equals(section)
+                            && selectedRemoteProfile != null
+                            && profile.uid.equals(selectedRemoteProfile.uid)) {
+                        content.removeAllViews();
+                        showRemoteProfile();
+                    }
+                }
+                @Override public void onError(String message) {
+                    // Contadores antigos continuam; seguir/mensagem não dependem disso.
+                }
+            });
+        }
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, dp(16), 0, dp(8));
+        TextView back = text("←", "#D9C2A3", 34, true);
+        back.setGravity(Gravity.CENTER);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        back.setOnClickListener(v -> show(selectedProfileReturn));
+        top.addView(back);
+        TextView account = text(profile.displayName,
+                "#FFFFFF", 20, true);
+        account.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        top.addView(account);
+        TextView share = text("➦", "#FFFFFF", 30, true);
+        share.setGravity(Gravity.CENTER);
+        share.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        share.setOnClickListener(v -> shareProfile(
+                profile.displayName, "@" + profile.username, profile.bio));
+        top.addView(share);
+        TextView remoteDots = text("⋮", "#FFFFFF", 34, true);
+        remoteDots.setGravity(Gravity.CENTER);
+        remoteDots.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(52)));
+        remoteDots.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle(profile.displayName)
+                .setItems(new CharSequence[]{"Compartilhar perfil",
+                        "Quem segue " + profile.displayName,
+                        "Quem " + profile.displayName + " segue",
+                        "Denunciar perfil"}, (dialog, which) -> {
+                    if (which == 0) {
+                        shareProfile(profile.displayName,
+                                "@" + profile.username, profile.bio);
+                    } else if (which == 1) {
+                        showPeopleList(profile.uid, profile.displayName, true);
+                    } else if (which == 2) {
+                        showPeopleList(profile.uid, profile.displayName, false);
+                    } else {
+                        showReportDialog("profile", profile.displayName);
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show());
+        top.addView(remoteDots);
+        content.addView(top);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(10), 0, dp(6));
+        header.addView(genericAvatarView(profile.displayName, "", dp(118), 48,
+                Presence.isOnline(profile.online, profile.lastSeenAt),
+                profile.followerCount));
+        header.addView(profileStatClickable(
+                formatCount((int) Math.min(Integer.MAX_VALUE, profile.followerCount)),
+                "Seguidores",
+                v -> showPeopleList(profile.uid, profile.displayName, true)));
+        header.addView(profileStatClickable(
+                formatCount((int) Math.min(Integer.MAX_VALUE, profile.followingCount)),
+                "Seguindo",
+                v -> showPeopleList(profile.uid, profile.displayName, false)));
+        // Curtidas só na Central do Criador.
+        content.addView(header);
+        addText("Toque em Seguidores ou Seguindo para ver as pessoas e seguir também.",
+                "#8E8E99", 14);
+        if (Presence.isOnline(profile.online, profile.lastSeenAt)) {
+            addText("🔵 Online agora", "#4FC3F7", 15);
+        }
+
+        TextView usernameView = text((profile.identification.isEmpty()
+                        ? "" : profile.identification + "  ·  ")
+                        + "@" + profile.username + (mine ? "  ·  sua conta" : "")
+                        + (ProfileStore.isQualifiedUser(profile.followerCount)
+                                ? "  ·  ✓ Usuário qualificado" : ""),
+                "#CFCFD8", 16, false);
+        usernameView.setPadding(0, dp(5), 0, 0);
+        content.addView(usernameView);
+        if (!profile.bio.isEmpty()) {
+            TextView bioView = text(profile.bio, "#FFFFFF", 17, false);
+            bioView.setPadding(0, dp(10), 0, dp(4));
+            content.addView(bioView);
+        }
+        StringBuilder socials = new StringBuilder();
+        if (!profile.instagram.isEmpty()) socials.append("Instagram: @").append(profile.instagram).append("\n");
+        if (!profile.twitter.isEmpty()) socials.append("Twitter/X: @").append(profile.twitter).append("\n");
+        if (!profile.facebook.isEmpty()) socials.append("Facebook: ").append(profile.facebook).append("\n");
+        if (!profile.youtube.isEmpty()) socials.append("YouTube: ").append(profile.youtube);
+        if (socials.length() > 0) addText(socials.toString().trim(), "#CFCFD8", 15);
+        addText("Perfil público real do Via Láxia. Só o dono pode editar os dados deste perfil; "
+                + "você pode seguir, comentar, compartilhar e encaminhar.", "#8E8E99", 14);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(0, dp(14), 0, dp(8));
+        if (!mine) {
+            Button follow = profileButton(following ? "Seguindo" : "Seguir");
+            if (!following) follow.setBackgroundResource(R.drawable.bg_button_red);
+            follow.setOnClickListener(v -> {
+                follow.setEnabled(false);
+                follow.setText(following ? "Deixando..." : "Seguindo...");
+                RealFollows.setFollowing(profile.uid, !following,
+                        new RealFollows.Callback() {
+                            @Override public void onSuccess(boolean nowFollowing) {
+                                remoteFollowingState = nowFollowing;
+                                remoteFollowingUid = profile.uid;
+                                setLocalFollowingKeys(profile.displayName,
+                                        profile.username, profile.uid, nowFollowing);
+                                profile.followerCount = Math.max(0,
+                                        profile.followerCount + (nowFollowing ? 1 : -1));
+                                Toast.makeText(MainActivity.this, nowFollowing
+                                        ? "Você está seguindo " + profile.displayName
+                                                + ". Ela recebe o aviso quase na mesma hora."
+                                        : "Você deixou de seguir " + profile.displayName + ".",
+                                        Toast.LENGTH_SHORT).show();
+                                content.removeAllViews();
+                                showRemoteProfile();
+                            }
+                            @Override public void onError(String message) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                                content.removeAllViews();
+                                showRemoteProfile();
+                            }
+                        });
+            });
+            buttons.addView(follow);
+            Button message = profileButton("Mensagem");
+            message.setOnClickListener(v -> {
+                conversationOwner = profile.displayName;
+                conversationUid = profile.uid;
+                conversationUsername = profile.username;
+                conversationReturn = "remote_profile";
+                show("conversation");
+            });
+            buttons.addView(message);
+        }
+        Button shareButton = profileButton("Compartilhar");
+        shareButton.setOnClickListener(v -> shareProfile(
+                profile.displayName, "@" + profile.username, profile.bio));
+        buttons.addView(shareButton);
+        content.addView(buttons);
+
+        TextView videosTitle = text("▦ Vídeos públicos", "#FFFFFF", 19, true);
+        videosTitle.setPadding(0, dp(14), 0, dp(6));
+        content.addView(videosTitle);
+        if (!selectedRemoteVideosMessage.isEmpty()) {
+            addText(selectedRemoteVideosMessage, "#CFCFD8", 16);
+        }
+        if (!selectedRemoteVideos.isEmpty()) addProfileGrid(selectedRemoteVideos);
+    }
+
+    private void openPublicProfile(String ownerName, String returnSection) {
+        pauseCurrentVideo();
+        stopLocalPlayer();
+        selectedProfileOwner = ownerName;
+        selectedProfileReturn = returnSection;
+        show("public_profile");
+    }
+
+    private List<String> uniqueOwnerNames() {
+        List<String> owners = new ArrayList<>();
+        for (VideoStore.VideoItem video : buildCatalogForFeed()) {
+            if (!video.own && !owners.contains(video.ownerName)) owners.add(video.ownerName);
+        }
+        return owners;
+    }
+
+    private java.util.Set<String> takenUsernames() {
+        java.util.Set<String> taken = new HashSet<>();
+        for (String owner : uniqueOwnerNames()) taken.add(ProfileStore.usernameForOwner(owner));
+        return taken;
+    }
+
+    private List<VideoStore.VideoItem> publicProfileVideos(String ownerName) {
+        List<VideoStore.VideoItem> result = new ArrayList<>();
+        for (VideoStore.VideoItem video : buildCatalogForFeed()) {
+            if (video.own || video.draft) continue;
+            if (!ownerName.equals(video.ownerName)) continue;
+            if (VideoStore.isPrivate(this, video.id)) continue;
+            result.add(video);
+        }
+        return result;
+    }
+
+    // Anel colorido ao redor da foto conforme os seguidores; sem
+    // texto de nível/distintivo abaixo do perfil.
+    private void applyPhotoRing(FrameLayout frame, long followers) {
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(Color.TRANSPARENT);
+        ring.setStroke(dp(5), ProfileStore.ringColorForFollowers(followers));
+        View ringView = new View(this);
+        ringView.setBackground(ring);
+        frame.addView(ringView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private FrameLayout genericAvatarView(String name, String photoUri, int size,
+                                          int initialSize) {
+        return genericAvatarView(name, photoUri, size, initialSize, false);
+    }
+
+    private FrameLayout genericAvatarView(String name, String photoUri, int size,
+                                          int initialSize, boolean online) {
+        return genericAvatarView(name, photoUri, size, initialSize, online, -1);
+    }
+
+    private FrameLayout genericAvatarView(String name, String photoUri, int size,
+                                          int initialSize, boolean online,
+                                          long followers) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setLayoutParams(new LinearLayout.LayoutParams(size, size));
+        ImageView photo = new ImageView(this);
+        photo.setBackgroundResource(R.drawable.bg_avatar);
+        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photo.setClipToOutline(true);
+        photo.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        boolean housePhoto = applyHousePhoto(photo, name);
+        if (!housePhoto && photoUri != null && !photoUri.isEmpty()) {
+            try { photo.setImageURI(Uri.parse(photoUri)); } catch (Exception ignored) {}
+        }
+        frame.addView(photo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (!housePhoto && (photoUri == null || photoUri.isEmpty())) {
+            String initial = name == null || name.isEmpty()
+                    ? "M" : name.substring(0, 1).toUpperCase(Locale.ROOT);
+            TextView letter = text(initial, "#FFFFFF", initialSize, true);
+            letter.setGravity(Gravity.CENTER);
+            frame.addView(letter, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (followers >= 0) applyPhotoRing(frame, followers);
+        if (online) frame.addView(onlineDot(dp(20)),
+                new FrameLayout.LayoutParams(dp(20), dp(20),
+                        Gravity.BOTTOM | Gravity.END));
+        return frame;
+    }
+
+    // Bolinha azul bem pequenininha: pessoa online agora (presença via
+    // Firebase, sem localização).
+    private View onlineDot(int size) {
+        View dot = new View(this);
+        dot.setBackgroundResource(R.drawable.bg_online_dot);
+        dot.setLayoutParams(new FrameLayout.LayoutParams(size, size));
+        return dot;
+    }
+
+    private void showPublicProfile() {
+        String owner = selectedProfileOwner == null || selectedProfileOwner.isEmpty()
+                ? "Criador MV" : selectedProfileOwner;
+        String username = ProfileStore.displayUsername(ProfileStore.usernameForOwner(owner));
+        String bio = ProfileStore.bioForOwner(owner);
+        List<VideoStore.VideoItem> videos = publicProfileVideos(owner);
+        if ("Via Láxia".equals(owner)) {
+            showHouseProfile(videos);
+            return;
+        }
+        int likes = 0;
+        String photoUri = "";
+        for (VideoStore.VideoItem video : videos) {
+            likes += video.baseLikes + (VideoStore.isLiked(this, video.id) ? 1 : 0);
+            if (photoUri.isEmpty() && video.ownerPhotoUri != null) photoUri = video.ownerPhotoUri;
+        }
+        boolean following = VideoStore.isFollowing(this, owner);
+        boolean blocked = VideoStore.isBlocked(this, owner);
+        int followers = ProfileStore.exampleFollowers(owner) + (following ? 1 : 0);
+        int followingCount = ProfileStore.exampleFollowing(owner);
+        String badge = ProfileStore.badgeFor(videos.size(), likes, followers);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, dp(16), 0, dp(8));
+        TextView back = text("←", "#D9C2A3", 34, true);
+        back.setGravity(Gravity.CENTER);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        back.setOnClickListener(v -> show(selectedProfileReturn));
+        top.addView(back);
+        TextView account = text(owner, "#FFFFFF", 20, true);
+        account.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        top.addView(account);
+        TextView share = text("➦", "#FFFFFF", 30, true);
+        share.setGravity(Gravity.CENTER);
+        share.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        share.setOnClickListener(v -> shareProfile(owner, username, bio));
+        top.addView(share);
+        TextView dots = text("⋮", "#FFFFFF", 34, true);
+        dots.setGravity(Gravity.CENTER);
+        dots.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(52)));
+        dots.setOnClickListener(v -> showPublicProfileMenu(owner, username, bio, blocked));
+        top.addView(dots);
+        content.addView(top);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(10), 0, dp(6));
+        header.addView(genericAvatarView(owner, photoUri, dp(118), 48, false, followers));
+        header.addView(profileStat(formatCount(followers), "Seguidores"));
+        header.addView(profileStat(formatCount(followingCount), "Seguindo"));
+        // Curtidas só aparecem dentro da Central do Criador.
+        content.addView(header);
+
+        TextView usernameView = text(username, "#CFCFD8", 16, false);
+        usernameView.setPadding(0, dp(5), 0, 0);
+        content.addView(usernameView);
+        TextView bioView = text(bio, "#FFFFFF", 17, false);
+        bioView.setPadding(0, dp(10), 0, dp(4));
+        content.addView(bioView);
+        addText("Perfil de exemplo neste teste local. Com o servidor ligado, foto, bio, Instagram e números vêm da conta real da pessoa.", "#8E8E99", 14);
+        addText("Você pode comentar, compartilhar e encaminhar os vídeos desta pessoa. Só o dono pode editar os dados deste perfil.", "#8E8E99", 14);
+
+        if (blocked) {
+            LinearLayout banner = card();
+            banner.addView(text("🚫 Você bloqueou esta pessoa.", "#FFFFFF", 18, true));
+            banner.addView(text("Os vídeos dela somem do seu feed e vocês não trocam mensagens neste aparelho. Toque em Desbloquear para voltar atrás.", "#CFCFD8", 15, false));
+            content.addView(banner);
+        }
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(0, dp(14), 0, dp(8));
+        Button follow = profileButton(blocked ? "Desbloquear" : (following ? "Seguindo" : "Seguir"));
+        if (!following && !blocked) follow.setBackgroundResource(R.drawable.bg_button_red);
+        follow.setOnClickListener(v -> {
+            if (blocked) {
+                confirmBlock(owner, true);
+                return;
+            }
+            boolean next = VideoStore.toggleFollowing(this, owner);
+            Toast.makeText(this, next ? "Você está seguindo " + owner + "."
+                    : "Você deixou de seguir " + owner + ".", Toast.LENGTH_SHORT).show();
+            content.removeAllViews();
+            showPublicProfile();
+        });
+        Button message = profileButton("Mensagem");
+        message.setOnClickListener(v -> {
+            if (blocked) {
+                Toast.makeText(this, "Desbloqueie para mandar mensagem.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            conversationOwner = owner;
+            conversationUid = "";
+            conversationUsername = "";
+            conversationReturn = "public_profile";
+            show("conversation");
+        });
+        Button shareButton = profileButton("Compartilhar");
+        shareButton.setOnClickListener(v -> shareProfile(owner, username, bio));
+        buttons.addView(follow);
+        buttons.addView(message);
+        buttons.addView(shareButton);
+        content.addView(buttons);
+
+        TextView videosTitle = text("▦ Vídeos públicos", "#FFFFFF", 19, true);
+        videosTitle.setPadding(0, dp(14), 0, dp(6));
+        content.addView(videosTitle);
+        if (videos.isEmpty()) {
+            addText("Nenhum vídeo público ainda.", "#CFCFD8", 16);
+        } else {
+            addProfileGrid(videos);
+        }
+    }
+
+
+    // Perfil da casa Via Láxia/@vialaxia: só foto/capa do aplicativo,
+    // faixa preta dourada e vídeos exemplares. Sem seguidores, sem
+    // seguindo, sem curtidas e sem botões de conta comum.
+    private void showHouseProfile(List<VideoStore.VideoItem> videos) {
+        TextView back = text("←", "#D9C2A3", 34, true);
+        back.setGravity(Gravity.CENTER);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        back.setOnClickListener(v -> show(selectedProfileReturn));
+        content.addView(back);
+
+        ImageView cover = new ImageView(this);
+        android.graphics.Bitmap coverBitmap = CoverImage.bitmap(this);
+        if (coverBitmap != null) cover.setImageBitmap(coverBitmap);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(360));
+        coverParams.setMargins(0, dp(8), 0, 0);
+        cover.setLayoutParams(coverParams);
+        content.addView(cover);
+
+        // Foto do perfil da casa: mesma imagem/ícone do aplicativo,
+        // redonda, nunca só a letra "V".
+        ImageView profilePhoto = new ImageView(this);
+        if (coverBitmap != null) profilePhoto.setImageBitmap(coverBitmap);
+        profilePhoto.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        profilePhoto.setClipToOutline(true);
+        profilePhoto.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        LinearLayout.LayoutParams photoParams = new LinearLayout.LayoutParams(dp(132), dp(132));
+        photoParams.gravity = Gravity.CENTER_HORIZONTAL;
+        photoParams.setMargins(0, dp(14), 0, 0);
+        profilePhoto.setLayoutParams(photoParams);
+        content.addView(profilePhoto);
+
+        TextView band = text("Vídeos relevantes e recomendáveis", "#FFD700", 24, true);
+        band.setGravity(Gravity.CENTER);
+        band.setBackgroundColor(0xFF000000);
+        band.setPadding(dp(16), dp(20), dp(16), dp(20));
+        band.setShadowLayer(dp(5), dp(3), dp(3), 0xFF00E5FF);
+        LinearLayout.LayoutParams bandParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bandParams.setMargins(0, dp(14), 0, dp(14));
+        band.setLayoutParams(bandParams);
+        content.addView(band);
+
+        if (videos.isEmpty()) {
+            addText("Nenhum vídeo exemplar ainda.", "#CFCFD8", 16);
+        } else {
+            addProfileGrid(videos);
+        }
+    }
+
+    private void showPublicProfileMenu(String owner, String username, String bio, boolean blocked) {
+        new AlertDialog.Builder(this)
+                .setTitle(owner)
+                .setItems(new CharSequence[]{
+                        "Compartilhar perfil",
+                        "Denunciar perfil",
+                        blocked ? "Desbloquear" : "Bloquear"}, (dialog, which) -> {
+                    if (which == 0) shareProfile(owner, username, bio);
+                    else if (which == 1) showReportDialog("profile", owner);
+                    else confirmBlock(owner, blocked);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void showReportDialog(String targetType, String targetName) {
+        String[] reasons = {"Sem camisa mostrando o tórax", "Dança sexual ou conteúdo adulto", "Nudez ou conteúdo sexual", "Live com exposição do corpo", "Conteúdo impróprio", "Golpe ou spam", "Assédio ou ameaça",
+                "Vídeo de outra pessoa", "Outro motivo"};
+        new AlertDialog.Builder(this)
+                .setTitle("Denunciar " + targetName)
+                .setItems(reasons, (dialog, which) -> {
+                    EditText details = new EditText(this);
+                    details.setHint("Conte mais, se quiser (opcional)");
+                    details.setSingleLine(false);
+                    details.setMinLines(2);
+                    new AlertDialog.Builder(this)
+                            .setTitle(reasons[which])
+                            .setMessage("Conteúdo proibido (sem camisa mostrando o tórax, dança sexual ou conteúdo adulto) é removido e bloqueado imediatamente pela moderação, sem explicação, conforme a política. Ao enviar, os vídeos desta pessoa somem do seu feed na hora e a denúncia vai para a moderação.")
+                            .setView(details)
+                            .setPositiveButton("Enviar denúncia", (d, w) -> {
+                                VideoStore.addReport(this, targetType, targetName,
+                                        reasons[which], details.getText().toString());
+                                CloudSync.sendReport(targetType, targetName,
+                                        selectedRemoteProfile == null ? ""
+                                                : selectedRemoteProfile.uid,
+                                        reasons[which], details.getText().toString());
+                                ModerationStore.recordReport(this, targetType, targetName, reasons[which]);
+                                String reason = reasons[which];
+                                boolean prohibited = reason.contains("tórax")
+                                        || reason.contains("sexual")
+                                        || reason.contains("adulto")
+                                        || reason.contains("exposição");
+                                if (prohibited && "profile".equals(targetType)) {
+                                    // Remoção imediata neste aparelho: vídeos da
+                                    // pessoa somem do feed; a moderação remove e
+                                    // pune no servidor pela denúncia enviada.
+                                    VideoStore.setBlocked(this, targetName, true);
+                                    Toast.makeText(this, "Conteúdo bloqueado e removido "
+                                            + "do seu feed. Denúncia enviada para a "
+                                            + "moderação remover e punir.",
+                                            Toast.LENGTH_LONG).show();
+                                    show("home");
+                                } else {
+                                    Toast.makeText(this, "Denúncia registrada. Obrigado por avisar.",
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            })
+                            .setNegativeButton("Cancelar", null)
+                            .show();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void confirmBlock(String owner, boolean currentlyBlocked) {
+        new AlertDialog.Builder(this)
+                .setTitle(currentlyBlocked ? "Desbloquear " + owner + "?" : "Bloquear " + owner + "?")
+                .setMessage(currentlyBlocked
+                        ? "Os vídeos desta pessoa voltam a aparecer para você."
+                        : "Os vídeos desta pessoa somem do seu feed, você deixa de seguir e não troca mensagens com ela neste aparelho.")
+                .setPositiveButton(currentlyBlocked ? "Desbloquear" : "Bloquear", (dialog, which) -> {
+                    VideoStore.setBlocked(this, owner, !currentlyBlocked);
+                    Toast.makeText(this, currentlyBlocked
+                            ? owner + " desbloqueado." : owner + " bloqueado.", Toast.LENGTH_SHORT).show();
+                    if ("conversation".equals(section)) show("conversation");
+                    else {
+                        content.removeAllViews();
+                        showPublicProfile();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+
+    // Três pontinhos do bate-papo: informações do chat, denunciar,
+    // bloquear com chavinha e apagar tudo.
+    private void showChatMenu(String owner, String otherUid, boolean real,
+                              boolean blocked, TextView title) {
+        new AlertDialog.Builder(this)
+                .setTitle(owner)
+                .setItems(new CharSequence[]{
+                        "ℹ️ Informações do chat",
+                        "🚩 Denunciar",
+                        blocked ? "🔓 Bloquear (chavinha ligada)"
+                                : "🔒 Bloquear (chavinha)",
+                        "🗑️ Apagar tudo"}, (dialog, which) -> {
+                    if (which == 0) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Informações do chat")
+                                .setMessage("Contato: " + owner
+                                        + (conversationUsername.isEmpty() ? ""
+                                                : "\n@" + conversationUsername)
+                                        + "\nTipo: " + (real
+                                                ? "conversa real entre contas"
+                                                : "conversa de exemplo neste aparelho")
+                                        + "\nToque na setinha › do contato para "
+                                        + "abrir o perfil e ver seguidores.\n"
+                                        + "Mensagens passam pelo filtro de "
+                                        + "linguagem ofensiva.")
+                                .setPositiveButton("Fechar", null)
+                                .show();
+                    } else if (which == 1) {
+                        showReportDialog("profile", owner);
+                    } else if (which == 2) {
+                        LinearLayout box = new LinearLayout(this);
+                        box.setOrientation(LinearLayout.VERTICAL);
+                        box.setPadding(dp(18), dp(8), dp(18), dp(8));
+                        Switch blockSwitch = new Switch(this);
+                        blockSwitch.setText(blocked
+                                ? "Bloqueado (desligue para desbloquear)"
+                                : "Bloquear " + owner);
+                        blockSwitch.setChecked(blocked);
+                        box.addView(blockSwitch);
+                        new AlertDialog.Builder(this)
+                                .setTitle("Bloquear com chavinha")
+                                .setView(box)
+                                .setPositiveButton("Salvar", (d, w) -> {
+                                    boolean next = blockSwitch.isChecked();
+                                    VideoStore.setBlocked(this, owner, next);
+                                    if (real && !otherUid.isEmpty()) {
+                                        CloudSync.setBlocked(otherUid, next);
+                                    }
+                                    Toast.makeText(this, next
+                                            ? owner + " bloqueado."
+                                            : owner + " desbloqueado.",
+                                            Toast.LENGTH_SHORT).show();
+                                    show("conversation");
+                                })
+                                .setNegativeButton("Cancelar", null)
+                                .show();
+                    } else {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Apagar tudo?")
+                                .setMessage(real
+                                        ? "Apaga a conversa da sua tela neste "
+                                                + "aparelho. As mensagens já "
+                                                + "enviadas continuam no servidor "
+                                                + "pelas regras atuais."
+                                        : "Apaga todas as mensagens desta "
+                                                + "conversa neste aparelho.")
+                                .setPositiveButton("Apagar tudo", (d, w) -> {
+                                    VideoStore.clearLocalConversation(this, owner);
+                                    if (real) {
+                                        realMessages = new ArrayList<>();
+                                        VideoStore.prefs(this).edit().putLong(
+                                                "chat_cleared_"
+                                                        + AccountSync.currentUid()
+                                                        + "_" + otherUid,
+                                                System.currentTimeMillis()).apply();
+                                    }
+                                    Toast.makeText(this, "Conversa apagada.",
+                                            Toast.LENGTH_SHORT).show();
+                                    show("messages");
+                                })
+                                .setNegativeButton("Cancelar", null)
+                                .show();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void showConversation() {
+        String owner = conversationOwner == null || conversationOwner.isEmpty()
+                ? "Criador MV" : conversationOwner;
+        String otherUid = conversationUid == null ? "" : conversationUid;
+        String myUid = AccountSync.currentUid();
+        boolean real = !otherUid.isEmpty() && !otherUid.equals(myUid)
+                && AccountSync.isSignedIn();
+        boolean blocked = VideoStore.isBlocked(this, owner)
+                || (!conversationUsername.isEmpty()
+                        && VideoStore.isBlocked(this, "@" + conversationUsername));
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, dp(12), 0, dp(8));
+        TextView back = text("←", "#FFFFFF", 30, true);
+        back.setGravity(Gravity.CENTER);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(52)));
+        back.setOnClickListener(v -> show(conversationReturn));
+        top.addView(back);
+        top.addView(genericAvatarView(owner, "", dp(48), 20));
+        LinearLayout nameBox = new LinearLayout(this);
+        nameBox.setOrientation(LinearLayout.VERTICAL);
+        nameBox.setPadding(dp(10), 0, dp(6), 0);
+        nameBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView title = text(owner, "#FFFFFF", 20, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nameBox.addView(title);
+        TextView presence = text(conversationUsername.isEmpty()
+                ? "" : "@" + conversationUsername, "#8E8E99", 14, false);
+        nameBox.addView(presence);
+        if (real) {
+            PublicProfileSearch.findByUid(otherUid, new PublicProfileSearch.Callback() {
+                @Override public void onResult(
+                        List<PublicProfileSearch.PublicProfile> profiles) {
+                    if (profiles.isEmpty() || !"conversation".equals(section)) return;
+                    PublicProfileSearch.PublicProfile profile = profiles.get(0);
+                    boolean onlineNow = Presence.isOnline(
+                            profile.online, profile.lastSeenAt);
+                    presence.setText(onlineNow ? "online agora"
+                            : (conversationUsername.isEmpty()
+                                    ? "offline" : "@" + conversationUsername));
+                    presence.setTextColor(Color.parseColor(
+                            onlineNow ? "#22C55E" : "#8E8E99"));
+                }
+                @Override public void onError(String message) {}
+            });
+        }
+        nameBox.setOnClickListener(v -> {
+            if (real && selectedRemoteProfile != null
+                    && otherUid.equals(selectedRemoteProfile.uid)) {
+                selectedProfileReturn = "messages";
+                show("remote_profile");
+            } else if (real) {
+                PublicProfileSearch.findByUid(otherUid, new PublicProfileSearch.Callback() {
+                    @Override public void onResult(
+                            List<PublicProfileSearch.PublicProfile> profiles) {
+                        if (!profiles.isEmpty()) openRemoteProfile(profiles.get(0), "messages");
+                    }
+                    @Override public void onError(String message) {
+                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                });
+            } else {
+                openPublicProfile(owner, "messages");
+            }
+        });
+        top.addView(nameBox);
+        TextView videoCall = text("📹", "#22C55E", 26, true);
+        videoCall.setGravity(Gravity.CENTER);
+        videoCall.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(52)));
+        videoCall.setOnClickListener(v -> showCallPreparedDialog(owner, true));
+        top.addView(videoCall);
+        TextView voiceCall = text("📞", "#22C55E", 24, true);
+        voiceCall.setGravity(Gravity.CENTER);
+        voiceCall.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(52)));
+        voiceCall.setOnClickListener(v -> showCallPreparedDialog(owner, false));
+        top.addView(voiceCall);
+        TextView dots = text("⋮", "#FFFFFF", 30, true);
+        dots.setGravity(Gravity.CENTER);
+        dots.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(52)));
+        dots.setOnClickListener(v -> showChatMenu(owner, otherUid, real, blocked,
+                title));
+        top.addView(dots);
+        content.addView(top);
+
+        TextView status = text(real
+                ? ""
+                : "Conversa de exemplo neste aparelho. Para mensagem real, abra o perfil "
+                        + "de uma conta de verdade e toque em Mensagem.", "#8E8E99", 14, false);
+        status.setGravity(Gravity.CENTER);
+        content.addView(status);
+
+        LinearLayout messagesBox = new LinearLayout(this);
+        messagesBox.setOrientation(LinearLayout.VERTICAL);
+        content.addView(messagesBox);
+
+        if (blocked) {
+            renderLocalConversation(messagesBox, owner);
+            addText("🚫 Você bloqueou esta pessoa. Desbloqueie no perfil para voltar a conversar.", "#FF8A80", 16);
+            return;
+        }
+
+        String draftKey = "chat_draft_" + myUid + "_"
+                + (real ? otherUid : owner.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "_"));
+        String draft = VideoStore.prefs(this).getString(draftKey, "");
+        EditText input = new EditText(this);
+        input.setHint("Digite uma mensagem");
+        input.setText(draft);
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.parseColor("#8E8E99"));
+        input.setBackgroundResource(R.drawable.bg_chat_input);
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        input.setSingleLine(false);
+        input.setMaxLines(4);
+        input.setSelection(input.getText().length());
+        chatVoiceInput = input;
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable editable) {
+                // Rascunho separado por conta: sair e voltar não apaga o texto.
+                VideoStore.prefs(MainActivity.this).edit()
+                        .putString(draftKey, editable.toString()).apply();
+            }
+        });
+        Button send = new Button(this);
+        send.setText("➤");
+        send.setTextSize(20);
+        send.setTextColor(Color.WHITE);
+        send.setBackgroundResource(R.drawable.bg_mic_green);
+        send.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setPadding(0, dp(10), 0, dp(6));
+        TextView emojiButton = text("😊", "#FFFFFF", 26, false);
+        emojiButton.setGravity(Gravity.CENTER);
+        emojiButton.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(52)));
+        emojiButton.setOnClickListener(v -> {
+            String[] emojis = {"😀", "😂", "❤️", "👍", "🙏", "🎉", "😍",
+                    "🤔", "👏", "🔥", "💐", "🧉"};
+            new AlertDialog.Builder(this)
+                    .setTitle("Escolher emoji")
+                    .setItems(emojis, (dialog, which) -> {
+                        input.setText(input.getText().toString() + emojis[which]);
+                        input.setSelection(input.getText().length());
+                    })
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+        });
+        inputRow.addView(emojiButton);
+        input.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        inputRow.addView(input);
+        TextView attachButton = text("📎", "#FFFFFF", 24, false);
+        attachButton.setGravity(Gravity.CENTER);
+        attachButton.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(52)));
+        attachButton.setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, REQ_CHAT_GALLERY);
+        });
+        inputRow.addView(attachButton);
+        TextView cameraButton = text("📷", "#FFFFFF", 24, false);
+        cameraButton.setGravity(Gravity.CENTER);
+        cameraButton.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(52)));
+        cameraButton.setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, REQ_CHAT_GALLERY);
+        });
+        inputRow.addView(cameraButton);
+        TextView micButton = text("🎙", "#FFFFFF", 24, true);
+        micButton.setGravity(Gravity.CENTER);
+        micButton.setBackgroundResource(R.drawable.bg_mic_green);
+        LinearLayout.LayoutParams micParams = new LinearLayout.LayoutParams(dp(52), dp(52));
+        micParams.setMargins(dp(4), 0, dp(4), 0);
+        micButton.setLayoutParams(micParams);
+        micButton.setOnClickListener(v -> {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR");
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT,
+                    "Fale a mensagem para " + owner);
+            try {
+                startActivityForResult(intent, REQ_CHAT_VOICE);
+            } catch (Exception e) {
+                Toast.makeText(this, "Microfone por voz não disponível "
+                        + "neste aparelho. Digite a mensagem.",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+        inputRow.addView(micButton);
+        inputRow.addView(send);
+        content.addView(inputRow);
+
+        if (real) {
+            realMessages = new ArrayList<>();
+            renderRealConversation(messagesBox, owner, myUid, "Carregando mensagens...");
+            String listenerKey = myUid + "|" + otherUid;
+            stopConversationListener();
+            conversationListenerKey = listenerKey;
+            conversationListener = RealMessages.listen(otherUid,
+                    new RealMessages.MessagesCallback() {
+                        @Override public void onResult(List<RealMessages.Message> messages) {
+                            if (!"conversation".equals(section)
+                                    || !listenerKey.equals(conversationListenerKey)
+                                    || !myUid.equals(AccountSync.currentUid())
+                                    || !otherUid.equals(conversationUid)) return;
+                            realMessages = messages;
+                            renderRealConversation(messagesBox, owner, myUid, "");
+                            scrollConversationToEnd();
+                        }
+
+                        @Override public void onError(String message) {
+                            if (!"conversation".equals(section)
+                                    || !listenerKey.equals(conversationListenerKey)) return;
+                            status.setText(message);
+                            status.setTextColor(Color.parseColor("#FF8A80"));
+                            renderRealConversation(messagesBox, owner, myUid, "");
+                        }
+                    });
+        } else {
+            renderLocalConversation(messagesBox, owner);
+        }
+
+        send.setOnClickListener(v -> {
+            if (sendingMessage) return;
+            String value = input.getText().toString().trim();
+            if (value.isEmpty()) {
+                Toast.makeText(this, "Escreva uma mensagem primeiro.", Toast.LENGTH_SHORT).show();
+                input.requestFocus();
+                return;
+            }
+            if (!real) {
+                VideoStore.addLocalMessage(this, owner, value);
+                input.setText("");
+                VideoStore.prefs(this).edit().remove(draftKey).apply();
+                renderLocalConversation(messagesBox, owner);
+                scrollConversationToEnd();
+                return;
+            }
+            sendingMessage = true;
+            send.setEnabled(false);
+            send.setText("…");
+            status.setText("Enviando mensagem...");
+            status.setTextColor(Color.parseColor("#8E8E99"));
+            RealMessages.send(otherUid, value, new RealMessages.SendCallback() {
+                @Override public void onSuccess(RealMessages.Message message) {
+                    sendingMessage = false;
+                    // Só limpa depois que o Firestore confirmou a gravação.
+                    if (value.equals(input.getText().toString().trim())) {
+                        input.setText("");
+                        VideoStore.prefs(MainActivity.this).edit().remove(draftKey).apply();
+                    }
+                    send.setEnabled(true);
+                    send.setText("➤");
+                    status.setText("Mensagem enviada.");
+                    status.setTextColor(Color.parseColor("#8E8E99"));
+                    boolean already = false;
+                    for (RealMessages.Message existing : realMessages) {
+                        if (existing.id.equals(message.id)) already = true;
+                    }
+                    if (!already) {
+                        realMessages.add(message);
+                        renderRealConversation(messagesBox, owner, myUid, "");
+                    }
+                    scrollConversationToEnd();
+                }
+
+                @Override public void onError(String message) {
+                    sendingMessage = false;
+                    send.setEnabled(true);
+                    send.setText("➤");
+                    // Não limpa nem pede para digitar de novo: o texto fica no campo.
+                    status.setText(message);
+                    status.setTextColor(Color.parseColor("#FF8A80"));
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    input.requestFocus();
+                }
+            });
+        });
+    }
+
+    private View chatBubble(String messageText, boolean mine, long createdAt) {
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.HORIZONTAL);
+        wrapper.setGravity(mine ? Gravity.END : Gravity.START);
+        LinearLayout bubble = new LinearLayout(this);
+        bubble.setOrientation(LinearLayout.VERTICAL);
+        bubble.setBackgroundResource(mine
+                ? R.drawable.bg_bubble_mine : R.drawable.bg_bubble_theirs);
+        bubble.setPadding(dp(14), dp(10), dp(14), dp(8));
+        LinearLayout.LayoutParams bubbleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        bubbleParams.setMargins(mine ? dp(64) : dp(4), dp(4),
+                mine ? dp(4) : dp(64), dp(4));
+        bubble.setLayoutParams(bubbleParams);
+        bubble.addView(text(messageText, "#FFFFFF", 17, false));
+        if (createdAt > 0) {
+            String time = new java.text.SimpleDateFormat("HH:mm", Locale.ROOT)
+                    .format(new java.util.Date(createdAt));
+            TextView timeView = text(time + (mine ? "  ✓✓" : ""),
+                    "#B9E7CC", 12, false);
+            timeView.setGravity(Gravity.END);
+            bubble.addView(timeView);
+        }
+        wrapper.addView(bubble);
+        return wrapper;
+    }
+
+    private void renderRealConversation(LinearLayout box, String owner, String myUid,
+                                        String loadingText) {
+        box.removeAllViews();
+        if (!loadingText.isEmpty() && realMessages.isEmpty()) {
+            box.addView(text(loadingText, "#CFCFD8", 16, false));
+            return;
+        }
+        if (realMessages.isEmpty()) {
+            box.addView(text("Nenhuma mensagem ainda. Diga oi para " + owner + ".",
+                    "#CFCFD8", 16, false));
+            return;
+        }
+        TextView today = text("Hoje", "#CFCFD8", 13, true);
+        today.setGravity(Gravity.CENTER);
+        today.setPadding(0, dp(10), 0, dp(6));
+        box.addView(today);
+        for (RealMessages.Message message : realMessages) {
+            boolean mine = myUid.equals(message.senderUid);
+            box.addView(chatBubble(CleanText.clean(message.text)
+                    + (message.pending ? "  · enviando..." : ""),
+                    mine, message.createdAt));
+        }
+    }
+
+    private void renderLocalConversation(LinearLayout box, String owner) {
+        box.removeAllViews();
+        List<String> messages = VideoStore.localMessages(this, owner);
+        if (messages.isEmpty()) {
+            box.addView(text("Nenhuma mensagem ainda. Diga oi para " + owner + ".",
+                    "#CFCFD8", 16, false));
+            return;
+        }
+        TextView today = text("Hoje", "#CFCFD8", 13, true);
+        today.setGravity(Gravity.CENTER);
+        today.setPadding(0, dp(10), 0, dp(6));
+        box.addView(today);
+        for (String message : messages) {
+            box.addView(chatBubble(CleanText.clean(message), true, 0L));
+        }
+    }
+
+    private void scrollConversationToEnd() {
+        contentScroll.post(() -> contentScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void showCreatorStats() {
+        addLightHeader("Central do Criador", creatorReturn);
+        SharedPreferences prefs = VideoStore.prefs(this);
+        List<VideoStore.VideoItem> mine = VideoStore.loadForAccount(this, AccountSync.currentUid(), true);
+        int published = 0;
+        int privateOrDraft = 0;
+        int views = 0;
+        int likes = 0;
+        int comments = 0;
+        int shares = 0;
+        for (VideoStore.VideoItem video : mine) {
+            if (!video.draft && !VideoStore.isPrivate(this, video.id)) published++;
+            else privateOrDraft++;
+            views += VideoStore.viewCount(this, video);
+            likes += video.baseLikes + (VideoStore.isLiked(this, video.id) ? 1 : 0);
+            comments += video.baseComments + VideoStore.comments(this, video.id).size();
+            shares += VideoStore.shareCount(this, video);
+        }
+        int following = 0;
+        for (String owner : uniqueOwnerNames()) {
+            if (VideoStore.isFollowing(this, owner)) following++;
+        }
+        int followers = prefs.getInt("profile_followers", 0);
+        if (AccountSync.currentUid().equals(realCountsUid) && realFollowerCount >= 0) {
+            followers = (int) Math.min(Integer.MAX_VALUE, realFollowerCount);
+        }
+        likes = receivedLikesCount(mine);
+        final int followerTotal = followers;
+
+        LinearLayout card = lightCard();
+        card.addView(text(badgeLine(published, likes, followers), "#111111", 20, true));
+        card.addView(text("Vídeos publicados: " + published
+                + "\nPrivados/rascunhos: " + privateOrDraft
+                + "\nVisualizações: " + formatCount(views)
+                + "\nCurtidas: " + formatCount(likes)
+                + "\nComentários: " + formatCount(comments)
+                + "\nCompartilhamentos: " + formatCount(shares)
+                + "\nSeguidores: " + formatCount(followers)
+                + "\nSeguindo: " + formatCount(following), "#333333", 17, false));
+        content.addView(card);
+
+        // Ganhos por views (preparado, sem promessa de ganho garantido).
+        creatorCard("💰 Ganhos por visualizações",
+                "Suas visualizações: " + formatCount(views) + ".\n"
+                + "Área preparada para ganhos por views quando o programa oficial "
+                + "de criadores estiver ligado, com regras claras de pagamento. "
+                + "Sem promessa de ganho garantido: depende de views reais, "
+                + "regras do programa, impostos e taxas.");
+
+        // Programação de receita de anúncio: 250 seguidores + live.
+        boolean adReady = followers >= 250;
+        creatorCard("📺 Programação de receita de anúncio",
+                (adReady
+                    ? "Você já tem 250+ seguidores: requisito de seguidores cumprido "
+                            + "para live com anúncios quando o programa oficial abrir.\n"
+                    : "Faltam " + (250 - followers) + " seguidores para os 250 da "
+                            + "live com receita de anúncio.\n")
+                + "Com 250 seguidores e fazendo live, anúncios de empresas grandes "
+                + "podem aparecer nas lives — somente depois de parceria/programa "
+                + "oficial de anúncios do Via Láxia, com contrato e regras claras. "
+                + "Hoje esta tela é preparada: nenhum anúncio real, nenhuma marca "
+                + "contratada e nenhuma receita garantida. Sem anúncio de bets, "
+                + "casa de aposta ou azar: só mercadorias do dia a dia.");
+        Button adInterest = button(prefs.getBoolean("creator_ad_interest", false)
+                ? "Interesse em anúncios na live registrado ✓"
+                : "Tenho interesse em anúncios na live", false);
+        adInterest.setOnClickListener(v -> {
+            prefs.edit().putBoolean("creator_ad_interest", true).apply();
+            Toast.makeText(this, "Interesse registrado. Avisamos quando o "
+                    + "programa oficial de anúncios abrir.", Toast.LENGTH_LONG).show();
+            show("creator");
+        });
+        content.addView(adInterest);
+
+        // Tarefas: remunerada, criador e afiliado (preparadas).
+        creatorCard("✅ Tarefa remunerada",
+                "Tarefas pagas de empresas parceiras aparecem aqui quando houver "
+                + "campanha oficial (ex.: divulgar produto com regras claras). "
+                + "Nenhuma tarefa paga ativa neste teste e sem ganho garantido.");
+        creatorCard("🎬 Tarefa do criador",
+                "Publique vídeos saudáveis toda semana, responda comentários e "
+                + "faça live (250+ seguidores) para subir de distintivo e ficar "
+                + "pronto para tarefas e anúncios quando o programa abrir.");
+        creatorCard("🤝 Tarefa de afiliado",
+                "Área preparada para indicar produtos de parceiros oficiais com "
+                + "link de afiliado e comissão combinada antes. Sem parceria "
+                + "oficial, nenhum link de afiliado é gerado e nada é prometido.");
+
+        // Distintivo.
+        creatorCard("🏅 Distintivo",
+                badgeLine(published, likes, followers)
+                + "\nNíveis: 1 Bronze → 2 Prata → 3 Ouro → 4 Platina → "
+                + "5 Água-marinha → 6 Alexandrita → 7 Diamante. "
+                + "Sobe com vídeos publicados, curtidas e seguidores.");
+
+        // Comércio do criador: 500 seguidores.
+        boolean commerceReady = followers >= 500;
+        creatorCard("🛍️ Comércio do criador",
+                commerceReady
+                    ? "Você tem 500+ seguidores: pode anunciar e vender no "
+                            + "comércio do criador respeitando as diretrizes "
+                            + "(produto legal, preço claro, nada proibido, "
+                            + "direitos autorais respeitados)."
+                    : "Com 500 seguidores você libera o comércio do criador para "
+                            + "anunciar e vender respeitando as diretrizes. "
+                            + "Faltam " + (500 - followers) + " seguidores.");
+        Button shop = button(commerceReady
+                ? "Abrir Shopping do criador" : "Shopping (libera com 500 seguidores)",
+                false);
+        shop.setOnClickListener(v -> {
+            if (commerceReady) show("mv_shop");
+            else Toast.makeText(this, "Faltam " + (500 - followerTotal)
+                    + " seguidores para o comércio do criador.",
+                    Toast.LENGTH_LONG).show();
+        });
+        content.addView(shop);
+
+        // Verificação de criador: 500 seguidores.
+        boolean verifyReady = followers >= 500;
+        boolean verifyAsked = prefs.getBoolean("creator_verify_requested", false);
+        creatorCard("✔️ Verificação de criador",
+                verifyAsked
+                    ? "Pedido de verificação registrado. A equipe confere conta, "
+                            + "conteúdo saudável e direitos autorais antes de aprovar."
+                    : verifyReady
+                    ? "Você tem 500+ seguidores: pode pedir a verificação de "
+                            + "criador do Via Láxia."
+                    : "Verificação de criador libera com 500 seguidores. Faltam "
+                            + (500 - followers) + ".");
+        if (verifyReady && !verifyAsked) {
+            Button verify = button("Pedir verificação de criador", true);
+            verify.setOnClickListener(v -> {
+                prefs.edit().putBoolean("creator_verify_requested", true).apply();
+                Toast.makeText(this, "Pedido registrado para análise da equipe.",
+                        Toast.LENGTH_LONG).show();
+                show("creator");
+            });
+            content.addView(verify);
+        }
+
+        // Família: casinha F com 1500 seguidores.
+        boolean familyReady = followers >= 1500;
+        String familyName = prefs.getString("creator_family_name", "");
+        creatorCard("🏠 Família F",
+                !familyName.isEmpty()
+                    ? "Sua família: " + familyName + "\nMembros: "
+                            + prefs.getString("creator_family_members", "—")
+                            + "\nDentro da família dá para selecionar pessoas, "
+                            + "interagir, publicar e fazer live para a família "
+                            + "(live continua pedindo 250+ seguidores e a política "
+                            + "saudável vale igual)."
+                    : familyReady
+                    ? "Você tem 1500+ seguidores: pode criar sua família (casinha F), "
+                            + "selecionar pessoas, interagir, publicar e fazer live "
+                            + "dentro da família."
+                    : "A casinha F (Família) libera com 1500 seguidores para criar "
+                            + "família, selecionar pessoas, interagir, publicar e "
+                            + "fazer live dentro da família. Faltam "
+                            + (1500 - followers) + " seguidores.");
+        if (familyReady && familyName.isEmpty()) {
+            EditText familyInput = input("Nome da sua família", "");
+            content.addView(familyInput);
+            EditText membersInput = input("Pessoas da família (@ separados por vírgula)", "");
+            content.addView(membersInput);
+            Button createFamily = button("Criar família 🏠 F", true);
+            createFamily.setOnClickListener(v -> {
+                String name = clean(familyInput, "");
+                if (name.isEmpty()) {
+                    Toast.makeText(this, "Escreva o nome da família.",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                prefs.edit().putString("creator_family_name", name)
+                        .putString("creator_family_members",
+                                clean(membersInput, "—")).apply();
+                Toast.makeText(this, "Família " + name + " criada!",
+                        Toast.LENGTH_LONG).show();
+                show("creator");
+            });
+            content.addView(createFamily);
+        }
+        if (!familyName.isEmpty()) {
+            Button familyPost = button("Publicar para a família", false);
+            familyPost.setOnClickListener(v -> showPostChooser());
+            content.addView(familyPost);
+            Button familyLive = button("Live para a família", false);
+            familyLive.setOnClickListener(v ->
+                    startActivity(new Intent(this, LiveActivity.class)));
+            content.addView(familyLive);
+        }
+
+        Button gifts = button("🎁 Presentes e diamantes 💎", true);
+        gifts.setOnClickListener(v -> show("gifts"));
+        content.addView(gifts);
+        Button credit = button("Via Láxia Crédito", false);
+        credit.setOnClickListener(v -> show("mv_credit"));
+        content.addView(credit);
+
+        // Sugestões de pessoas para seguir.
+        TextView suggestionsTitle = text("Sugestões de pessoas para seguir",
+                "#111111", 22, true);
+        suggestionsTitle.setPadding(0, dp(22), 0, dp(6));
+        content.addView(suggestionsTitle);
+        LinearLayout suggestions = new LinearLayout(this);
+        suggestions.setOrientation(LinearLayout.VERTICAL);
+        suggestions.addView(text("Carregando sugestões...", "#666666", 16, false));
+        content.addView(suggestions);
+        if (!AccountSync.isSignedIn()) {
+            suggestions.removeAllViews();
+            suggestions.addView(text("Entre na sua conta para ver sugestões reais.",
+                    "#666666", 16, false));
+        } else {
+            PublicProfileSearch.search("", new PublicProfileSearch.Callback() {
+                @Override public void onResult(
+                        List<PublicProfileSearch.PublicProfile> profiles) {
+                    if (!"creator".equals(section)) return;
+                    suggestions.removeAllViews();
+                    int shown = 0;
+                    for (PublicProfileSearch.PublicProfile profile : profiles) {
+                        if (profile.uid.equals(AccountSync.currentUid())) continue;
+                        if (shown++ >= 10) break;
+                        LinearLayout row = lightCard();
+                        boolean onlineNow = Presence.isOnline(
+                                profile.online, profile.lastSeenAt);
+                        row.addView(text((onlineNow ? "🔵 " : "👤 ")
+                                + profile.displayName + "  @" + profile.username
+                                + (onlineNow ? "  · online" : "")
+                                + "\nSeguidores: " + formatCount(
+                                        (int) Math.min(Integer.MAX_VALUE,
+                                                profile.followerCount))
+                                + "  ·  Curtidas: " + formatCount(
+                                        (int) Math.min(Integer.MAX_VALUE,
+                                                profile.likeCount)),
+                                "#111111", 16, true));
+                        Button follow = button("Seguir", false);
+                        follow.setTextColor(Color.WHITE);
+                        follow.setBackgroundResource(R.drawable.bg_button_pine);
+                        follow.setOnClickListener(v -> {
+                            follow.setEnabled(false);
+                            RealFollows.setFollowing(profile.uid, true,
+                                    new RealFollows.Callback() {
+                                        @Override public void onSuccess(
+                                                boolean nowFollowing) {
+                                            follow.setText(nowFollowing
+                                                    ? "Seguindo ✓" : "Seguir");
+                                            follow.setEnabled(!nowFollowing);
+                                            setLocalFollowingKeys(
+                                                    profile.displayName,
+                                                    profile.username,
+                                                    profile.uid, nowFollowing);
+                                        }
+                                        @Override public void onError(String message) {
+                                            follow.setEnabled(true);
+                                            Toast.makeText(MainActivity.this, message,
+                                                    Toast.LENGTH_LONG).show();
+                                        }
+                                    });
+                        });
+                        row.addView(follow);
+                        row.setOnClickListener(v -> openRemoteProfile(profile, "creator"));
+                        suggestions.addView(row);
+                    }
+                    if (shown == 0) {
+                        suggestions.addView(text(
+                                "Nenhuma sugestão agora. Procure pessoas pelo "
+                                        + "lápis do Bate-papo ou em Adicionar amigos.",
+                                "#666666", 16, false));
+                    }
+                }
+                @Override public void onError(String message) {
+                    if (!"creator".equals(section)) return;
+                    suggestions.removeAllViews();
+                    suggestions.addView(text(message, "#B00020", 16, false));
+                }
+            });
+        }
+    }
+
+
+    // Presentes da live e diamantes: tela preparada, sem dinheiro real
+    // fingido. Comprar diamantes/sacar de verdade exige Google Play
+    // Billing, regras de pagamento e saque, imposto, antifraude e
+    // decisão do dono. O processamento no Firebase entra com as regras
+    // novas de presentes; neste teste fica registrado neste aparelho.
+    private void showGifts() {
+        addLightHeader("Presentes e diamantes", "creator");
+        SharedPreferences prefs = VideoStore.prefs(this);
+        int balance = prefs.getInt("diamonds_balance_test", 0);
+        int received = prefs.getInt("diamonds_received_test", 0);
+        creatorCard("💎 Seus diamantes",
+                "Saldo para presentear: " + balance + " 💎 (teste, sem valor real)\n"
+                + "Diamantes recebidos: " + received + " 💎 (teste)\n"
+                + "Quem recebe presente recompila os diamantes e, quando o saque "
+                + "real estiver ligado, saca a cada 15 dias via Pix informado.");
+        creatorCard("🛒 Comprar diamantes",
+                "Pacotes preparados: 100 💎, 500 💎, 1.000 💎 e 5.000 💎.\n"
+                + "Compra real só pelo Google Play Billing, com preço oficial na "
+                + "Play Store. Neste teste nenhum dinheiro é cobrado.");
+        int[] packs = {100, 500, 1000, 5000};
+        for (int pack : packs) {
+            Button buy = button("Comprar " + formatCount(pack) + " 💎 (preparado)", false);
+            buy.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle("Comprar diamantes")
+                    .setMessage("A compra real de diamantes ainda não está ativa. "
+                            + "Ela exige Google Play Billing, regras, imposto e "
+                            + "antifraude. Nenhum dinheiro foi cobrado.")
+                    .setPositiveButton("Entendi", null)
+                    .show());
+            content.addView(buy);
+        }
+        Button testDiamonds = button("Receber 100 💎 de teste (sem valor real)", false);
+        testDiamonds.setOnClickListener(v -> {
+            prefs.edit().putInt("diamonds_balance_test",
+                    prefs.getInt("diamonds_balance_test", 0) + 100).apply();
+            Toast.makeText(this, "+100 💎 de teste para experimentar presentear.",
+                    Toast.LENGTH_SHORT).show();
+            show("gifts");
+        });
+        content.addView(testDiamonds);
+
+        creatorCard("🎁 Presentear na live",
+                "Escolha o presente e o @ de quem vai receber. Neste teste o "
+                + "presente fica registrado neste aparelho; com o Firebase de "
+                + "presentes ligado, ele cruza para a conta na hora.");
+        EditText target = input("@ de quem vai receber", "");
+        content.addView(target);
+        String[][] giftList = {
+                {"💐 Buquê", "10"}, {"🧉 Chimarrão", "20"},
+                {"✨ Brinco", "50"}, {"💍 Aliança", "200"},
+                {"🏎️ Ferrari (emoji)", "1000"}};
+        for (String[] gift : giftList) {
+            int cost = Integer.parseInt(gift[1]);
+            Button send = button(gift[0] + " — " + formatCount(cost) + " 💎", false);
+            send.setOnClickListener(v -> {
+                String who = clean(target, "");
+                if (who.isEmpty()) {
+                    Toast.makeText(this, "Escreva o @ de quem vai receber.",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                int current = prefs.getInt("diamonds_balance_test", 0);
+                if (current < cost) {
+                    Toast.makeText(this, "Diamantes de teste insuficientes: "
+                            + "faltam " + (cost - current) + " 💎.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                prefs.edit().putInt("diamonds_balance_test", current - cost).apply();
+                VideoStore.addNotification(this, "🎁 Você presenteou " + who
+                        + " com " + gift[0] + " (" + cost + " 💎 de teste).");
+                Toast.makeText(this, gift[0] + " enviado para " + who + "!",
+                        Toast.LENGTH_LONG).show();
+                show("gifts");
+            });
+            content.addView(send);
+        }
+
+        creatorCard("🏦 Sacar diamantes recebidos (a cada 15 dias)",
+                "Quem recebe recompila os diamantes e saca a cada 15 dias via "
+                + "Pix informado, quando o saque real estiver ligado com regras, "
+                + "imposto, antifraude e decisão do dono. Neste teste nenhum "
+                + "pagamento real é feito.");
+        EditText pix = input("Sua chave Pix para saque (privada)",
+                prefs.getString("creator_pix_key", ""));
+        content.addView(pix);
+        Button savePix = button("Salvar chave Pix", false);
+        savePix.setOnClickListener(v -> {
+            prefs.edit().putString("creator_pix_key", clean(pix, "")).apply();
+            Toast.makeText(this, "Chave Pix salva neste aparelho (privada).",
+                    Toast.LENGTH_SHORT).show();
+        });
+        content.addView(savePix);
+        Button withdraw = button("Pedir saque (preparado, a cada 15 dias)", true);
+        withdraw.setOnClickListener(v -> {
+            if (clean(pix, "").isEmpty()) {
+                Toast.makeText(this, "Informe sua chave Pix primeiro.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            prefs.edit().putString("creator_pix_key", clean(pix, ""))
+                    .putLong("creator_withdraw_requested_at",
+                            System.currentTimeMillis()).apply();
+            new AlertDialog.Builder(this)
+                    .setTitle("Saque preparado")
+                    .setMessage("Pedido registrado neste aparelho. O saque real "
+                            + "a cada 15 dias via Pix só começa com Google Play "
+                            + "Billing, regras de pagamento, imposto, antifraude "
+                            + "e decisão do dono. Nenhum pagamento real foi feito.")
+                    .setPositiveButton("Entendi", null)
+                    .show();
+        });
+        content.addView(withdraw);
+    }
+
+    private void creatorCard(String title, String body) {
+        LinearLayout card = lightCard();
+        card.addView(text(title, "#111111", 19, true));
+        card.addView(text(body, "#333333", 16, false));
+        content.addView(card);
+    }
+
+    private void refreshProfileSection() {
+        content.removeAllViews();
+        if ("public_profile".equals(section)) showPublicProfile();
+        else showProfile();
+    }
+
+    private Button signChooserButton(EditText signInput) {
+        Button choose = button("Escolher signo", false);
+        String[] signs = {"Áries", "Touro", "Gêmeos", "Câncer", "Leão", "Virgem",
+                "Libra", "Escorpião", "Sagitário", "Capricórnio", "Aquário", "Peixes"};
+        choose.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Escolha seu signo")
+                .setItems(signs, (dialog, which) -> signInput.setText(signs[which]))
+                .setNegativeButton("Cancelar", null)
+                .show());
+        return choose;
+    }
+
+    private boolean validAge(String value) {
+        if (value == null || value.trim().isEmpty()) return true;
+        try {
+            int age = Integer.parseInt(value.trim());
+            return age >= 5 && age <= 120;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void showEditProfile() {
+        showCompleteProfile();
+    }
+
+    // Data de nascimento real: dia, mês e ano de verdade (15/58/2008 não
+    // passa). Calendar com setLenient(false) só valida ao ler o tempo, por
+    // isso getTimeInMillis() é chamado de propósito aqui.
+    private String birthDateError(String value) {
+        String cleanValue = value == null ? "" : value.trim();
+        String[] parts = cleanValue.split("/", -1);
+        if (parts.length != 3) {
+            return "Data de nascimento inválida. Escreva dia/mês/ano, ex.: 12/12/1990.";
+        }
+        int day;
+        int month;
+        int year;
+        try {
+            if (parts[0].trim().length() > 2 || parts[1].trim().length() > 2
+                    || parts[2].trim().length() != 4) {
+                return "Data de nascimento inválida. Escreva dia/mês/ano, ex.: 12/12/1990.";
+            }
+            day = Integer.parseInt(parts[0].trim());
+            month = Integer.parseInt(parts[1].trim());
+            year = Integer.parseInt(parts[2].trim());
+        } catch (NumberFormatException e) {
+            return "Data de nascimento inválida. Use só números: dia/mês/ano, ex.: 12/12/1990.";
+        }
+        if (month < 1 || month > 12) {
+            return "Mês inválido: o mês vai de 01 a 12. Confira a data de nascimento.";
+        }
+        if (day < 1 || day > 31) {
+            return "Dia inválido: o dia vai de 01 a 31. Confira a data de nascimento.";
+        }
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        if (year < now.get(java.util.Calendar.YEAR) - 120
+                || year > now.get(java.util.Calendar.YEAR)) {
+            return "Ano inválido. Confira o ano de nascimento, ex.: 1990.";
+        }
+        try {
+            java.util.Calendar birth = java.util.Calendar.getInstance();
+            birth.clear();
+            birth.setLenient(false);
+            birth.set(year, month - 1, day);
+            birth.getTimeInMillis();
+            if (birth.after(now)) {
+                return "Data de nascimento no futuro. Confira dia/mês/ano.";
+            }
+        } catch (IllegalArgumentException e) {
+            return "Essa data não existe no calendário. Confira dia/mês/ano, ex.: 12/12/1990.";
+        }
+        int age = ageFromBirthDate(cleanValue);
+        if (age < 0) {
+            return "Confira a data de nascimento: dia/mês/ano, ex.: 12/12/1990.";
+        }
+        return null;
+    }
+
+    private String normalizedBirthDate(String value) {
+        String[] parts = value.trim().split("/", -1);
+        if (parts.length != 3) return value.trim();
+        try {
+            int day = Integer.parseInt(parts[0].trim());
+            int month = Integer.parseInt(parts[1].trim());
+            int year = Integer.parseInt(parts[2].trim());
+            return String.format(Locale.ROOT, "%02d/%02d/%04d", day, month, year);
+        } catch (NumberFormatException e) {
+            return value.trim();
+        }
+    }
+
+    private int ageFromBirthDate(String value) {
+        try {
+            String[] parts = value.trim().split("/", -1);
+            if (parts.length != 3) return -1;
+            int day = Integer.parseInt(parts[0].trim());
+            int month = Integer.parseInt(parts[1].trim());
+            int year = Integer.parseInt(parts[2].trim());
+            if (day < 1 || day > 31 || month < 1 || month > 12) return -1;
+            java.util.Calendar birth = java.util.Calendar.getInstance();
+            birth.clear();
+            birth.setLenient(false);
+            birth.set(year, month - 1, day);
+            birth.getTimeInMillis();
+            java.util.Calendar now = java.util.Calendar.getInstance();
+            if (birth.after(now)) return -1;
+            int age = now.get(java.util.Calendar.YEAR) - year;
+            if (now.get(java.util.Calendar.MONTH) < month - 1
+                    || (now.get(java.util.Calendar.MONTH) == month - 1
+                    && now.get(java.util.Calendar.DAY_OF_MONTH) < day)) age--;
+            return age >= 5 && age <= 120 ? age : -1;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private void showCompleteProfile() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        content.removeAllViews();
+        addTitle("Seu perfil");
+        addText("Só isso: nome, foto, apelido/@ e data de nascimento. "
+                + "Salvou, já pode usar e publicar como usuário, "
+                + "respeitando as diretrizes e a moderação do Via Láxia.",
+                "#CFCFD8", 16);
+        Button photoButton = button("Colocar foto do perfil", false);
+        photoButton.setOnClickListener(v -> chooseProfilePhoto());
+        content.addView(photoButton);
+        String suggestedName = prefs.getString("profile_name", "");
+        if (suggestedName.trim().isEmpty()) suggestedName = AccountSync.currentDisplayName();
+        EditText nameInput = input("Nome", suggestedName);
+        String suggestedUsername = prefs.getString("profile_username", "");
+        if (suggestedUsername.trim().isEmpty() && !suggestedName.trim().isEmpty()) {
+            suggestedUsername = "@" + ProfileStore.usernameForOwner(suggestedName);
+        }
+        EditText usernameInput = input("Apelido/@, ex.: @meunome", suggestedUsername);
+        EditText birthDateInput = input("Data de nascimento, ex.: 12/12/1990",
+                prefs.getString("profile_birth_date", ""));
+        birthDateInput.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE);
+        content.addView(nameInput);
+        content.addView(usernameInput);
+        content.addView(birthDateInput);
+        Button save = button("Salvar e usar o aplicativo", true);
+        save.setOnClickListener(v -> {
+            String name = clean(nameInput, "");
+            if (name.isEmpty()) {
+                Toast.makeText(this, "Escreva seu nome.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String usernameError = ProfileStore.usernameError(clean(usernameInput, ""), takenUsernames());
+            if (usernameError != null) {
+                Toast.makeText(this, usernameError, Toast.LENGTH_LONG).show();
+                return;
+            }
+            String birthError = birthDateError(clean(birthDateInput, ""));
+            if (birthError != null) {
+                birthDateInput.setError(birthError);
+                birthDateInput.requestFocus();
+                Toast.makeText(this, birthError, Toast.LENGTH_LONG).show();
+                return;
+            }
+            birthDateInput.setError(null);
+            int age = ageFromBirthDate(clean(birthDateInput, ""));
+            prefs.edit()
+                    .putString("profile_owner_uid", AccountSync.currentUid())
+                    .putString("profile_name", name)
+                    .putString("profile_username", ProfileStore.displayUsername(clean(usernameInput, "")))
+                    .putString("profile_birth_date", normalizedBirthDate(clean(birthDateInput, "")))
+                    .putString("profile_age", String.valueOf(age))
+                    .putBoolean("profile_completed_local", true)
+                    .putLong("terms_accepted_at", System.currentTimeMillis())
+                    .apply();
+            if (AccountSync.isSignedIn()) {
+                prefs.edit().putString("profile_completed_uid",
+                        AccountSync.currentUid()).apply();
+                AccountSync.saveCurrentProfileCache(this);
+            }
+            Toast.makeText(this, "Perfil salvo. Já pode usar e publicar!",
+                    Toast.LENGTH_LONG).show();
+            // Identidade segura por trás, sem pedir e-mail/senha e sem
+            // travar o uso se o servidor ainda não estiver liberado.
+            ensureIdentityInBackground();
+            autoSyncProfile(false);
+            show("profile");
+        });
+        content.addView(save);
+        Button back = button("Voltar aos vídeos", false);
+        back.setOnClickListener(v -> show("home"));
+        content.addView(back);
+    }
+
+    private void chooseProfilePhoto() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(intent, REQ_PHOTO);
+    }
+
+    private String profileShareText(String name, String username, String bio) {
+        String link = PublicProfileSearch.profileLink(username);
+        StringBuilder text = new StringBuilder();
+        text.append(name).append(" (").append(ProfileStore.displayUsername(username))
+                .append(") no Via Láxia");
+        if (bio != null && !bio.trim().isEmpty()) text.append("\n").append(bio.trim());
+        if (!link.isEmpty()) {
+            text.append("\n\nAbra meu perfil no Via Láxia: ").append(link);
+            text.append("\nSe não abrir, copie o link, abra o Via Láxia e toque em "
+                    + "Perfil > Adicionar amigos > Colar link do perfil.");
+        }
+        return text.toString();
+    }
+
+    private void shareProfile(String name, String username, String bio) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_SUBJECT, "Perfil no Via Láxia");
+        intent.putExtra(Intent.EXTRA_TEXT, profileShareText(name, username, bio));
+        try { startActivity(Intent.createChooser(intent, "Compartilhar perfil")); }
+        catch (Exception e) { Toast.makeText(this, "Não encontrei aplicativo para compartilhar.", Toast.LENGTH_LONG).show(); }
+    }
+
+    private void copyMyProfileLink() {
+        if (AccountSync.isSignedIn()) {
+            AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
+        }
+        String username = VideoStore.prefs(this).getString("profile_username", "");
+        String link = PublicProfileSearch.profileLink(username);
+        if (link.isEmpty()) {
+            Toast.makeText(this, "Complete seu perfil com um @ válido para gerar o link.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Perfil Via Láxia", link));
+        }
+        Toast.makeText(this, "Link copiado: " + link
+                + "\nEnvie para a outra conta/pessoa tocar ou colar em Adicionar amigos.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private void pasteProfileLink() {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        String pasted = "";
+        if (clipboard != null && clipboard.hasPrimaryClip()
+                && clipboard.getPrimaryClip() != null
+                && clipboard.getPrimaryClip().getItemCount() > 0) {
+            CharSequence value = clipboard.getPrimaryClip().getItemAt(0).coerceToText(this);
+            if (value != null) pasted = value.toString();
+        }
+        String username = PublicProfileSearch.extractUsername(pasted);
+        if (username.isEmpty()) {
+            Toast.makeText(this, "Não achei link de perfil copiado. Copie o link "
+                    + "vialaxia://perfil/@nome e toque aqui de novo.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        friendSearchQuery = "@" + username;
+        openRemoteProfileByUsername(username, "friends");
+    }
+
+    private void showPreparedProfilePage(String title, String message) {
+        addLightHeader(title, isProfileMenuPage(section) ? "profile_menu" : "profile");
+        LinearLayout card = lightCard();
+        card.addView(text(message, "#222222", 17, false));
+        content.addView(card);
+    }
+
+    private void showAddFriends() {
+        addTitle("Adicionar amigos");
+        addText("Procure pessoas reais pelo nome ou @, cole o link de um perfil "
+                + "(vialaxia://perfil/@nome) ou envie o link do seu perfil para outra "
+                + "conta/pessoa. Só aparece o perfil público sincronizado; e-mail, "
+                + "telefone nunca aparecem.", "#CFCFD8", 16);
+
+        // Garante que o próprio perfil público esteja sincronizado para a
+        // outra conta conseguir achar esta. Uma tentativa silenciosa por
+        // abertura; o estado aparece abaixo, sem fingir que sincronizou.
+        if (AccountSync.isSignedIn() && profileGatePassed() && !ownProfileSyncTried) {
+            ownProfileSyncTried = true;
+            autoSyncProfile(false);
+        }
+        String syncState = AccountSync.currentUid().equals(
+                VideoStore.prefs(this).getString("profile_sync_uid", ""))
+                ? VideoStore.prefs(this).getString("profile_sync_state", "") : "";
+        String myUsername = VideoStore.prefs(this).getString("profile_username", "");
+        LinearLayout mine = card();
+        mine.addView(text("Via Lacta 0.35.0 (teste)", "#8E8E99", 13, false));
+        mine.addView(text("Seu perfil público: "
+                + (myUsername.isEmpty() ? "sem @ ainda" : myUsername), "#FFFFFF", 17, true));
+        mine.addView(text("synced".equals(syncState)
+                ? "Sincronizado no servidor. Outra conta pode procurar pelo seu nome ou @."
+                : "Ainda não sincronizou no servidor nesta conta. Toque em "
+                        + "\"Atualizar meu perfil público agora\" e espere a confirmação; "
+                        + "sem sincronizar, outra conta não acha você na busca.",
+                "#CFCFD8", 15, false));
+        Button syncNow = button("Atualizar meu perfil público agora", false);
+        syncNow.setOnClickListener(v -> AccountSync.syncProfile(this, toastCallback()));
+        mine.addView(syncNow);
+        Button copyLink = button("Copiar link do meu perfil", false);
+        copyLink.setOnClickListener(v -> copyMyProfileLink());
+        mine.addView(copyLink);
+        Button sendLink = button("Enviar link do meu perfil para outra conta/pessoa", true);
+        sendLink.setOnClickListener(v -> shareProfile(
+                VideoStore.prefs(this).getString("profile_name", "Meu perfil"),
+                myUsername.isEmpty() ? "@meuperfil" : myUsername,
+                VideoStore.prefs(this).getString("profile_bio", "")));
+        mine.addView(sendLink);
+        content.addView(mine);
+
+        EditText search = input("Procurar pessoa real pelo nome, @ ou link", friendSearchQuery);
+        content.addView(search);
+        Button find = button("Procurar pessoas reais", true);
+        find.setOnClickListener(v -> {
+            friendSearchQuery = search.getText().toString().trim();
+            searchOnlinePeople(friendSearchQuery);
+        });
+        content.addView(find);
+        Button paste = button("Colar link do perfil", false);
+        paste.setOnClickListener(v -> pasteProfileLink());
+        content.addView(paste);
+
+        String query = friendSearchQuery.trim();
+        addText(query.isEmpty() ? "Pessoas reais no Via Láxia" : "Resultado: pessoas reais",
+                "#FFFFFF", 19);
+        if (onlinePeopleLoading) {
+            addText("Procurando no servidor...", "#CFCFD8", 16);
+        } else if (onlinePeopleQuery == null) {
+            addText("Procurando pessoas reais no servidor...", "#CFCFD8", 16);
+            handler.post(() -> {
+                if ("friends".equals(section) && onlinePeopleQuery == null) {
+                    searchOnlinePeople(friendSearchQuery);
+                }
+            });
+        } else if (!onlinePeopleMessage.isEmpty()) {
+            LinearLayout warning = card();
+            warning.addView(text("⚠ " + onlinePeopleMessage, "#FFFFFF", 16, true));
+            content.addView(warning);
+        }
+        if (!onlinePeopleLoading && onlinePeopleQuery != null && onlinePeople.isEmpty()
+                && onlinePeopleMessage.isEmpty()) {
+            addText("Não achei perfil público sincronizado com esse nome ou @. "
+                    + "Confira o @ exato e se a outra conta entrou, completou o perfil "
+                    + "e sincronizou. Conta só criada, sem completar perfil, não aparece.",
+                    "#CFCFD8", 16);
+        }
+        for (PublicProfileSearch.PublicProfile profile : onlinePeople) {
+            LinearLayout person = card();
+            boolean isMine = profile.uid.equals(AccountSync.currentUid());
+            person.addView(text(profile.displayName + "  @" + profile.username
+                    + (isMine ? "  ·  sua conta" : ""), "#FFFFFF", 18, true));
+            person.addView(text(profile.bio.isEmpty()
+                    ? "Perfil público no Via Láxia. Toque para abrir."
+                    : profile.bio, "#CFCFD8", 15, false));
+            person.setOnClickListener(v -> openRemoteProfile(profile, "friends"));
+            content.addView(person);
+        }
+
+        // Exemplos locais continuam, claramente separados das pessoas reais.
+        String localQuery = PublicProfileSearch.searchKey(query.replace("@", ""));
+        addText("Exemplos neste aparelho (não são contas reais)", "#FFFFFF", 19);
+        int shownPeople = 0;
+        for (String owner : uniqueOwnerNames()) {
+            String username = ProfileStore.usernameForOwner(owner);
+            if (!localQuery.isEmpty()
+                    && !PublicProfileSearch.searchKey(owner).contains(localQuery)
+                    && !username.contains(localQuery.replace(" ", "_"))) continue;
+            if (shownPeople >= 12) break;
+            shownPeople++;
+            LinearLayout person = card();
+            person.addView(text(owner + "  @" + username, "#FFFFFF", 18, true));
+            person.addView(text(VideoStore.isBlocked(this, owner)
+                    ? "Você bloqueou esta pessoa. Toque para ver o perfil."
+                    : ProfileStore.bioForOwner(owner), "#CFCFD8", 15, false));
+            person.setOnClickListener(v -> openPublicProfile(owner, "friends"));
+            content.addView(person);
+        }
+        if (shownPeople == 0) {
+            addText("Nenhum exemplo local com esse nome ou @.", "#CFCFD8", 16);
+        }
+
+        // Agenda só é pedida quando a pessoa toca aqui — nunca ao abrir o aplicativo.
+        Button agenda = button("📇 Encontrar pessoas na agenda do celular", false);
+        agenda.setOnClickListener(v -> openAgendaContacts());
+        content.addView(agenda);
+        addText("A agenda só é usada se você liberar. Os contatos ficam neste aparelho neste teste e nada é enviado para fora.", "#CFCFD8", 15);
+        if (showAgendaContacts) addAgendaContacts();
+
+        Button back = button("Voltar ao perfil", false);
+        back.setOnClickListener(v -> show("profile"));
+        content.addView(back);
+    }
+
+    private void searchOnlinePeople(String query) {
+        String linked = PublicProfileSearch.extractUsername(query == null ? "" : query);
+        String lower = query == null ? "" : query.toLowerCase(Locale.ROOT);
+        if ((lower.contains("vialaxia://") || lower.contains("vialike://"))
+                && !linked.isEmpty()) {
+            friendSearchQuery = "@" + linked;
+            openRemoteProfileByUsername(linked, "friends");
+            return;
+        }
+        onlinePeopleLoading = true;
+        onlinePeopleQuery = query;
+        onlinePeopleMessage = "";
+        onlinePeople = new ArrayList<>();
+        show("friends");
+        PublicProfileSearch.search(query, new PublicProfileSearch.Callback() {
+            @Override public void onResult(List<PublicProfileSearch.PublicProfile> profiles) {
+                onlinePeopleLoading = false;
+                onlinePeople = profiles;
+                onlinePeopleMessage = "";
+                if ("friends".equals(section)) show("friends");
+            }
+            @Override public void onError(String message) {
+                onlinePeopleLoading = false;
+                onlinePeople = new ArrayList<>();
+                onlinePeopleMessage = message;
+                if ("friends".equals(section)) show("friends");
+            }
+        });
+    }
+
+    private void openAgendaContacts() {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, REQ_CONTACTS);
+            return;
+        }
+        showAgendaContacts = true;
+        show("friends");
+    }
+
+    private void addAgendaContacts() {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            addText("Agenda não liberada. Você pode convidar pelo WhatsApp ou procurar pelo @ quando o servidor estiver ligado.", "#CFCFD8", 16);
+            return;
+        }
+        Map<String, String> contacts = new LinkedHashMap<>();
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                            ContactsContract.CommonDataKinds.Phone.NUMBER},
+                    null, null,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC");
+            if (cursor != null) {
+                int nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
+                int numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+                while (cursor.moveToNext() && contacts.size() < 100) {
+                    String name = nameIndex >= 0 ? cursor.getString(nameIndex) : "";
+                    String number = numberIndex >= 0 ? cursor.getString(numberIndex) : "";
+                    if (name == null || name.trim().isEmpty()) continue;
+                    String key = name.trim().toLowerCase(Locale.ROOT) + "|" + (number == null ? "" : number.replaceAll("[^0-9]", ""));
+                    if (!contacts.containsKey(key)) contacts.put(key, name.trim());
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        if (contacts.isEmpty()) {
+            addText("Não encontrei contatos com telefone na agenda deste celular.", "#CFCFD8", 16);
+            return;
+        }
+        addText("Pessoas da sua agenda (só neste aparelho)", "#FFFFFF", 19);
+        for (String name : contacts.values()) {
+            LinearLayout card = card();
+            card.addView(text(name, "#FFFFFF", 19, true));
+            card.addView(text("Convide para conhecer seu perfil no Via Láxia.", "#CFCFD8", 15, false));
+            Button invite = button("Convidar", false);
+            invite.setOnClickListener(v -> shareProfile(
+                    VideoStore.prefs(this).getString("profile_name", "Meu perfil"),
+                    VideoStore.prefs(this).getString("profile_username", "@meuperfil"),
+                    VideoStore.prefs(this).getString("profile_bio", "")));
+            card.addView(invite);
+            content.addView(card);
+        }
+    }
+
+    private void addProfileVideo(VideoStore.VideoItem video) {
+        LinearLayout card = card();
+        ImageView image = new ImageView(this);
+        image.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+        image.setBackgroundResource(R.drawable.bg_video_placeholder);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        card.addView(image);
+        if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
+        card.addView(text((video.draft ? "Rascunho: " : "▶ ") + displayTitle(video), "#FFFFFF", 20, true));
+        if (video.caption != null && !video.caption.trim().isEmpty()) {
+            card.addView(text(video.caption, "#CFCFD8", 16, false));
+        }
+        card.addView(text("♥ " + formatCount(video.baseLikes + (VideoStore.isLiked(this, video.id) ? 1 : 0))
+                + "   💬 " + formatCount(video.baseComments + VideoStore.comments(this, video.id).size())
+                + "   ➦ " + formatCount(VideoStore.shareCount(this, video)), "#FFFFFF", 15, false));
+        card.setOnClickListener(v -> {
+            if (video.uri == null || video.uri.isEmpty()) return;
+            Intent intent = new Intent(this, PlayerActivity.class);
+            intent.putExtra("uri", video.uri);
+            intent.putExtra("title", displayTitle(video));
+            intent.putExtra("caption", video.caption);
+            startActivity(intent);
+        });
+        content.addView(card);
+    }
+
+    private boolean isLightSection(String value) {
+        return "profile_menu".equals(value) || "history".equals(value) || "offline".equals(value)
+                || "qr".equals(value) || "earn_money".equals(value) || "creator".equals(value)
+                || "boost".equals(value) || "mv_shop".equals(value) || "mv_credit".equals(value)
+                || "request_publications".equals(value) || "favorite_materials".equals(value)
+                || "settings".equals(value) || isSettingsSubpage(value);
+    }
+
+    private boolean isProfileMenuPage(String value) {
+        return "history".equals(value) || "offline".equals(value) || "qr".equals(value)
+                || "earn_money".equals(value) || "creator".equals(value) || "boost".equals(value)
+                || "mv_shop".equals(value) || "mv_credit".equals(value)
+                || "request_publications".equals(value) || "favorite_materials".equals(value);
+    }
+
+    private boolean isSettingsSubpage(String value) {
+        return "phone_link".equals(value) || "account_management".equals(value)
+                || "privacy_settings".equals(value) || "push_notifications".equals(value)
+                || "other_notifications".equals(value) || "wallet".equals(value)
+                || "parental".equals(value) || "help".equals(value) || "about".equals(value)
+                || "switch_account".equals(value) || "server".equals(value) || "account_login".equals(value)
+                || "permissions".equals(value);
+    }
+
+    private void addLightHeader(String title, String backSection) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(12), 0, dp(12));
+        TextView back = text("←", "#556B2F", 34, false);
+        back.setGravity(Gravity.CENTER);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        back.setOnClickListener(v -> show(backSection));
+        header.addView(back);
+        TextView titleView = text(title, "#111111", 24, false);
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        header.addView(titleView);
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        header.addView(spacer);
+        content.addView(header);
+        addDivider();
+    }
+
+    private void addDivider() {
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(232, 232, 232));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        divider.setLayoutParams(params);
+        content.addView(divider);
+    }
+
+    private LinearLayout lightCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundColor(Color.rgb(247, 247, 247));
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, dp(14), 0, 0);
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    private void addMenuRow(String icon, String label, String badge, View.OnClickListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(13), dp(2), dp(13));
+        TextView iconView = text(icon, "#111111", 27, false);
+        iconView.setGravity(Gravity.CENTER);
+        iconView.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        row.addView(iconView);
+        TextView labelView = text(label, "#111111", 20, false);
+        labelView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(labelView);
+        if (badge != null && !badge.isEmpty()) {
+            TextView badgeView = text(badge, "#FFFFFF", 13, true);
+            badgeView.setGravity(Gravity.CENTER);
+            badgeView.setBackgroundResource(R.drawable.bg_follow_pill);
+            badgeView.setPadding(dp(10), dp(3), dp(10), dp(3));
+            row.addView(badgeView);
+        }
+        row.setOnClickListener(listener);
+        content.addView(row);
+    }
+
+    private void showProfileMenu() {
+        View handle = new View(this);
+        handle.setBackgroundColor(Color.rgb(220, 220, 220));
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(54), dp(5));
+        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+        handleParams.setMargins(0, dp(14), 0, dp(18));
+        handle.setLayoutParams(handleParams);
+        content.addView(handle);
+        addMenuRow("◷", "Histórico de visualização", "Novo", v -> show("history"));
+        addMenuRow("☁", "Modo offline", "", v -> show("offline"));
+        addMenuRow("▦", "Ler QR Code", "", v -> show("qr"));
+        addMenuRow("$", "Ganhar dinheiro", "", v -> show("earn_money"));
+        addMenuRow("⚡", "Central do criador", "", v -> { creatorReturn = "profile_menu"; show("creator"); });
+        addMenuRow("🎮", "Jogos", "", v -> show("game"));
+        addMenuRow("🚀", "Impulsionar", "", v -> show("boost"));
+        addMenuRow("🛍", "Shopping", "", v -> show("mv_shop"));
+        addMenuRow("💳", "Crédito shopping", "", v -> show("mv_credit"));
+        addMenuRow("☝", "Solicitar novas publicações", "", v -> show("request_publications"));
+        addMenuRow("🔖", "Materiais favoritos", "", v -> show("favorite_materials"));
+        addMenuRow("⚙", "Configurações", "", v -> show("settings"));
+    }
+
+    private void addVideoListRow(VideoStore.VideoItem video, String detail) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(12), 0, dp(12));
+        ImageView image = new ImageView(this);
+        image.setBackgroundResource(R.drawable.bg_video_placeholder);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setLayoutParams(new LinearLayout.LayoutParams(dp(72), dp(96)));
+        row.addView(image);
+        if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(14), 0, 0, 0);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        texts.addView(text(displayTitle(video), "#111111", 18, true));
+        texts.addView(text(video.ownerName + (detail == null || detail.isEmpty() ? "" : "  ·  " + detail), "#777777", 15, false));
+        row.addView(texts);
+        row.setOnClickListener(v -> {
+            VideoStore.addView(this, video);
+            if (video.uri != null && !video.uri.isEmpty()) {
+                Intent intent = new Intent(this, PlayerActivity.class);
+                intent.putExtra("uri", video.uri);
+                intent.putExtra("title", displayTitle(video));
+                intent.putExtra("caption", video.caption);
+                startActivity(intent);
+            } else {
+                Toast.makeText(this, "Vídeo de exemplo neste teste local.", Toast.LENGTH_SHORT).show();
+            }
+        });
+        content.addView(row);
+        addDivider();
+    }
+
+    private void showWatchHistory() {
+        addLightHeader("Histórico de visualização", "profile_menu");
+        List<VideoStore.VideoItem> history = VideoStore.history(this);
+        if (history.isEmpty()) {
+            LinearLayout card = lightCard();
+            card.addView(text("Nenhum vídeo assistido ainda.", "#111111", 18, true));
+            card.addView(text("Os vídeos que você abrir no feed aparecem aqui neste aparelho.", "#666666", 16, false));
+            content.addView(card);
+            return;
+        }
+        for (VideoStore.VideoItem video : history) addVideoListRow(video, "assistido");
+        Button clear = button("Apagar histórico", false);
+        clear.setOnClickListener(v -> {
+            VideoStore.clearHistory(this);
+            Toast.makeText(this, "Histórico apagado neste aparelho.", Toast.LENGTH_SHORT).show();
+            show("history");
+        });
+        content.addView(clear);
+    }
+
+    private void showOfflineMode() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader("Modo Offline", "profile_menu");
+        addToggleRow("☁", "Modo Offline", prefs.getBoolean("offline_mode", false), (buttonView, isChecked) -> {
+            prefs.edit().putBoolean("offline_mode", isChecked).apply();
+            Toast.makeText(this, isChecked ? "Modo Offline ligado neste aparelho." : "Modo Offline desligado.", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout card = lightCard();
+        card.addView(text("Vídeos guardados neste aparelho", "#111111", 18, true));
+        card.addView(text("Seus vídeos e materiais salvos continuam acessíveis no teste local. Download de vídeo de outra pessoa só acontece quando o dono permite.", "#666666", 16, false));
+        content.addView(card);
+        List<VideoStore.VideoItem> offline = new ArrayList<>();
+        for (VideoStore.VideoItem video : buildFeedItems()) {
+            if (video.own || VideoStore.isSaved(this, video.id)) offline.add(video);
+        }
+        if (offline.isEmpty()) addText("Nenhum vídeo guardado ainda. Salve um vídeo ou publique o seu.", "#666666", 16);
+        else for (VideoStore.VideoItem video : offline) addVideoListRow(video, video.own ? "seu vídeo" : "salvo");
+    }
+
+    private void showQrCode() {
+        addLightHeader("Ler código QR", "profile_menu");
+        LinearLayout card = lightCard();
+        card.addView(text("Scanner preparado", "#111111", 20, true));
+        card.addView(text("O leitor de QR será ligado com a câmera e o servidor para abrir perfis e convites do Via Láxia. Neste teste, nenhuma leitura falsa é feita.", "#666666", 16, false));
+        content.addView(card);
+        Button scan = button("Ler código QR agora", true);
+        scan.setOnClickListener(v -> {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_QR_CAMERA);
+            } else {
+                Toast.makeText(this, "Câmera liberada. O leitor de QR liga junto com o servidor.", Toast.LENGTH_LONG).show();
+            }
+        });
+        content.addView(scan);
+        addPermissionCard("📷 Câmera", "Necessária para ler código QR, gravar vídeos e fazer live. Só é pedida quando você usa essas funções.", Manifest.permission.CAMERA);
+    }
+
+    private void showBoost() {
+        addLightHeader("Impulsionar", "profile_menu");
+        LinearLayout card = lightCard();
+        card.addView(text("Impulsionamento preparado", "#111111", 20, true));
+        card.addView(text("Quando o servidor estiver ligado, você poderá escolher um vídeo seu, público e dentro das regras para alcançar mais pessoas. Neste teste não há cobrança nem promessa de visualizações.", "#666666", 16, false));
+        content.addView(card);
+        List<VideoStore.VideoItem> mine = VideoStore.loadForAccount(this, AccountSync.currentUid(), false);
+        if (mine.isEmpty()) addText("Publique um vídeo primeiro para ele aparecer aqui.", "#666666", 16);
+        else for (VideoStore.VideoItem video : mine) {
+            if (!VideoStore.isPrivate(this, video.id)) addVideoListRow(video, "pode impulsionar depois");
+        }
+    }
+
+    private void showRequestPublications() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader("Solicitar novas publicações", "profile_menu");
+        LinearLayout card = lightCard();
+        card.addView(text("Peça um tema ou formato", "#111111", 20, true));
+        card.addView(text("Sua solicitação fica salva neste aparelho neste teste. Com o servidor, ela poderá ser enviada para a equipe do Via Láxia.", "#666666", 16, false));
+        content.addView(card);
+        EditText request = input("Ex.: quero publicar vídeos de forró no teclado", prefs.getString("publication_request", ""));
+        request.setSingleLine(false);
+        request.setMinLines(4);
+        content.addView(request);
+        Button save = button("Salvar solicitação", true);
+        save.setOnClickListener(v -> {
+            prefs.edit().putString("publication_request", clean(request, "")).apply();
+            Toast.makeText(this, "Solicitação salva neste aparelho.", Toast.LENGTH_SHORT).show();
+        });
+        content.addView(save);
+    }
+
+    private void showFavoriteMaterials() {
+        addLightHeader("Materiais favoritos", "profile_menu");
+        List<VideoStore.VideoItem> favorites = new ArrayList<>();
+        for (VideoStore.VideoItem video : buildFeedItems()) {
+            if (VideoStore.isSaved(this, video.id) || VideoStore.isLiked(this, video.id)) favorites.add(video);
+        }
+        if (favorites.isEmpty()) {
+            LinearLayout card = lightCard();
+            card.addView(text("Nenhum material favorito ainda.", "#111111", 18, true));
+            card.addView(text("Curta ou salve um vídeo no feed para ele aparecer aqui.", "#666666", 16, false));
+            content.addView(card);
+            return;
+        }
+        for (VideoStore.VideoItem video : favorites) {
+            String detail = VideoStore.isSaved(this, video.id) ? "salvo" : "curtido";
+            addVideoListRow(video, detail);
+        }
+    }
+
+    private void addSettingsRow(String icon, String label, String right, View.OnClickListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(15), dp(2), dp(15));
+        TextView iconView = text(icon, "#111111", 26, false);
+        iconView.setGravity(Gravity.CENTER);
+        iconView.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        row.addView(iconView);
+        TextView labelView = text(label, "#111111", 20, false);
+        labelView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(labelView);
+        if (right != null && !right.isEmpty()) {
+            TextView rightView = text(right, "#AAAAAA", 16, false);
+            rightView.setPadding(dp(8), 0, dp(8), 0);
+            row.addView(rightView);
+        }
+        TextView chevron = text("›", "#111111", 30, false);
+        chevron.setGravity(Gravity.CENTER);
+        chevron.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(52)));
+        row.addView(chevron);
+        if (listener != null) row.setOnClickListener(listener);
+        content.addView(row);
+    }
+
+    private void addToggleRow(String icon, String label, boolean checked,
+                              android.widget.CompoundButton.OnCheckedChangeListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(15), dp(2), dp(15));
+        TextView iconView = text(icon, "#111111", 26, false);
+        iconView.setGravity(Gravity.CENTER);
+        iconView.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        row.addView(iconView);
+        TextView labelView = text(label, "#111111", 20, false);
+        labelView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(labelView);
+        Switch toggle = new Switch(this);
+        toggle.setChecked(checked);
+        toggle.setOnCheckedChangeListener(listener);
+        row.addView(toggle);
+        content.addView(row);
+    }
+
+    private boolean accountProtected(SharedPreferences prefs) {
+        return !prefs.getString("profile_phone", "").trim().isEmpty()
+                && !prefs.getString("profile_email", "").trim().isEmpty();
+    }
+
+    // Apagar a conta: confirmação clara em duas etapas, digitando APAGAR.
+    private void confirmDeleteAccount() {
+        if (!AccountSync.isSignedIn()) {
+            Toast.makeText(this, "Entre na conta que você quer apagar primeiro.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Apagar todos os dados da conta?")
+                .setMessage("Isso apaga o perfil, o @, os vídeos publicados, "
+                        + "seguidores/seguindo, bloqueios, salvos e os dados "
+                        + "desta conta neste aparelho, sem deixar nada dela aqui. "
+                        + "Não tem volta.\n\nMensagens já enviadas para outra pessoa "
+                        + "e curtidas de outras pessoas podem continuar no servidor "
+                        + "porque as regras só deixam cada um apagar o que é seu.")
+                .setPositiveButton("Continuar", (dialog, which) -> {
+                    EditText confirm = new EditText(this);
+                    confirm.setHint("Digite APAGAR para confirmar");
+                    new AlertDialog.Builder(this)
+                            .setTitle("Tem certeza?")
+                            .setMessage("Digite APAGAR para apagar a conta "
+                                    + AccountSync.currentEmail() + " para sempre.")
+                            .setView(confirm)
+                            .setPositiveButton("Apagar tudo", (d, w) -> {
+                                if (!"APAGAR".equals(
+                                        confirm.getText().toString().trim())) {
+                                    Toast.makeText(this,
+                                            "Não apagado. Digite APAGAR para confirmar.",
+                                            Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                deleteAccountNow();
+                            })
+                            .setNegativeButton("Cancelar", null)
+                            .show();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void deleteAccountNow() {
+        String uid = AccountSync.currentUid();
+        Toast.makeText(this, "Apagando os dados da conta...", Toast.LENGTH_LONG).show();
+        AccountSync.deleteAllAccountData(this, new AccountSync.Callback() {
+            @Override public void onSuccess(String message) {
+                clearLocalAccountData(uid);
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                show("account_login");
+            }
+            @Override public void onError(String message) {
+                clearLocalAccountData(uid);
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                show("account_login");
+            }
+        });
+    }
+
+    private void clearLocalAccountData(String uid) {
+        // Vídeos locais desta conta somem do aparelho; outras contas ficam.
+        List<VideoStore.VideoItem> all = VideoStore.load(this, true);
+        List<VideoStore.VideoItem> kept = new ArrayList<>();
+        for (VideoStore.VideoItem video : all) {
+            boolean mine = uid.equals(video.accountUid)
+                    || (video.own && uid.equals(video.ownerId));
+            if (!mine) kept.add(video);
+            else if (video.uri != null && video.uri.startsWith("file:")) {
+                try {
+                    new java.io.File(Uri.parse(video.uri).getPath()).delete();
+                } catch (Exception ignored) {}
+            }
+        }
+        VideoStore.saveAllPublic(this, kept);
+        SharedPreferences prefs = VideoStore.prefs(this);
+        SharedPreferences.Editor editor = prefs.edit();
+        for (String key : new ArrayList<>(prefs.getAll().keySet())) {
+            if (key.contains(uid) || key.startsWith("profile_")
+                    || key.equals("notifications") || key.equals("unread_badge")
+                    || key.equals("notif_unread_count")
+                    || key.equals("terms_accepted_at")
+                    || key.equals("pending_email_link_email")) {
+                editor.remove(key);
+            }
+        }
+        editor.apply();
+        msgUnreadCount = 0;
+        notifUnreadCount = 0;
+        updateNav();
+    }
+
+    private void showSettings() {
+        // Configurações só com duas funções, como pedido: o e-mail
+        // registrado (um só, o que a pessoa entrou) e apagar a conta.
+        // Permissões continuam pedidas na hora de usar câmera/microfone/
+        // galeria, e a moderação continua valendo no aplicativo inteiro.
+        addLightHeader("Configurações", "profile");
+        String email = AccountSync.currentEmail();
+        if (email.isEmpty()) {
+            email = VideoStore.prefs(this).getString("profile_email", "");
+        }
+        LinearLayout emailCard = lightCard();
+        emailCard.addView(text("📧 E-mail registrado", "#111111", 20, true));
+        emailCard.addView(text(email.isEmpty()
+                ? "Nenhum e-mail registrado ainda."
+                : email + "\nÉ um e-mail por conta: este é o e-mail que você entrou. "
+                        + "Todos os dados registrados no aplicativo são salvos "
+                        + "automaticamente no Firebase em até 30 segundos.",
+                "#333333", 16, false));
+        content.addView(emailCard);
+        addDivider();
+        addSettingsRow("⚠️", "Apagar conta",
+                "Apagar todos os dados", v -> confirmDeleteAccount());
+    }
+
+    private void showPhoneLink() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader("Número de telefone", "settings");
+        LinearLayout card = lightCard();
+        card.addView(text("Ligar telefone à conta", "#111111", 20, true));
+        card.addView(text("Guarde seu número neste aparelho para preparar a proteção da conta. A confirmação por SMS entra quando o servidor estiver ligado; nenhum código é pedido aqui.", "#666666", 16, false));
+        content.addView(card);
+        EditText phone = input("Número de telefone com DDD", prefs.getString("profile_phone", ""));
+        phone.setInputType(InputType.TYPE_CLASS_PHONE);
+        content.addView(phone);
+        Button save = button("Salvar número", true);
+        save.setOnClickListener(v -> {
+            prefs.edit().putString("profile_phone", clean(phone, "")).apply();
+            Toast.makeText(this, "Número salvo neste aparelho.", Toast.LENGTH_SHORT).show();
+            show("settings");
+        });
+        content.addView(save);
+    }
+
+    private void showAccountManagement() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader("Gestão de Conta", "settings");
+        LinearLayout status = lightCard();
+        status.addView(text(accountProtected(prefs) ? "Conta protegida" : "Conta desprotegida", "#111111", 20, true));
+        status.addView(text(AccountSync.isSignedIn()
+                ? "Conectado como " + AccountSync.currentEmail() + ". Ao salvar, o perfil sincroniza na conta (o @ é reservado no servidor)."
+                : "Você ainda não entrou na conta. Sem login, os dados ficam só neste aparelho.", "#666666", 16, false));
+        content.addView(status);
+        EditText name = input("Nome da conta", prefs.getString("profile_name", "Meu perfil"));
+        EditText username = input("Nome de usuário, ex.: @meunome", prefs.getString("profile_username", ""));
+        EditText email = input("E-mail ou Hotmail", prefs.getString("profile_email", ""));
+        email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText instagram = input("Nome do Instagram, se precisar", prefs.getString("profile_instagram", ""));
+        EditText bio = input("Minha bio", prefs.getString("profile_bio", ""));
+        bio.setSingleLine(false);
+        bio.setMinLines(3);
+        EditText phone = input("Telefone com DDD (privado)", prefs.getString("profile_phone", ""));
+        phone.setInputType(InputType.TYPE_CLASS_PHONE);
+        content.addView(name);
+        content.addView(username);
+        content.addView(email);
+        content.addView(phone);
+        content.addView(instagram);
+        content.addView(bio);
+        Button save = button("Salvar conta", true);
+        save.setOnClickListener(v -> {
+            String usernameError = ProfileStore.usernameError(clean(username, ""), takenUsernames());
+            if (usernameError != null) {
+                Toast.makeText(this, usernameError, Toast.LENGTH_LONG).show();
+                return;
+            }
+            String user = ProfileStore.displayUsername(clean(username, ""));
+            prefs.edit()
+                    .putString("profile_name", clean(name, "Meu perfil"))
+                    .putString("profile_username", user)
+                    .putString("profile_email", clean(email, ""))
+                    .putString("profile_phone", clean(phone, ""))
+                    .putString("profile_instagram", clean(instagram, ""))
+                    .putString("profile_bio", clean(bio, ""))
+                    .apply();
+            if (AccountSync.isSignedIn()) {
+                Toast.makeText(this, "Conta salva. Sincronizando...", Toast.LENGTH_SHORT).show();
+                AccountSync.syncProfile(this, toastCallback());
+            } else {
+                Toast.makeText(this, "Conta salva neste aparelho. Entre para sincronizar.", Toast.LENGTH_LONG).show();
+            }
+            show("settings");
+        });
+        content.addView(save);
+        Button login = button(AccountSync.isSignedIn() ? "Conta / sair" : "Entrar / Criar conta", false);
+        login.setOnClickListener(v -> show("account_login"));
+        content.addView(login);
+        Button server = button(FirebaseBackend.isConfigured(this) ? "Servidor / Firebase — conectado" : "Servidor / Firebase", false);
+        server.setOnClickListener(v -> show("server"));
+        content.addView(server);
+    }
+
+    private void showPrivacySettings() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader("Configurações de privacidade", "settings");
+        addToggleRow("👁", "Conta privada", prefs.getBoolean("private_account", false),
+                (buttonView, isChecked) -> prefs.edit().putBoolean("private_account", isChecked).apply());
+        addToggleRow("💬", "Permitir comentários", prefs.getBoolean("allow_comments", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean("allow_comments", isChecked).apply());
+        addToggleRow("⬇", "Permitir baixar meus vídeos", prefs.getBoolean("allow_downloads", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean("allow_downloads", isChecked).apply());
+        addDivider();
+        TextView blockedTitle = text("Pessoas bloqueadas", "#111111", 22, true);
+        blockedTitle.setPadding(0, dp(20), 0, dp(4));
+        content.addView(blockedTitle);
+        List<String> blocked = VideoStore.blockedOwners(this);
+        if (blocked.isEmpty()) {
+            addText("Você não bloqueou ninguém. No perfil de uma pessoa, toque nos três pontinhos para bloquear ou denunciar.", "#666666", 16);
+        } else {
+            for (String owner : blocked) {
+                LinearLayout row = lightCard();
+                row.addView(text("🚫 " + owner, "#111111", 18, true));
+                Button unblock = button("Desbloquear", false);
+                unblock.setOnClickListener(v -> {
+                    VideoStore.setBlocked(this, owner, false);
+                    Toast.makeText(this, owner + " desbloqueado.", Toast.LENGTH_SHORT).show();
+                    show("privacy_settings");
+                });
+                row.addView(unblock);
+                content.addView(row);
+            }
+        }
+        addText(ModerationStore.POLICY_TEXT, "#333333", 16);
+        addText("Suas advertências de moderação neste aparelho: " + ModerationStore.warnings(this)
+                + " de " + ModerationStore.MAX_WARNINGS_BEFORE_BAN + ".", "#666666", 15);
+        addText("Denúncias feitas neste aparelho: " + VideoStore.reportCount(this)
+                + ". Com o servidor ligado, elas vão para a moderação do Via Láxia.", "#666666", 15);
+        if (ModerationStore.commitmentRequired(this)) {
+            Button sign = button("Assinar Termo de Compromisso e Danos Morais", true);
+            sign.setOnClickListener(v -> showCommitmentDialog());
+            content.addView(sign);
+        }
+        if (ModerationStore.isSuspended(this)) {
+            addText(ModerationStore.suspensionMessage(this), "#B3261E", 16);
+        } else {
+            addText("Sua conta não está suspensa. O Via Láxia é saudável para todas as "
+                    + "idades: sem camisa mostrando o tórax, dança sexual, nudez ou conteúdo "
+                    + "adulto é removido e bloqueado imediatamente pela moderação, sem "
+                    + "explicação, e a conta fica suspensa por "
+                    + ModerationStore.SUSPENSION_DAYS + " dias, com termo de compromisso "
+                    + "para assinar no aplicativo. Não assinar bane permanentemente na regra "
+                    + "do aplicativo.", "#666666", 15);
+        }
+        addDivider();
+        TextView permissionsTitle = text("Permissões do aparelho", "#111111", 22, true);
+        permissionsTitle.setPadding(0, dp(20), 0, dp(4));
+        content.addView(permissionsTitle);
+        addText("Câmera, microfone, agenda, galeria e notificações só são pedidos quando você usa a função. Se negar, o Via Láxia continua funcionando nas outras partes.", "#666666", 16);
+        addAllPermissionCards();
+        Button system = button("Abrir permissões no celular", false);
+        system.setOnClickListener(v -> openSystemPermissions());
+        content.addView(system);
+        Button server = button(FirebaseBackend.isConfigured(this) ? "Servidor / Firebase — conectado" : "Servidor / Firebase", false);
+        server.setOnClickListener(v -> show("server"));
+        content.addView(server);
+    }
+
+    private void showNotificationSettings(boolean push) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader(push ? "Notificações push" : "Outras notificações", "settings");
+        if (push) {
+            addNotificationPermissionCard();
+        }
+        String prefix = push ? "push_" : "other_";
+        addToggleRow("💬", "Mensagens", prefs.getBoolean(prefix + "messages", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean(prefix + "messages", isChecked).apply());
+        addToggleRow("👥", "Novos seguidores", prefs.getBoolean(prefix + "followers", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean(prefix + "followers", isChecked).apply());
+        addToggleRow("♥", "Curtidas", prefs.getBoolean(prefix + "likes", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean(prefix + "likes", isChecked).apply());
+        addToggleRow("💬", "Comentários", prefs.getBoolean(prefix + "comments", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean(prefix + "comments", isChecked).apply());
+        addToggleRow("🔴", "Lives", prefs.getBoolean(prefix + "lives", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean(prefix + "lives", isChecked).apply());
+        LinearLayout card = lightCard();
+        card.addView(text("Avisos reais de outras pessoas chegam quando o servidor/Firebase estiver ligado. Suas escolhas já ficam salvas neste aparelho.", "#666666", 16, false));
+        content.addView(card);
+    }
+
+    private void showWallet() {
+        addLightHeader("Carteira", "settings");
+        LinearLayout card = lightCard();
+        card.addView(text("Carteira preparada", "#111111", 20, true));
+        card.addView(text("Aqui poderão ficar benefícios e pagamentos oficiais do Via Láxia quando houver regras e servidor. Neste teste não há dinheiro real, empréstimo, moeda, aposta nem saldo fingido.", "#666666", 16, false));
+        content.addView(card);
+        Button credit = button("Ver Via Láxia Crédito", false);
+        credit.setOnClickListener(v -> show("mv_credit"));
+        content.addView(credit);
+    }
+
+    private void showParentalControl() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader("Modo Controle Parental", "settings");
+        addToggleRow("🏠", "Controle parental", prefs.getBoolean("parental_control", false),
+                (buttonView, isChecked) -> prefs.edit().putBoolean("parental_control", isChecked).apply());
+        addToggleRow("🔞", "Bloquear conteúdo adulto", prefs.getBoolean("block_adult", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean("block_adult", isChecked).apply());
+        addToggleRow("💬", "Limitar mensagens de desconhecidos", prefs.getBoolean("limit_stranger_messages", true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean("limit_stranger_messages", isChecked).apply());
+        LinearLayout card = lightCard();
+        card.addView(text("Proteção preparada para a família. Com o servidor, responsáveis poderão revisar limites, denúncias e bloqueios. Nenhuma senha é pedida neste teste.", "#666666", 16, false));
+        content.addView(card);
+    }
+
+
+    // Player: só músicas que já estão no próprio aparelho. Sem busca na
+    // internet, sem procurar música, sem baixar nada. A permissão de
+    // áudio só é pedida quando a pessoa abre o Player.
+    private void showLocalPlayer() {
+        TextView mvTitle = text("MV Música", "#FFFFFF", 34, true);
+        android.text.SpannableString mvSpan =
+                new android.text.SpannableString("MV Música");
+        mvSpan.setSpan(new android.text.style.ForegroundColorSpan(
+                        Color.parseColor("#00BFFF")), 0, 2, 0);
+        mvTitle.setText(mvSpan);
+        mvTitle.setGravity(Gravity.CENTER);
+        mvTitle.setPadding(0, dp(8), 0, dp(4));
+        content.addView(mvTitle);
+        playerDisc = new PlayerDiscView(this);
+        int discSize = (int) Math.max(230,
+                Math.min(380, screenWidthDp() - 48));
+        LinearLayout.LayoutParams discParams =
+                new LinearLayout.LayoutParams(dp(discSize), dp(discSize));
+        discParams.gravity = Gravity.CENTER_HORIZONTAL;
+        playerDisc.setLayoutParams(discParams);
+        content.addView(playerDisc);
+        boolean playingNow = localPlayer != null && !localPlayerPaused;
+        playerDisc.setSpinning(playingNow);
+        // Abaixo do disco: música e artista que estão tocando agora
+        // (sem "Música Top" nem "Marco Lopes Desenvolvedor" aqui).
+        String songNow = localPlayingTitle == null || localPlayingTitle.isEmpty()
+                ? "Escolha uma música abaixo" : localPlayingTitle;
+        TextView songView = text("🎵 " + songNow, "#FFFFFF", 24, true);
+        songView.setPadding(dp(6), dp(10), 0, 0);
+        content.addView(songView);
+        if (localPlayingArtist != null && !localPlayingArtist.isEmpty()) {
+            TextView artistView = text(localPlayingArtist, "#E8E8E8", 18, false);
+            artistView.setPadding(dp(42), dp(2), 0, 0);
+            content.addView(artistView);
+        }
+        // Barra de progresso com tempos.
+        LinearLayout progressRow = new LinearLayout(this);
+        progressRow.setOrientation(LinearLayout.HORIZONTAL);
+        progressRow.setGravity(Gravity.CENTER_VERTICAL);
+        playerTimeCurrent = text("0:00", "#CFCFD8", 14, false);
+        playerTimeTotal = text("0:00", "#CFCFD8", 14, false);
+        playerSeekBar = new SeekBar(this);
+        playerSeekBar.setMax(1000);
+        playerSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (fromUser && localPlayer != null) {
+                    try {
+                        int duration = localPlayer.getDuration();
+                        if (duration > 0) localPlayer.seekTo(duration * progress / 1000);
+                    } catch (Exception ignored) {}
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        progressRow.addView(playerTimeCurrent);
+        progressRow.addView(playerSeekBar, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        progressRow.addView(playerTimeTotal);
+        content.addView(progressRow);
+        // Primeira barrinha: três botões redondos de gelatina lado a
+        // lado (anterior e próximo azul-algas, pausa azul brilhante no
+        // meio, maior). Tamanho fixo: o botão comum é de largura total
+        // e empurrava os outros para fora da tela.
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setGravity(Gravity.CENTER);
+        float jellyScale = Math.min(1f, (screenWidthDp() - 32) / 308f);
+        int sideSize = Math.max(56, Math.round(76 * jellyScale));
+        int pauseSize = Math.max(70, Math.round(96 * jellyScale));
+        Button prev = jellyButton("⏮", sideSize, "#7DEFF2", "#00A8B5", "#005F73");
+        prev.setContentDescription("Música anterior");
+        prev.setOnClickListener(v -> playLocalRelative(-1));
+        Button toggle = jellyButton(
+                localPlayerPaused || localPlayer == null ? "▶" : "⏸",
+                pauseSize, "#9BE7FF", "#0091FF", "#003EAD");
+        toggle.setContentDescription(localPlayerPaused || localPlayer == null
+                ? "Continuar a música" : "Pausar a música");
+        toggle.setOnClickListener(v -> {
+            if (localPlayer == null) {
+                if (!localSongUris.isEmpty()) playLocalRelative(1);
+                return;
+            }
+            try {
+                if (localPlayerPaused) localPlayer.start();
+                else localPlayer.pause();
+                localPlayerPaused = !localPlayerPaused;
+            } catch (Exception ignored) {}
+            show("player");
+        });
+        Button next = jellyButton("⏭", sideSize, "#7DEFF2", "#00A8B5", "#005F73");
+        next.setContentDescription("Próxima música");
+        next.setOnClickListener(v -> playLocalRelative(1));
+        controls.addView(prev);
+        controls.addView(toggle);
+        controls.addView(next);
+        content.addView(controls);
+        // Segunda barrinha: volume menos (azul misturado com verde
+        // algas), volume médio no meio e volume mais (verde algas),
+        // os três redondos de gelatina lado a lado.
+        LinearLayout volumeRow = new LinearLayout(this);
+        volumeRow.setOrientation(LinearLayout.HORIZONTAL);
+        volumeRow.setGravity(Gravity.CENTER);
+        Button volDown = jellyButton("−", 64, "#8FF5D2", "#00B894", "#00594F");
+        volDown.setContentDescription("Diminuir o volume");
+        volDown.setOnClickListener(v -> adjustPlayerVolume(false));
+        Button volMid = jellyButton("🔊\nmédio", 72, "#A7F3D0", "#10B981", "#065F46");
+        volMid.setTextSize(15);
+        volMid.setContentDescription("Volume médio");
+        volMid.setOnClickListener(v -> setPlayerVolumeMedium());
+        Button volUp = jellyButton("+", 64, "#B6FF9E", "#22C55E", "#14532D");
+        volUp.setContentDescription("Aumentar o volume");
+        volUp.setOnClickListener(v -> adjustPlayerVolume(true));
+        volumeRow.addView(volDown);
+        volumeRow.addView(volMid);
+        volumeRow.addView(volUp);
+        content.addView(volumeRow);
+        // Batidas da música abaixo do volume, subindo e descendo.
+        playerEqualizer = new EqualizerBarsView(this);
+        LinearLayout.LayoutParams eqParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
+        eqParams.topMargin = dp(12);
+        playerEqualizer.setLayoutParams(eqParams);
+        content.addView(playerEqualizer);
+        playerEqualizer.setPlaying(playingNow);
+        tickPlayerProgress();
+        String permission = Build.VERSION.SDK_INT >= 33
+                ? Manifest.permission.READ_MEDIA_AUDIO
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            addText("Para listar as músicas do aparelho, o Via Láxia precisa da "
+                    + "permissão de áudio. Ela só é usada aqui no Player.",
+                    "#CFCFD8", 16);
+            Button allow = button("Permitir ver músicas do aparelho", true);
+            allow.setOnClickListener(v ->
+                    requestPermissions(new String[]{permission}, REQ_AUDIO));
+            content.addView(allow);
+            return;
+        }
+        List<String[]> songs = new ArrayList<>();
+        List<Uri> uris = new ArrayList<>();
+        String[] projection = {MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.DURATION};
+        try (Cursor cursor = getContentResolver().query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
+                MediaStore.Audio.Media.IS_MUSIC + " != 0", null,
+                MediaStore.Audio.Media.TITLE + " ASC")) {
+            if (cursor != null) {
+                int idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID);
+                int titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE);
+                int artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST);
+                int durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION);
+                while (cursor.moveToNext() && songs.size() < 300) {
+                    String title = cursor.getString(titleCol);
+                    if (title == null || title.trim().isEmpty()) title = "Música do aparelho";
+                    String artist = cursor.getString(artistCol);
+                    if (artist == null || "<unknown>".equals(artist)) artist = "";
+                    long duration = cursor.getLong(durCol);
+                    songs.add(new String[]{title, artist, formatDuration(duration)});
+                    uris.add(ContentUris.withAppendedId(
+                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                            cursor.getLong(idCol)));
+                }
+            }
+        } catch (Exception e) {
+            addText("Não deu para ler as músicas do aparelho agora. Confira a "
+                    + "permissão de áudio nas configurações do celular.",
+                    "#FF8A80", 16);
+            return;
+        }
+        if (songs.isEmpty()) {
+            addText("Nenhuma música encontrada neste aparelho. O Player só toca "
+                    + "música que já está salva no celular.", "#CFCFD8", 16);
+            return;
+        }
+        localSongUris.clear();
+        localSongUris.addAll(uris);
+        localSongInfos.clear();
+        localSongInfos.addAll(songs);
+        addSectionTitle("Músicas deste aparelho (" + songs.size() + ")");
+        for (int i = 0; i < songs.size(); i++) {
+            String[] song = songs.get(i);
+            Uri uri = uris.get(i);
+            LinearLayout card = card();
+            card.addView(text("🎵 " + song[0], "#FFFFFF", 18, true));
+            String detail = (song[1].isEmpty() ? "" : song[1] + "  ·  ") + song[2]
+                    + "  ·  toque para tocar";
+            card.addView(text(detail, "#CFCFD8", 15, false));
+            final int songIndex = i;
+            card.setOnClickListener(v -> playLocalAudio(uri, song[0], song[1], songIndex));
+            content.addView(card);
+        }
+    }
+
+    private String formatDuration(long millis) {
+        if (millis <= 0) return "";
+        long seconds = millis / 1000;
+        return (seconds / 60) + ":" + String.format(Locale.ROOT, "%02d", seconds % 60);
+    }
+
+    private void playLocalAudio(Uri uri, String title, String artist, int index) {
+        stopLocalPlayer();
+        pauseCurrentVideo();
+        try {
+            localPlayer = new MediaPlayer();
+            localPlayer.setDataSource(this, uri);
+            localPlayingTitle = title;
+            localPlayingArtist = artist == null ? "" : artist;
+            localSongIndex = index;
+            localPlayerPaused = false;
+            localPlayer.setOnPreparedListener(player -> {
+                player.start();
+                Toast.makeText(this, "▶ " + title, Toast.LENGTH_SHORT).show();
+                if ("player".equals(section)) show("player");
+            });
+            localPlayer.setOnCompletionListener(player -> {
+                if (!localSongUris.isEmpty()) playLocalRelative(1);
+                else {
+                    stopLocalPlayer();
+                    if ("player".equals(section)) show("player");
+                }
+            });
+            localPlayer.setOnErrorListener((player, what, extra) -> {
+                stopLocalPlayer();
+                Toast.makeText(this, "Não deu para tocar esta música do aparelho.",
+                        Toast.LENGTH_LONG).show();
+                if ("player".equals(section)) show("player");
+                return true;
+            });
+            localPlayer.prepareAsync();
+            if ("player".equals(section)) show("player");
+        } catch (Exception e) {
+            stopLocalPlayer();
+            Toast.makeText(this, "Não deu para tocar esta música do aparelho.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void stopLocalPlayer() {
+        if (localPlayer != null) {
+            try { localPlayer.stop(); } catch (Exception ignored) {}
+            try { localPlayer.release(); } catch (Exception ignored) {}
+            localPlayer = null;
+        }
+        localPlayingTitle = "";
+        localPlayingArtist = "";
+        localPlayerPaused = false;
+    }
+
+    private void playLocalRelative(int step) {
+        if (localSongUris.isEmpty()) {
+            Toast.makeText(this, "Escolha uma música da lista primeiro.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int next = localSongIndex + step;
+        if (next < 0) next = localSongUris.size() - 1;
+        if (next >= localSongUris.size()) next = 0;
+        String[] info = localSongInfos.get(next);
+        playLocalAudio(localSongUris.get(next), info[0], info[1], next);
+    }
+
+    private void adjustPlayerVolume(boolean up) {
+        AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (audio != null) {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                    AudioManager.FLAG_SHOW_UI);
+        }
+    }
+
+    // Botão do meio da barrinha de volume: um toque deixa o volume
+    // bem no meio (metade do máximo do celular).
+    private void setPlayerVolumeMedium() {
+        AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (audio != null) {
+            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC,
+                    Math.max(1, max / 2), AudioManager.FLAG_SHOW_UI);
+        }
+    }
+
+    // Botão redondo de gelatina do Player: brilho claro em cima,
+    // cor viva no meio, sombra embaixo e borda brilhante, igual à
+    // imagem enviada. Tamanho fixo em dp para os três caberem lado
+    // a lado na mesma barrinha.
+    private Button jellyButton(String label, int sizeDp,
+                               String light, String middle, String dark) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(sizeDp >= 90 ? 34 : 28);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setTextColor(Color.WHITE);
+        button.setShadowLayer(dp(2), 0, dp(1), Color.parseColor(dark));
+        button.setPadding(0, 0, 0, 0);
+        button.setMinWidth(0);
+        button.setMinHeight(0);
+        GradientDrawable gel = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.parseColor(light), Color.parseColor(middle),
+                        Color.parseColor(dark)});
+        gel.setShape(GradientDrawable.OVAL);
+        gel.setStroke(dp(3), Color.parseColor(light));
+        button.setBackground(gel);
+        button.setElevation(dp(6));
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+        params.setMargins(dp(10), dp(14), dp(10), 0);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private void tickPlayerProgress() {
+        if (playerTickRunning) return;
+        playerTickRunning = true;
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+            if (!"player".equals(section)) {
+                playerTickRunning = false;
+                return;
+            }
+            if (localPlayer != null && playerSeekBar != null) {
+                try {
+                    int duration = localPlayer.getDuration();
+                    int position = localPlayer.getCurrentPosition();
+                    if (duration > 0) {
+                        playerSeekBar.setProgress(position * 1000 / duration);
+                        playerTimeCurrent.setText(formatDuration(position));
+                        playerTimeTotal.setText(formatDuration(duration));
+                    }
+                } catch (Exception ignored) {}
+            }
+            handler.postDelayed(this, 500);
+            }
+        }, 500);
+    }
+
+    private void showHelpCenter() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader("Central de Ajuda", "settings");
+        LinearLayout card = lightCard();
+        card.addView(text("Conte o problema", "#111111", 20, true));
+        card.addView(text("Descreva erro, dúvida ou sugestão. Neste teste fica salvo neste aparelho; com o servidor, poderá ser enviado para suporte.", "#666666", 16, false));
+        content.addView(card);
+        EditText help = input("Escreva sua dúvida ou reclamação", prefs.getString("help_request", ""));
+        help.setSingleLine(false);
+        help.setMinLines(4);
+        content.addView(help);
+        Button save = button("Salvar pedido de ajuda", true);
+        save.setOnClickListener(v -> {
+            prefs.edit().putString("help_request", clean(help, "")).apply();
+            Toast.makeText(this, "Pedido salvo neste aparelho.", Toast.LENGTH_SHORT).show();
+        });
+        content.addView(save);
+        Button share = button("Compartilhar pedido", false);
+        share.setOnClickListener(v -> {
+            String message = clean(help, "");
+            if (message.isEmpty()) {
+                Toast.makeText(this, "Escreva o problema primeiro.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("text/plain");
+            intent.putExtra(Intent.EXTRA_SUBJECT, "Ajuda no Via Láxia");
+            intent.putExtra(Intent.EXTRA_TEXT, message);
+            try { startActivity(Intent.createChooser(intent, "Compartilhar pedido de ajuda")); }
+            catch (Exception e) { Toast.makeText(this, "Não encontrei aplicativo para compartilhar.", Toast.LENGTH_LONG).show(); }
+        });
+        content.addView(share);
+    }
+
+    private void showAbout() {
+        addLightHeader("Sobre nós", "settings");
+        LinearLayout card = lightCard();
+        card.addView(text("Via Láxia", "#111111", 24, true));
+        card.addView(text("Aplicativo de vídeos curtos para publicar, assistir, comentar, compartilhar e fazer live.\n\nVersão de teste 0.42.0, conectada ao projeto MV VIDEO no Firebase. Entrada limpa por e-mail com link de confirmação, sininho com bolinha vermelha, curtidas reais no painel do dono, listas de seguidores/seguindo e distintivos por nível e sincronização de perfil já funciona; publicação na Play Store entra nas próximas etapas.", "#666666", 16, false));
+        content.addView(card);
+    }
+
+    private void showSwitchAccount() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addLightHeader("Alternar Conta", "settings");
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(16), 0, dp(16));
+        row.addView(genericAvatarView(prefs.getString("profile_name", "Meu perfil"), "", dp(72), 30));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(16), 0, 0, 0);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        texts.addView(text(prefs.getString("profile_name", "Meu perfil"), "#111111", 20, true));
+        String username = prefs.getString("profile_username", "@meuperfil");
+        texts.addView(text(username.isEmpty() ? "@meuperfil" : username, "#777777", 16, false));
+        texts.addView(text(AccountSync.isSignedIn() ? "Conectado: " + AccountSync.currentEmail() : "Sem login neste aparelho", "#26A69A", 15, true));
+        row.addView(texts);
+        content.addView(row);
+        addDivider();
+        Button add = button(AccountSync.isSignedIn() ? "Entrar com outra conta" : "Entrar / Criar conta", false);
+        add.setOnClickListener(v -> show("account_login"));
+        content.addView(add);
+        if (AccountSync.isSignedIn()) {
+            Button signOut = button("Sair da conta", false);
+            signOut.setOnClickListener(v -> {
+                AccountSync.signOut();
+                Toast.makeText(this, "Você saiu da conta. O perfil local continua neste aparelho.", Toast.LENGTH_LONG).show();
+                show("switch_account");
+            });
+            content.addView(signOut);
+        }
+        Button edit = button("Editar conta atual", true);
+        edit.setOnClickListener(v -> show("account_management"));
+        content.addView(edit);
+    }
+
+    private long cacheSize() {
+        long total = directorySize(getCacheDir());
+        File external = getExternalCacheDir();
+        if (external != null) total += directorySize(external);
+        return total;
+    }
+
+    private long directorySize(File file) {
+        if (file == null || !file.exists()) return 0;
+        if (file.isFile()) return file.length();
+        long total = 0;
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) total += directorySize(child);
+        return total;
+    }
+
+    private String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    private void confirmClearCache() {
+        new AlertDialog.Builder(this)
+                .setTitle("Apagar cache")
+                .setMessage("Apagar " + formatBytes(cacheSize()) + " de arquivos temporários deste aparelho? Seus vídeos e perfil não serão apagados.")
+                .setPositiveButton("Apagar", (dialog, which) -> {
+                    deleteRecursively(getCacheDir());
+                    File external = getExternalCacheDir();
+                    if (external != null) deleteRecursively(external);
+                    Toast.makeText(this, "Cache apagado.", Toast.LENGTH_SHORT).show();
+                    show("settings");
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void deleteRecursively(File file) {
+        if (file == null || !file.exists()) return;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) for (File child : children) deleteRecursively(child);
+        }
+        // Mantém a pasta principal de cache e apaga somente o conteúdo.
+        if (!file.equals(getCacheDir()) && !file.equals(getExternalCacheDir())) {
+            try { file.delete(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void addPermissionCard(String title, String description, String permission) {
+        LinearLayout card = lightCard();
+        boolean granted = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+        card.addView(text(title, "#111111", 20, true));
+        card.addView(text(description, "#666666", 16, false));
+        card.addView(text(granted ? "Liberada" : "Não liberada", granted ? "#00897B" : "#D32F2F", 16, true));
+        if (!granted) {
+            Button button = button("Liberar pelo Android", false);
+            button.setOnClickListener(v -> requestPermissions(new String[]{permission}, REQ_PERMISSION));
+            card.addView(button);
+        }
+        content.addView(card);
+    }
+
+    private void showPermissions() {
+        addLightHeader("Permissões do aparelho", "settings");
+        LinearLayout intro = lightCard();
+        intro.addView(text("Você escolhe cada acesso", "#111111", 20, true));
+        intro.addView(text("O Via Láxia não pede tudo de uma vez ao abrir. Cada permissão só é pedida quando você usa a função: gravar, fazer live, ler QR, escolher da galeria, trocar a foto, encontrar pessoas na agenda ou receber avisos. Se negar, o aplicativo continua funcionando nas outras partes.", "#666666", 16, false));
+        content.addView(intro);
+        addAllPermissionCards();
+        Button system = button("Abrir permissões no celular", false);
+        system.setOnClickListener(v -> openSystemPermissions());
+        content.addView(system);
+    }
+
+    private void openSystemPermissions() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Abra Ajustes > Aplicativos > Via Láxia > Permissões.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void addAllPermissionCards() {
+        addPermissionCard("📷 Câmera", "Para gravar vídeos, fazer live e ler código QR. Pedida só ao gravar, entrar na live ou ler QR.", Manifest.permission.CAMERA);
+        addPermissionCard("🎙 Microfone", "Para gravar o som dos vídeos e da live. Pedido só ao gravar ou entrar na live.", Manifest.permission.RECORD_AUDIO);
+        addPermissionCard("📇 Agenda do celular", "Para encontrar pessoas e adicionar amigos. Pedida só ao tocar em encontrar pessoas na agenda. Os contatos ficam neste aparelho neste teste.", Manifest.permission.READ_CONTACTS);
+        if (Build.VERSION.SDK_INT >= 33) {
+            addPermissionCard("🎬 Vídeos da galeria", "Para escolher vídeo já gravado e publicar. Você também pode escolher um vídeo sem liberar tudo, pelo seletor do celular.", Manifest.permission.READ_MEDIA_VIDEO);
+            addPermissionCard("🖼 Fotos da galeria", "Para trocar a foto do perfil. Você também pode escolher uma foto sem liberar tudo, pelo seletor do celular.", Manifest.permission.READ_MEDIA_IMAGES);
+        } else {
+            addPermissionCard("🖼 Galeria (fotos e vídeos)", "Para escolher vídeo já gravado, publicar e trocar a foto do perfil.", Manifest.permission.READ_EXTERNAL_STORAGE);
+        }
+        addNotificationPermissionCard();
+    }
+
+    private void addNotificationPermissionCard() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            addPermissionCard("🔔 Notificações", "Para avisar mensagens, novos seguidores, curtidas e comentários.", Manifest.permission.POST_NOTIFICATIONS);
+        } else {
+            LinearLayout card = lightCard();
+            card.addView(text("🔔 Notificações", "#111111", 20, true));
+            card.addView(text("Para avisar mensagens, novos seguidores, curtidas e comentários. Neste Android, os avisos são controlados nos Ajustes do celular.", "#666666", 16, false));
+            card.addView(text("Liberada", "#00897B", 16, true));
+            content.addView(card);
+        }
+    }
+
+    private void showServer() {
+        addLightHeader("Servidor / Firebase", "settings");
+        boolean configured = FirebaseBackend.isConfigured(this);
+        addText("Estado real do Via Láxia no Firebase, sem fingir sincronização.", "#666666", 16);
+
+        LinearLayout status = lightCard();
+        status.addView(text("Estado atual", "#111111", 20, true));
+        status.addView(text(configured
+                ? "✅ Conectado ao projeto " + FirebaseBackend.PROJECT_DISPLAY_NAME
+                : "Firebase ainda não inicializou neste aparelho.", configured ? "#00897B" : "#B26A00", 17, true));
+        status.addView(text("• Entrar com Google e link por e-mail: código pronto; liberar em Authentication > Método de login"
+                + "\n• Conta antiga por e-mail/senha: continua acessível"
+                + "\n• Banco de dados (Firestore): criado em modo de produção"
+                + "\n• Regras de segurança do Firestore: publicadas pelo dono"
+                + "\n• Armazenamento de vídeos (Storage): pendente, pede plano Blaze/faturamento"
+                + "\n• Conta neste aparelho: " + (AccountSync.isSignedIn()
+                        ? "conectada (" + AccountSync.currentEmail() + ")"
+                        : "sem login"), "#333333", 16, false));
+        content.addView(status);
+
+        LinearLayout sync = lightCard();
+        sync.addView(text("Conta e perfil", "#111111", 20, true));
+        sync.addView(text("Entrar com Google ou link por e-mail não pede senha nova nem verificação facial. "
+                + "Perfil público, dados privados e reserva do @ sincronizam no Firestore; "
+                + "sem login ou sem internet, tudo continua neste aparelho.", "#666666", 16, false));
+        content.addView(sync);
+        Button login = button(AccountSync.isSignedIn() ? "Conta / sair" : "Entrar / Criar conta", true);
+        login.setOnClickListener(v -> show("account_login"));
+        content.addView(login);
+        if (AccountSync.isSignedIn()) {
+            Button syncNow = button("Sincronizar perfil agora", false);
+            syncNow.setOnClickListener(v -> AccountSync.syncProfile(this, toastCallback()));
+            content.addView(syncNow);
+        }
+
+        LinearLayout videos = lightCard();
+        videos.addView(text("Vídeos de usuários", "#111111", 20, true));
+        videos.addView(text(VideoStorageGateway.statusText()
+                + "\n\nCaminho gratuito preparado: armazenamento com plano gratuito sem cartão + URL de upload assinada por servidor, "
+                + "validando o login, sem segredo no aplicativo e com limite claro (não é ilimitado). "
+                + "Vídeo novo entra para revisão antes de aparecer para outras pessoas.", "#666666", 16, false));
+        content.addView(videos);
+
+        LinearLayout next = lightCard();
+        next.addView(text("Próximos passos", "#111111", 20, true));
+        next.addView(text("1. Publicar firestore.rules no console do Firebase."
+                + "\n2. Configurar o armazenamento gratuito de vídeos com URL assinada."
+                + "\n3. Ligar publicação, curtidas, comentários, seguidores e mensagens reais."
+                + "\n4. Moderação para aprovar vídeos e revisar denúncias antes de abrir para todo mundo.", "#666666", 16, false));
+        content.addView(next);
+    }
+
+    private AccountSync.Callback toastCallback() {
+        return new AccountSync.Callback() {
+            @Override public void onSuccess(String message) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        };
+    }
+
+
+    // Tela inicial Entrar/Criar conta: fundo marrom escuro confortável,
+    // sem branco forte nem vermelho/verde neon, para não cansar as vistas.
+    private void addLoginHeader() {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(12), 0, dp(12));
+        TextView back = text("←", "#D9C2A3", 34, false);
+        back.setGravity(Gravity.CENTER);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        back.setOnClickListener(v -> show("settings"));
+        header.addView(back);
+        TextView titleView = text("Entrar / Criar conta", "#F5E9DC", 24, false);
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        header.addView(titleView);
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        header.addView(spacer);
+        content.addView(header);
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(90, 61, 40));
+        divider.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+        content.addView(divider);
+    }
+
+    private LinearLayout loginCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.bg_login_card);
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, dp(14), 0, 0);
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    private EditText loginInput(String hint, String value) {
+        EditText input = input(hint, value);
+        input.setTextColor(Color.rgb(245, 233, 220));
+        input.setHintTextColor(Color.rgb(201, 175, 150));
+        input.setBackgroundResource(R.drawable.bg_login_input);
+        return input;
+    }
+
+    private Button loginButton(String label, int background, String textColor) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(17);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setTextColor(Color.parseColor(textColor));
+        button.setBackgroundResource(background);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
+        params.setMargins(0, dp(14), 0, 0);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private void showAccountLogin() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        if (AccountSync.isSignedIn()) {
+            addLoginHeader();
+            LinearLayout card = loginCard();
+            card.addView(text("Conta conectada", "#F5E9DC", 20, true));
+            card.addView(text(AccountSync.currentEmail()
+                    + "\nSeu perfil sincroniza nesta conta. Sair não apaga o perfil deste aparelho.", "#D8C3B0", 16, false));
+            content.addView(card);
+            Button syncNow = loginButton("Sincronizar perfil agora", R.drawable.bg_button_light_blue, "#17384A");
+            syncNow.setOnClickListener(v -> AccountSync.syncProfile(this, toastCallback()));
+            content.addView(syncNow);
+            Button load = loginButton("Baixar perfil da conta", R.drawable.bg_button_soft_sand, "#3A2417");
+            load.setOnClickListener(v -> AccountSync.loadProfile(this, new AccountSync.Callback() {
+                @Override public void onSuccess(String message) {
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    show("profile");
+                }
+                @Override public void onError(String message) {
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                }
+            }));
+            content.addView(load);
+            Button signOut = loginButton("Sair da conta", R.drawable.bg_button_soft_outline, "#F5E9DC");
+            signOut.setOnClickListener(v -> {
+                AccountSync.signOut();
+                Toast.makeText(this, "Você saiu da conta. Entre de novo para continuar.", Toast.LENGTH_LONG).show();
+                show("account_login");
+            });
+            content.addView(signOut);
+            return;
+        }
+
+        // Tela de entrada limpa: capa, Termos/Política rigorosa, barra
+        // "Adicione seu e-mail" e botão laranja Entrar com e-mail.
+        // Sem barra inferior, sem @, sem senha de conta antiga nesta tela.
+        ImageView cover = new ImageView(this);
+        android.graphics.Bitmap coverBitmap = CoverImage.bitmap(this);
+        if (coverBitmap != null) cover.setImageBitmap(coverBitmap);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(210));
+        coverParams.setMargins(0, dp(18), 0, 0);
+        cover.setLayoutParams(coverParams);
+        content.addView(cover);
+
+        AccountSync.Callback afterAuth = new AccountSync.Callback() {
+            @Override public void onSuccess(String message) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                SharedPreferences authPrefs = VideoStore.prefs(MainActivity.this);
+                authPrefs.edit().putBoolean("profile_pending_new_account", false).apply();
+                AccountSync.prepareLocalProfileForUid(
+                        MainActivity.this, AccountSync.currentUid());
+                SharedPreferences.Editor prefill = authPrefs.edit();
+                if (!AccountSync.currentEmail().isEmpty()) {
+                    prefill.putString("profile_email", AccountSync.currentEmail());
+                }
+                if (authPrefs.getString("profile_name", "").trim().isEmpty()
+                        && !AccountSync.currentDisplayName().trim().isEmpty()) {
+                    prefill.putString("profile_name", AccountSync.currentDisplayName().trim());
+                }
+                prefill.apply();
+                ownProfileSyncTried = false;
+                AccountSync.loadProfile(MainActivity.this, new AccountSync.Callback() {
+                    @Override public void onSuccess(String syncMessage) {
+                        autoSyncProfile(true);
+                        startFollowersListener();
+                        startUnreadListener();
+                        startLikesListener();
+        startCommentsListener();
+                        show("home");
+                    }
+                    @Override public void onError(String syncMessage) {
+                        Toast.makeText(MainActivity.this, syncMessage, Toast.LENGTH_LONG).show();
+                        autoSyncProfile(false);
+                        startFollowersListener();
+                        startUnreadListener();
+                        startLikesListener();
+        startCommentsListener();
+                        show("home");
+                    }
+                });
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        };
+
+        LinearLayout welcome = loginCard();
+        welcome.addView(text("Seja bem-vindo ao Via Láxia! 💛\n\nAqui é uma plataforma de respeito, para todas as idades, feita para você crescer, mostrar seu talento e construir sua audiência com responsabilidade. Com dedicação e conteúdo bom, você pode abrir portas para ganhar dinheiro, fama e publicidade — sem promessa de ganho garantido: o resultado depende do seu trabalho, da sua constância e do respeito às regras.\n\nViu conteúdo abusivo ou proibido? Denuncie pelos três pontinhos ou pelo triângulo Denúncia: a moderação remove e pune.\n\nA equipe do Via Láxia agradece a sua presença. Boa sorte e boas publicações!", "#F5E9DC", 16, false));
+        content.addView(welcome);
+
+        CheckBox termsAccept = new CheckBox(this);
+        termsAccept.setText("Li e aceito os Termos de licença e a Política de privacidade rigorosa");
+        termsAccept.setTextColor(Color.rgb(245, 233, 220));
+        termsAccept.setTextSize(15);
+        termsAccept.setChecked(prefs.getLong("terms_accepted_at", 0L) > 0L);
+        LinearLayout.LayoutParams termsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        termsParams.setMargins(0, dp(18), 0, 0);
+        termsAccept.setLayoutParams(termsParams);
+        content.addView(termsAccept);
+        TextView termsLink = text("Ver Termos e Política rigorosa", "#F5A623", 15, true);
+        termsLink.setPadding(dp(8), dp(6), dp(8), dp(6));
+        termsLink.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Termos e Política do Via Láxia")
+                .setMessage(ModerationStore.TERMS_TEXT)
+                .setPositiveButton("Fechar", null)
+                .show());
+        content.addView(termsLink);
+
+        EditText emailInput = loginInput("Adicione seu e-mail", prefs.getString("profile_email", ""));
+        emailInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        content.addView(emailInput);
+
+        Button enterEmail = loginButton("Entrar com e-mail",
+                R.drawable.bg_button_orange, "#FFFFFF");
+        enterEmail.setOnClickListener(v -> {
+            if (!termsAccept.isChecked()) {
+                Toast.makeText(this, "Para entrar, aceite os Termos e a Política rigorosa.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            String email = clean(emailInput, "");
+            if (email.isEmpty() || !email.contains("@")) {
+                Toast.makeText(this, "Adicione seu e-mail para entrar.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            prefs.edit()
+                    .putBoolean("profile_pending_new_account", false)
+                    .putLong("terms_accepted_at", System.currentTimeMillis())
+                    .putString("profile_email", email)
+                    .apply();
+            // Segurança: só digitar o e-mail não libera a conta de outra
+            // pessoa. O link enviado ao e-mail confirma que ele é seu;
+            // depois, dentro do aplicativo, você completa o perfil e cria
+            // a senha de confirmação da conta.
+            AccountSync.sendEmailSignInLink(this, email, toastCallback());
+        });
+        content.addView(enterEmail);
+        TextView safety = text("Enviamos um link para o seu e-mail. Toque no link "
+                + "azul para confirmar que o e-mail é seu e entrar. Se abrir o "
+                + "navegador, copie o link e cole no botão abaixo. Dentro do "
+                + "aplicativo você coloca nome, idade e apelido.",
+                "#D8C3B0", 14, false);
+        safety.setPadding(dp(4), dp(10), dp(4), 0);
+        content.addView(safety);
+
+        // Se o link azul do e-mail abrir o navegador/Firebase em vez do
+        // aplicativo, a pessoa copia o link e cola aqui dentro. O link
+        // nunca deve ser mandado no chat para ninguém.
+        Button pasteLink = loginButton("Colar link do e-mail e entrar",
+                R.drawable.bg_button_soft_outline, "#F5E9DC");
+        pasteLink.setOnClickListener(v -> {
+            if (!termsAccept.isChecked()) {
+                Toast.makeText(this, "Para entrar, aceite os Termos e a Política rigorosa.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            EditText linkInput = new EditText(this);
+            linkInput.setHint("Cole aqui o link azul do e-mail");
+            linkInput.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_URI);
+            try {
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (clipboard != null && clipboard.hasPrimaryClip()
+                        && clipboard.getPrimaryClip() != null
+                        && clipboard.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence copied = clipboard.getPrimaryClip()
+                            .getItemAt(0).coerceToText(this);
+                    if (copied != null && AccountSync.isEmailSignInLink(copied.toString())) {
+                        linkInput.setText(copied.toString().trim());
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Colar link do e-mail")
+                    .setMessage("No e-mail, segure o link azul e toque em Copiar. "
+                            + "Volte aqui, cole o link e toque em Entrar. "
+                            + "Não mande esse link para ninguém no chat.")
+                    .setView(linkInput)
+                    .setPositiveButton("Entrar", (d, w) -> {
+                        prefs.edit()
+                                .putLong("terms_accepted_at", System.currentTimeMillis())
+                                .putString("profile_email", clean(emailInput, ""))
+                                .apply();
+                        handleEmailLink(linkInput.getText().toString(),
+                                clean(emailInput, ""));
+                    })
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+        });
+        content.addView(pasteLink);
+        TextView pasteHelp = text("O link abriu o navegador? Segure o link azul "
+                + "no e-mail, copie, volte ao Via Láxia e toque no botão acima.",
+                "#D8C3B0", 14, false);
+        pasteHelp.setPadding(dp(4), dp(10), dp(4), 0);
+        content.addView(pasteHelp);
+
+        // Ajuda discreta para quem já tinha conta: Google ou senha antiga
+        // não ficam na tela inicial, mas ninguém fica trancado fora.
+        TextView help = text("Problemas para entrar?", "#A9D6E8", 15, true);
+        help.setGravity(Gravity.CENTER);
+        help.setPadding(dp(8), dp(18), dp(8), dp(6));
+        help.setOnClickListener(v -> {
+            if (!termsAccept.isChecked()) {
+                Toast.makeText(this, "Para entrar, aceite os Termos e a Política rigorosa.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Problemas para entrar?")
+                    .setItems(new CharSequence[]{"Entrar com conta Google",
+                            "Entrar com senha da conta antiga",
+                            "Esqueci minha senha"}, (dialog, which) -> {
+                        prefs.edit()
+                                .putLong("terms_accepted_at", System.currentTimeMillis())
+                                .apply();
+                        if (which == 0) {
+                            AccountSync.signInWithGoogle(this, afterAuth);
+                        } else if (which == 2) {
+                            AccountSync.sendPasswordReset(
+                                    clean(emailInput, ""), toastCallback());
+                        } else {
+                            EditText passwordInput = new EditText(this);
+                            passwordInput.setHint("Senha da conta antiga");
+                            passwordInput.setInputType(InputType.TYPE_CLASS_TEXT
+                                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                            new AlertDialog.Builder(this)
+                                    .setTitle("Conta antiga")
+                                    .setMessage("Use o e-mail da barra acima e sua senha.")
+                                    .setView(passwordInput)
+                                    .setPositiveButton("Entrar", (d, w) -> {
+                                        String email = clean(emailInput, "");
+                                        String password = passwordInput.getText().toString();
+                                        if (email.isEmpty() || password.isEmpty()) {
+                                            Toast.makeText(this,
+                                                    "Escreva e-mail e senha para entrar.",
+                                                    Toast.LENGTH_LONG).show();
+                                            return;
+                                        }
+                                        AccountSync.signIn(email, password, afterAuth);
+                                    })
+                                    .setNegativeButton("Cancelar", null)
+                                    .show();
+                        }
+                    })
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+        });
+        content.addView(help);
+        TextView version = text("Via Lacta 0.35.0 (teste)", "#8E8E99", 13, false);
+        version.setGravity(Gravity.CENTER);
+        version.setPadding(0, dp(10), 0, dp(18));
+        content.addView(version);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FACE_VERIFICATION) {
+            faceVerificationOpen = false;
+            if (resultCode == RESULT_OK) {
+                facePendingContinuedUid = AccountSync.currentUid();
+            }
+            autoSyncProfile(false);
+            show("home");
+            return;
+        }
+        if (requestCode == REQ_SEARCH_VOICE) {
+            String spoken = "";
+            if (resultCode == RESULT_OK && data != null) {
+                java.util.ArrayList<String> results = data.getStringArrayListExtra(
+                        RecognizerIntent.EXTRA_RESULTS);
+                if (results != null && !results.isEmpty()) {
+                    spoken = results.get(0) == null ? "" : results.get(0).trim();
+                }
+            }
+            if (spoken.isEmpty()) {
+                Toast.makeText(this, "Não ouvi nada. Toque na lupa 🔍 e "
+                        + "tente falar de novo.", Toast.LENGTH_LONG).show();
+                showSearch();
+                return;
+            }
+            // A fala vira texto na barra e pesquisa com a lupa rodando.
+            pendingVoiceSearch = spoken;
+            runSearch(spoken);
+            return;
+        }
+        if (requestCode == REQ_CHAT_VOICE) {
+            String spoken = "";
+            if (resultCode == RESULT_OK && data != null) {
+                java.util.ArrayList<String> results = data.getStringArrayListExtra(
+                        RecognizerIntent.EXTRA_RESULTS);
+                if (results != null && !results.isEmpty()) {
+                    spoken = results.get(0) == null ? "" : results.get(0).trim();
+                }
+            }
+            if (!spoken.isEmpty() && chatVoiceInput != null) {
+                String current = chatVoiceInput.getText().toString();
+                chatVoiceInput.setText(current.isEmpty() ? spoken : current + " " + spoken);
+                chatVoiceInput.setSelection(chatVoiceInput.getText().length());
+            } else if (spoken.isEmpty()) {
+                Toast.makeText(this, "Não ouvi nada. Toque no microfone e fale de novo.",
+                        Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        if (requestCode == REQ_CHAT_GALLERY && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            // Foto da galeria no bate-papo: registrada como foto enviada;
+            // arquivo cruza quando o armazenamento gratuito estiver ligado.
+            String owner = conversationOwner == null || conversationOwner.isEmpty()
+                    ? "Criador MV" : conversationOwner;
+            if (conversationUid == null || conversationUid.isEmpty()) {
+                VideoStore.addLocalMessage(this, owner, "📷 Foto da galeria");
+                show("conversation");
+            } else {
+                RealMessages.send(conversationUid, "📷 Foto da galeria",
+                        new RealMessages.SendCallback() {
+                            @Override public void onSuccess(
+                                    RealMessages.Message message) {
+                                Toast.makeText(MainActivity.this,
+                                        "Foto registrada na conversa.",
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                            @Override public void onError(String message) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+            }
+            return;
+        }
+        if (requestCode == REQ_PHOTO && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            VideoStore.prefs(this).edit().putString("profile_photo", uri.toString()).apply();
+            Toast.makeText(this, "Foto do perfil salva.", Toast.LENGTH_SHORT).show();
+            show(localProfileReady() ? "profile" : "complete_profile");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (requestCode == REQ_CONTACTS) {
+            if (granted) {
+                showAgendaContacts = true;
+                show("friends");
+            } else {
+                Toast.makeText(this, "Sem acesso à agenda, você ainda pode convidar pelo WhatsApp ou procurar pelo @.", Toast.LENGTH_LONG).show();
+                show("friends");
+            }
+        } else if (requestCode == REQ_QR_CAMERA) {
+            Toast.makeText(this, granted
+                    ? "Câmera liberada. O leitor de QR liga junto com o servidor."
+                    : "Sem câmera, o restante do Via Láxia continua funcionando.", Toast.LENGTH_LONG).show();
+            show("qr");
+        } else if (requestCode == REQ_AUDIO) {
+            if (!granted) Toast.makeText(this, "Sem permissão de áudio, o Player não lista as músicas do aparelho.", Toast.LENGTH_LONG).show();
+            show("player");
+        } else if (requestCode == REQ_PERMISSION) {
+            if (!granted) Toast.makeText(this, "Permissão não liberada. O Via Láxia continua funcionando nas outras partes.", Toast.LENGTH_LONG).show();
+            show(section);
+        }
+    }
+
+    private void loadThumbnail(ImageView image, Uri uri) {
+        new Thread(() -> {
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            try {
+                retriever.setDataSource(this, uri);
+                Bitmap bitmap = retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                if (bitmap != null) runOnUiThread(() -> image.setImageBitmap(bitmap));
+            } catch (Exception ignored) {
+            } finally {
+                try { retriever.release(); } catch (Exception ignored) {}
+            }
+        }).start();
+    }
+
+    private LinearLayout card() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.bg_card);
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, dp(14), 0, 0);
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    private void addTitle(String value) {
+        TextView title = text(value, "#FFFFFF", 28, true);
+        title.setPadding(0, dp(18), 0, dp(4));
+        content.addView(title);
+    }
+
+    private void addSectionTitle(String value) {
+        TextView title = text(value, "#FFFFFF", 22, true);
+        title.setPadding(0, dp(24), 0, dp(8));
+        content.addView(title);
+    }
+
+    private void addText(String value, String color, int size) {
+        content.addView(text(value, color, size, false));
+    }
+
+    private TextView text(String value, String color, int size, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextColor(Color.parseColor(color));
+        view.setTextSize(size);
+        if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        view.setLineSpacing(0, 1.12f);
+        return view;
+    }
+
+    private EditText input(String hint, String value) {
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setText(value);
+        input.setSingleLine(true);
+        input.setTextColor(Color.rgb(17, 17, 24));
+        input.setHintTextColor(Color.rgb(119, 119, 119));
+        input.setBackgroundResource(R.drawable.bg_input);
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, dp(10), 0, 0);
+        input.setLayoutParams(params);
+        return input;
+    }
+
+    private Button button(String label, boolean primary) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(17);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setTextColor(primary ? Color.WHITE : Color.rgb(6, 35, 31));
+        button.setBackgroundResource(primary ? R.drawable.bg_button_red : R.drawable.bg_button_aqua);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
+        params.setMargins(0, dp(14), 0, 0);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private String clean(EditText input, String fallback) {
+        String value = input.getText().toString().trim();
+        return value.isEmpty() ? fallback : value;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}

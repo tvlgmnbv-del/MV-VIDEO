@@ -1,0 +1,341 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fitsSystemWindows="true"
+    android:background="#0B0B10"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Postar vídeo"
+            android:textColor="#FFFFFF"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Escolha da galeria ou grave com a câmera. Ao publicar, o vídeo vai para análise e os dados públicos são registrados no servidor. O arquivo fica neste aparelho até ligar o armazenamento gratuito, então outra conta só assiste depois de aprovado e com o arquivo no armazenamento."
+            android:textColor="#CFCFD8"
+            android:textSize="16sp" />
+
+        <FrameLayout
+            android:id="@+id/preview_frame"
+            android:layout_width="match_parent"
+            android:layout_height="360dp"
+            android:layout_marginTop="18dp"
+            android:background="#000000"
+            android:padding="0dp">
+
+            <ImageView
+                android:id="@+id/preview_image"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_video_placeholder"
+                android:contentDescription="Prévia do vídeo"
+                android:scaleType="centerCrop" />
+
+            <TextView
+                android:id="@+id/effect_brows"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_marginTop="70dp"
+                android:text="〰️  〰️"
+                android:textColor="#3E2723"
+                android:textSize="34sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/effect_lips"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:layout_marginTop="90dp"
+                android:text="👄"
+                android:textSize="54sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/effect_mask"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_marginTop="46dp"
+                android:text="🎭"
+                android:textSize="84sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/effect_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|start"
+                android:layout_margin="10dp"
+                android:background="@drawable/bg_seal"
+                android:paddingStart="10dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="5dp"
+                android:text="✓ Via Láxia verificado"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/selected_video_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Nenhum vídeo escolhido ainda."
+            android:textColor="#7FFFD4"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/choose_gallery"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_button_aqua"
+            android:text="Escolher vídeo da galeria"
+            android:textAllCaps="false"
+            android:textColor="#06231F"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/open_camera"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_button_red"
+            android:text="Gravar com a câmera"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:text="Efeitos na prévia (simples, sem fingir editor profissional): luz, zoom, fundo, sobrancelha e batom. O efeito escolhido fica registrado junto do vídeo; ainda não é gravado dentro do arquivo."
+            android:textColor="#CFCFD8"
+            android:textSize="15sp" />
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button android:id="@+id/fx_light_clear" android:layout_width="wrap_content" android:layout_height="48dp" android:background="@drawable/bg_button_aqua" android:text="☀️ Luz clara" android:textAllCaps="false" android:textColor="#06231F" />
+                <Button android:id="@+id/fx_light_yellow" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/bg_button_aqua" android:text="🟡 Luz amarela" android:textAllCaps="false" android:textColor="#06231F" />
+                <Button android:id="@+id/fx_light_green" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/bg_button_aqua" android:text="🟢 Luz verde" android:textAllCaps="false" android:textColor="#06231F" />
+                <Button android:id="@+id/fx_light_none" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/bg_card" android:text="Sem luz" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button android:id="@+id/fx_zoom_in" android:layout_width="wrap_content" android:layout_height="48dp" android:background="@drawable/bg_button_aqua" android:text="🔍 Aproximar" android:textAllCaps="false" android:textColor="#06231F" />
+                <Button android:id="@+id/fx_zoom_out" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/bg_button_aqua" android:text="🔭 Afastar" android:textAllCaps="false" android:textColor="#06231F" />
+                <Button android:id="@+id/fx_bg" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/bg_button_aqua" android:text="🖼️ Alterar fundo" android:textAllCaps="false" android:textColor="#06231F" />
+                <Button android:id="@+id/fx_brows" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/bg_button_aqua" android:text="〰️ Sobrancelha" android:textAllCaps="false" android:textColor="#06231F" />
+                <Button android:id="@+id/fx_mask" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/bg_button_aqua" android:text="🎭 Máscara" android:textAllCaps="false" android:textColor="#06231F" />
+                <Button android:id="@+id/fx_lips" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/bg_button_aqua" android:text="💄 Batom" android:textAllCaps="false" android:textColor="#06231F" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <Button
+            android:id="@+id/choose_music"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_button_aqua"
+            android:text="🎵 Adicionar música do aparelho"
+            android:textAllCaps="false"
+            android:textColor="#06231F"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/music_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Música só do próprio aparelho, tocando na prévia e registrada junto do vídeo. Use só música sua ou com licença: direitos autorais são responsabilidade de quem publica."
+            android:textColor="#CFCFD8"
+            android:textSize="14sp" />
+
+        <EditText
+            android:id="@+id/montage_name"
+            android:layout_width="match_parent"
+            android:layout_height="58dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_input"
+            android:hint="Montagem: escrever nome na foto/vídeo"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:singleLine="true"
+            android:textColor="#111118"
+            android:textColorHint="#777777"
+            android:visibility="gone" />
+
+        <EditText
+            android:id="@+id/montage_location"
+            android:layout_width="match_parent"
+            android:layout_height="58dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_input"
+            android:hint="Montagem: localização (cidade/bairro, opcional)"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:singleLine="true"
+            android:textColor="#111118"
+            android:textColorHint="#777777"
+            android:visibility="gone" />
+
+        <EditText
+            android:id="@+id/video_title"
+            android:layout_width="match_parent"
+            android:layout_height="58dp"
+            android:layout_marginTop="18dp"
+            android:background="@drawable/bg_input"
+            android:hint="Título do vídeo"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:singleLine="true"
+            android:textColor="#111118"
+            android:textColorHint="#777777" />
+
+        <EditText
+            android:id="@+id/video_caption"
+            android:layout_width="match_parent"
+            android:layout_height="110dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_input"
+            android:gravity="top"
+            android:hint="Legenda do vídeo"
+            android:padding="16dp"
+            android:textColor="#111118"
+            android:textColorHint="#777777" />
+
+        <EditText
+            android:id="@+id/video_category"
+            android:layout_width="match_parent"
+            android:layout_height="58dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_input"
+            android:hint="Categoria: Alegria, Tristeza, Comédia ou Aprenda a fazer"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:singleLine="true"
+            android:textColor="#111118"
+            android:textColorHint="#777777" />
+
+        <Switch
+            android:id="@+id/allow_download"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="14dp"
+            android:checked="true"
+            android:text="Permitir baixar o vídeo"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp" />
+
+        <Switch
+            android:id="@+id/ai_content"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Vídeo gerado por IA"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp" />
+
+        <Switch
+            android:id="@+id/allow_audio_download"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:checked="true"
+            android:text="Permitir baixar o áudio"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp" />
+
+        <Switch
+            android:id="@+id/allow_video_only_download"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Permitir baixar só o vídeo"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp" />
+
+        <Switch
+            android:id="@+id/ai_interference"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Contém interferência de IA"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp" />
+
+        <Switch
+            android:id="@+id/violates_guidelines"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Viola as diretrizes"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp" />
+
+        <Switch
+            android:id="@+id/forbid_share"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Proibido encaminhar este vídeo"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp" />
+
+        <Switch
+            android:id="@+id/forbid_comments"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Proibido comentar este vídeo"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp" />
+
+        <Button
+            android:id="@+id/publish_video"
+            android:layout_width="match_parent"
+            android:layout_height="60dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_button_pine"
+            android:text="Publicar no Via Láxia"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</ScrollView>

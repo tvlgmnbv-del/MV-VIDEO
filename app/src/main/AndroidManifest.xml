@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <application
+        android:name=".MvVideoApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MVVideo"
+        android:usesCleartextTraffic="false">
+
+        <!-- Coleta automática desligada até ativar contas/notificações com consentimento. -->
+        <meta-data
+            android:name="firebase_data_collection_default_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Link de perfil compartilhado: vialaxia://perfil/@nome -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vialaxia" android:host="perfil" />
+                <data android:scheme="vialike" android:host="perfil" />
+                <data android:scheme="vialaxia" android:host="profile" />
+                <data android:scheme="vialike" android:host="profile" />
+            </intent-filter>
+            <!-- Link de entrada por e-mail do Firebase Auth. O link que
+                 chega no e-mail usa /__/auth/action; sem esse caminho o
+                 Android abria o navegador em vez do Via Láxia. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https"
+                    android:host="mv-video-d3ed0.firebaseapp.com"
+                    android:pathPrefix="/vialaxia-login" />
+                <data android:scheme="https"
+                    android:host="mv-video-d3ed0.firebaseapp.com"
+                    android:pathPrefix="/__/auth/action" />
+                <data android:scheme="https"
+                    android:host="mv-video-d3ed0.firebaseapp.com"
+                    android:pathPrefix="/__/auth/links" />
+                <data android:scheme="https"
+                    android:host="mv-video-d3ed0.web.app"
+                    android:pathPrefix="/vialaxia-login" />
+                <data android:scheme="https"
+                    android:host="mv-video-d3ed0.web.app"
+                    android:pathPrefix="/__/auth/action" />
+                <data android:scheme="https"
+                    android:host="mv-video-d3ed0.web.app"
+                    android:pathPrefix="/__/auth/links" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".FaceVerificationActivity"
+            android:exported="false"
+            android:label="Verificação facial"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name=".PostVideoActivity"
+            android:exported="false"
+            android:label="Postar vídeo"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name=".LiveActivity"
+            android:exported="false"
+            android:label="Fazer live"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:label="Assistir vídeo"
+            android:screenOrientation="portrait" />
+    </application>
+</manifest>

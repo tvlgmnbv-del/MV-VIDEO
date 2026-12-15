@@ -1,0 +1,82 @@
+rules_version = '2';
+
+// Regras fechadas do MV Vídeo. Publicar no Storage do projeto MV VIDEO
+// antes de enviar arquivos. Por padrão, tudo é negado.
+// A leitura de vídeo de outra pessoa confere o documento no Firestore:
+// só vídeo público e aprovado, e sem bloqueio entre as contas.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function blockedBetween(firstUid, secondUid) {
+      return firstUid != secondUid
+        && (firestore.exists(/databases/(default)/documents/users/$(firstUid)/blocked/$(secondUid))
+            || firestore.exists(/databases/(default)/documents/users/$(secondUid)/blocked/$(firstUid)));
+    }
+
+    function publicApprovedVideo(uid, videoId) {
+      return firestore.exists(/databases/(default)/documents/videos/$(videoId))
+        && firestore.get(/databases/(default)/documents/videos/$(videoId)).data.ownerUid == uid
+        && firestore.get(/databases/(default)/documents/videos/$(videoId)).data.visibility == 'public'
+        && firestore.get(/databases/(default)/documents/videos/$(videoId)).data.status == 'approved'
+        && !blockedBetween(request.auth.uid, uid);
+    }
+
+    // Foto da verificação facial: área PRIVADA do dono, nunca pública e
+    // nunca foto de perfil. O cliente só envia/atualiza a própria foto
+    // (JPEG pequeno); leitura pelo aplicativo é negada para todo mundo,
+    // inclusive o dono. Quem lê e compara contas duplicadas é somente o
+    // servidor/serviço facial (Admin SDK, que não passa por estas regras).
+    match /users/{uid}/private/face/{fileName} {
+      allow read: if false;
+      allow create, update: if isOwner(uid)
+        && fileName == 'verification.jpg'
+        && request.resource.size < 2 * 1024 * 1024
+        && request.resource.contentType == 'image/jpeg'
+        && request.resource.metadata.keys().hasOnly(['purpose', 'consentAt'])
+        && request.resource.metadata.purpose == 'face_verification'
+        && request.resource.metadata.consentAt.matches('^[0-9]+$');
+      allow delete: if isOwner(uid) && fileName == 'verification.jpg';
+    }
+
+    // Foto de perfil: contas conectadas leem (sem bloqueio); só o dono escreve.
+    match /users/{uid}/profile/{fileName} {
+      allow read: if isOwner(uid);
+      allow read: if signedIn() && !blockedBetween(request.auth.uid, uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if isOwner(uid);
+    }
+
+    // Arquivo do vídeo: dono sempre; outras contas só se público e aprovado.
+    match /videos/{uid}/{videoId}/{fileName} {
+      allow read: if isOwner(uid);
+      allow read: if signedIn() && publicApprovedVideo(uid, videoId);
+      allow create, update: if isOwner(uid)
+        && request.resource.size < 200 * 1024 * 1024
+        && request.resource.contentType.matches('video/.*');
+      allow delete: if isOwner(uid);
+    }
+
+    // Capa/miniatura do vídeo, com a mesma regra de leitura do vídeo.
+    match /videos/{uid}/{videoId}/thumb/{fileName} {
+      allow read: if isOwner(uid);
+      allow read: if signedIn() && publicApprovedVideo(uid, videoId);
+      allow create, update: if isOwner(uid)
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if isOwner(uid);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "819591083381",
+    "project_id": "mv-video-d3ed0",
+    "storage_bucket": "mv-video-d3ed0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:819591083381:android:d9dc9cb9b952e7e7100f3c",
+        "android_client_info": {
+          "package_name": "com.mvvideo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDQnQr-bDelpaHVRTK2WPEpWls9n4IA9Kk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:819591083381:android:2facb49af3a4cfe9100f3c",
+        "android_client_info": {
+          "package_name": "com.mvvideo.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDQnQr-bDelpaHVRTK2WPEpWls9n4IA9Kk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,349 @@
+package com.mvvideo.app;
+
+import android.content.Context;
+
+import com.google.firebase.firestore.DocumentSnapshot;
+import com.google.firebase.firestore.FirebaseFirestoreException;
+import com.google.firebase.firestore.Query;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Vídeos publicados: metadados públicos no Firestore (videos/{videoId}).
+ *
+ * Ao publicar, o aplicativo registra dono, título, legenda, categoria,
+ * permissão de baixar, marca de IA e status "pending_review" (análise).
+ * Sem bloqueio conhecido, depois de 1 minuto o dono libera o vídeo
+ * (status "approved") conforme a regra nova do Firestore. Isso NÃO é
+ * análise automática de imagem: nudez/conteúdo sexual continua proibido
+ * e é retirado por denúncia/moderação, com suspensão de 7 dias.
+ * O ARQUIVO do vídeo ainda depende do armazenamento gratuito sem cartão
+ * (docs/VIDEO_STORAGE.md): até ele ser ligado, o arquivo fica neste
+ * aparelho, storageStatus fica "pending_storage" e playbackUrl vazio.
+ * Outra conta só assiste depois de o vídeo ser aprovado na análise E o
+ * arquivo estar no armazenamento — o aplicativo avisa isso sem fingir.
+ */
+final class RemoteVideos {
+    interface RegisterCallback {
+        void onRegistered(String message);
+        void onPending(String message);
+    }
+
+    interface FetchCallback {
+        void onResult(List<VideoStore.VideoItem> videos);
+        void onError(String message);
+    }
+
+    private RemoteVideos() {}
+
+    /** Registra os metadados do vídeo publicado, se ainda não existirem. */
+    static void registerPublished(Context context, VideoStore.VideoItem item,
+                                  RegisterCallback callback) {
+        if (item == null || item.draft) {
+            callback.onPending("Rascunho fica só neste aparelho.");
+            return;
+        }
+        if (!AccountSync.isSignedIn()) {
+            callback.onPending("Vídeo salvo neste aparelho. Entre na sua conta para "
+                    + "registrar a publicação no servidor.");
+            return;
+        }
+        String uid = AccountSync.currentUid();
+        String ownerName = VideoStore.prefs(context).getString("profile_name", "Meu perfil");
+        String ownerUsername = ProfileStore.normalizeUsername(
+                VideoStore.prefs(context).getString("profile_username", ""));
+        String storagePath = "videos/" + uid + "/" + item.id + "/video.mp4";
+        java.util.Map<String, Object> payload = FirebaseBackend.videoPayload(
+                uid, ownerName, ownerUsername, item.title, item.caption,
+                item.category == null || item.category.isEmpty() ? "Alegria" : item.category,
+                storagePath, true, item.allowDownload, item.aiContent);
+        payload.put("allowAudioDownload", item.allowAudioDownload);
+        payload.put("allowVideoOnlyDownload", item.allowVideoOnlyDownload);
+        payload.put("aiInterference", item.aiInterference);
+        payload.put("forbidShare", item.forbidShare);
+        payload.put("forbidComments", item.forbidComments);
+        // Grava direto, sem get antes: vídeo ainda não registrado
+        // voltava PERMISSION_DENIED nas regras antigas (documento
+        // inexistente) e nunca era criado. Se já existir aprovado,
+        // a gravação é recusada e confirmamos pela leitura.
+        FirebaseBackend.videoDocument(item.id).set(payload)
+                .addOnSuccessListener(unused -> {
+                    VideoStore.updateSyncState(context, item.id, "synced");
+                    callback.onRegistered(
+                        "Vídeo registrado no servidor, em análise por no máximo "
+                                + "1 minuto. Sem bloqueio conhecido, depois ele aparece "
+                                + "publicado no perfil/feed. O arquivo ainda fica neste "
+                                + "aparelho até ligar o armazenamento gratuito sem cartão; "
+                                + "outra conta vê a publicação, mas só assiste ao arquivo "
+                                + "quando ele estiver no armazenamento.");
+                })
+                .addOnFailureListener(e -> {
+                    // Regras antigas ainda não aceitam as chavinhas novas:
+                    // tenta de novo sem elas, sem travar a publicação.
+                    if (payload.containsKey("allowAudioDownload")) {
+                        payload.remove("allowAudioDownload");
+                        payload.remove("allowVideoOnlyDownload");
+                        payload.remove("aiInterference");
+                        payload.remove("forbidShare");
+                        payload.remove("forbidComments");
+                        FirebaseBackend.videoDocument(item.id).set(payload)
+                            .addOnSuccessListener(unused2 -> {
+                                VideoStore.updateSyncState(context, item.id, "synced");
+                                callback.onRegistered("Vídeo registrado no servidor, "
+                                        + "em análise por no máximo 1 minuto.");
+                            })
+                            .addOnFailureListener(e2 ->
+                                callback.onPending(pendingMessage(e2)));
+                        return;
+                    }
+                    FirebaseBackend.videoDocument(item.id).get()
+                        .addOnSuccessListener(existing -> {
+                            if (existing.exists()) {
+                                VideoStore.updateSyncState(context, item.id, "synced");
+                                callback.onRegistered("Vídeo já registrado no servidor. "
+                                        + "Sem bloqueio conhecido, libera em até 1 minuto. "
+                                        + "O arquivo ainda fica neste aparelho até ligar o "
+                                        + "armazenamento gratuito.");
+                            } else {
+                                callback.onPending(pendingMessage(e));
+                            }
+                        })
+                        .addOnFailureListener(ignored ->
+                                callback.onPending(pendingMessage(e)));
+                });
+    }
+
+    /** Registra de novo e libera os vídeos próprios que já passaram de 1 minuto. */
+    static void registerPendingLocal(Context context) {
+        if (!AccountSync.isSignedIn()) return;
+        releaseDueRemote(null);
+        for (VideoStore.VideoItem item : VideoStore.loadForAccount(context, AccountSync.currentUid(), false)) {
+            if (!item.own || item.draft) continue;
+            if (!"pending_review".equals(item.status)) continue;
+            registerPublished(context, item, new RegisterCallback() {
+                @Override public void onRegistered(String message) {
+                    releaseIfDue(context, item);
+                }
+                @Override public void onPending(String message) {}
+            });
+        }
+    }
+
+    /**
+     * Libera após 1 minuto se não houver bloqueio conhecido neste aparelho.
+     * A regra nova do Firestore também exige 60 segundos no servidor e
+     * conta sem banimento/suspensão registrada em moderation/{uid}.
+     * Sem a regra nova publicada, o Firestore recusa e o vídeo continua
+     * em análise, sem fingir que publicou.
+     */
+    static void releaseIfDue(Context context, VideoStore.VideoItem item) {
+        if (item == null || item.draft || !AccountSync.isSignedIn()) return;
+        if (!"pending_review".equals(item.status)) return;
+        if (ModerationStore.isSuspended(context) || ModerationStore.isBannedLocally(context)) {
+            return;
+        }
+        long age = System.currentTimeMillis() - item.createdAt;
+        if (age < 61_000L) return;
+        java.util.Map<String, Object> update = new java.util.HashMap<>();
+        update.put("status", "approved");
+        update.put("updatedAt", com.google.firebase.firestore.FieldValue.serverTimestamp());
+        FirebaseBackend.videoDocument(item.id).update(update)
+                .addOnSuccessListener(ignored -> {
+                    VideoStore.updateStatus(context, item.id, "approved");
+                    VideoStore.updateSyncState(context, item.id, "synced");
+                })
+                .addOnFailureListener(error -> {
+                    // Regra nova ainda não publicada ou bloqueio no servidor:
+                    // continua em análise e tenta de novo ao abrir/voltar.
+                });
+    }
+
+    /**
+     * Libera vídeos públicos em análise há mais de 1 minuto, mesmo se o
+     * dono trocou de conta logo depois de publicar. A regra nova permite
+     * a qualquer conta logada só virar pending_review -> approved depois
+     * de 60s, sem banimento/suspensão do dono; nenhum outro campo muda.
+     */
+    static void releaseDueRemote(String ownerUid) {
+        if (!AccountSync.isSignedIn()) return;
+        com.google.firebase.firestore.Query query = FirebaseBackend.videosCollection()
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("status", "pending_review");
+        if (ownerUid != null && !ownerUid.isEmpty()) {
+            query = query.whereEqualTo("ownerUid", ownerUid);
+        }
+        query.limit(50).get()
+                .addOnSuccessListener(snapshot -> {
+                    long now = System.currentTimeMillis();
+                    for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                        com.google.firebase.Timestamp ts = doc.getTimestamp("createdAt");
+                        if (ts == null || now - ts.toDate().getTime() < 61_000L) continue;
+                        java.util.Map<String, Object> update = new java.util.HashMap<>();
+                        update.put("status", "approved");
+                        update.put("updatedAt",
+                                com.google.firebase.firestore.FieldValue.serverTimestamp());
+                        doc.getReference().update(update);
+                    }
+                })
+                .addOnFailureListener(ignored -> {});
+    }
+
+    /** Vídeos públicos aprovados do servidor, para o feed de outra conta. */
+    static void fetchApproved(FetchCallback callback) {
+        if (!AccountSync.isSignedIn()) {
+            callback.onError("Entre na sua conta para ver vídeos de outras pessoas.");
+            return;
+        }
+        releaseDueRemote(null);
+        fetchApprovedQuery(null, callback);
+    }
+
+    private static void fetchApprovedQuery(String ownerUid, FetchCallback callback) {
+        com.google.firebase.firestore.Query query = FirebaseBackend.videosCollection()
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("status", "approved");
+        if (ownerUid != null && !ownerUid.isEmpty()) {
+            query = query.whereEqualTo("ownerUid", ownerUid);
+        }
+        query.limit(50).get()
+                .addOnSuccessListener(snapshot -> {
+                    List<VideoStore.VideoItem> videos = new ArrayList<>();
+                    for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                        VideoStore.VideoItem video = fromDocument(doc);
+                        if (video != null) videos.add(video);
+                    }
+                    // Em análise há mais de 1 minuto entra como publicado
+                    // mesmo se a liberação ainda está a caminho.
+                    fetchDuePending(ownerUid, videos, callback);
+                })
+                .addOnFailureListener(e -> fetchDuePending(ownerUid,
+                        new ArrayList<>(), callback));
+    }
+
+    private static void fetchDuePending(String ownerUid,
+                                        List<VideoStore.VideoItem> videos,
+                                        FetchCallback callback) {
+        com.google.firebase.firestore.Query query = FirebaseBackend.videosCollection()
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("status", "pending_review");
+        if (ownerUid != null && !ownerUid.isEmpty()) {
+            query = query.whereEqualTo("ownerUid", ownerUid);
+        }
+        query.limit(50).get()
+                .addOnSuccessListener(snapshot -> {
+                    long now = System.currentTimeMillis();
+                    java.util.Set<String> seen = new java.util.HashSet<>();
+                    for (VideoStore.VideoItem v : videos) seen.add(v.id);
+                    for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                        com.google.firebase.Timestamp ts = doc.getTimestamp("createdAt");
+                        if (ts == null || now - ts.toDate().getTime() < 61_000L) continue;
+                        VideoStore.VideoItem video = fromDocument(doc);
+                        if (video != null && seen.add(video.id)) {
+                            video.status = "approved";
+                            videos.add(video);
+                        }
+                    }
+                    videos.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
+                    callback.onResult(videos);
+                })
+                .addOnFailureListener(e -> {
+                    videos.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
+                    if (videos.isEmpty()) callback.onError(friendlyFetchError(e));
+                    else callback.onResult(videos);
+                });
+    }
+
+    /** Vídeos públicos aprovados de um dono, para o perfil dele. */
+    static void fetchApprovedByOwner(String ownerUid, FetchCallback callback) {
+        if (!AccountSync.isSignedIn() || ownerUid == null || ownerUid.isEmpty()) {
+            callback.onResult(new ArrayList<>());
+            return;
+        }
+        releaseDueRemote(ownerUid);
+        fetchApprovedQuery(ownerUid, callback);
+    }
+
+    private static VideoStore.VideoItem fromDocument(DocumentSnapshot doc) {
+        if (doc == null || !doc.exists()) return null;
+        String ownerUid = text(doc, "ownerUid");
+        String ownerName = text(doc, "ownerName");
+        if (ownerName.isEmpty()) ownerName = "Criador Via Láxia";
+        String playbackUrl = text(doc, "playbackUrl");
+        if (!playbackUrl.startsWith("https://")) playbackUrl = "";
+        long createdAt = 0;
+        com.google.firebase.Timestamp timestamp = doc.getTimestamp("createdAt");
+        if (timestamp != null) createdAt = timestamp.toDate().getTime();
+        VideoStore.VideoItem video = new VideoStore.VideoItem(
+                doc.getId(), playbackUrl,
+                text(doc, "title").isEmpty() || "Vídeo sem título".equals(text(doc, "title"))
+                        ? ownerName : text(doc, "title"),
+                text(doc, "caption"), false, createdAt,
+                ownerName, "", ownerUid.equals(AccountSync.currentUid()),
+                Boolean.TRUE.equals(doc.getBoolean("allowDownload")),
+                Boolean.TRUE.equals(doc.getBoolean("generatedByAi")),
+                (int) Math.min(Integer.MAX_VALUE, number(doc, "likeCount")),
+                (int) Math.min(Integer.MAX_VALUE, number(doc, "commentCount")),
+                (int) Math.min(Integer.MAX_VALUE, number(doc, "viewCount")));
+        Boolean audio = doc.getBoolean("allowAudioDownload");
+        video.allowAudioDownload = audio != null ? audio : video.allowDownload;
+        video.allowVideoOnlyDownload = Boolean.TRUE.equals(doc.getBoolean("allowVideoOnlyDownload"));
+        video.aiInterference = Boolean.TRUE.equals(doc.getBoolean("aiInterference"));
+        video.forbidShare = Boolean.TRUE.equals(doc.getBoolean("forbidShare"));
+        video.forbidComments = Boolean.TRUE.equals(doc.getBoolean("forbidComments"));
+        video.ownerId = ownerUid;
+        video.ownerUsername = ProfileStore.normalizeUsername(text(doc, "ownerUsername"));
+        video.remote = true;
+        video.filePending = playbackUrl.isEmpty();
+        video.status = text(doc, "status");
+        String category = text(doc, "category");
+        if (!category.isEmpty()) video.category = category;
+        String coverIcon = text(doc, "coverIcon");
+        if (!coverIcon.isEmpty()) video.coverIcon = coverIcon;
+        Long coverColor = doc.getLong("coverColor");
+        if (coverColor != null && coverColor != 0) video.coverColor = coverColor.intValue();
+        return video;
+    }
+
+    private static String text(DocumentSnapshot doc, String field) {
+        String value = doc.getString(field);
+        return value == null ? "" : value.trim();
+    }
+
+    private static long number(DocumentSnapshot doc, String field) {
+        Long value = doc.getLong(field);
+        return value == null ? 0 : Math.max(0, value);
+    }
+
+    private static String pendingMessage(Exception e) {
+        if (isPermissionDenied(e)) {
+            return "Vídeo salvo neste aparelho, em análise local. O registro no servidor "
+                    + "ainda não foi feito: as regras do Firestore precisam ser publicadas "
+                    + "no Firebase. Outra conta ainda não consegue assistir.";
+        }
+        return "Vídeo salvo neste aparelho, em análise local. Não deu para registrar no "
+                + "servidor agora; outra conta ainda não consegue assistir.";
+    }
+
+    static String friendlyFetchError(Exception e) {
+        if (isPermissionDenied(e)) {
+            return "Vídeos de outras pessoas ainda não estão ativos: as regras do "
+                    + "Firestore precisam ser publicadas no Firebase.";
+        }
+        if (e instanceof FirebaseFirestoreException
+                && ((FirebaseFirestoreException) e).getCode()
+                        == FirebaseFirestoreException.Code.UNAVAILABLE) {
+            return "Sem internet para buscar vídeos de outras pessoas agora.";
+        }
+        return "Não deu para buscar vídeos de outras pessoas agora.";
+    }
+
+    private static boolean isPermissionDenied(Exception e) {
+        if (e instanceof FirebaseFirestoreException
+                && ((FirebaseFirestoreException) e).getCode()
+                        == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            return true;
+        }
+        return e != null && String.valueOf(e.getMessage()).contains("PERMISSION_DENIED");
+    }
+}

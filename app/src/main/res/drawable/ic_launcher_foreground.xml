@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Câmera verde comprida/deitada sobre fundo marrom escuro. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#1E7A46" android:pathData="M28,38h34l10,10h14a6,6 0,0 1,6 6v22a6,6 0,0 1,-6 6H22a6,6 0,0 1,-6 -6V44a6,6 0,0 1,6 -6h6z"/>
+    <path android:fillColor="#35A05E" android:pathData="M22,44h64v32H22z"/>
+    <path android:fillColor="#145A32" android:pathData="M36,30h20v8H36z"/>
+    <path android:fillColor="#0E3B21" android:pathData="M54,48m-13,0a13,13 0,1 1,26 0a13,13 0,1 1,-26 0"/>
+    <path android:fillColor="#A9D6E8" android:pathData="M54,53m-8,0a8,8 0,1 1,16 0a8,8 0,1 1,-16 0"/>
+    <path android:fillColor="#F5E9DC" android:pathData="M50,56m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0"/>
+    <path android:fillColor="#D9C2A3" android:pathData="M80,50m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0"/>
+</vector>

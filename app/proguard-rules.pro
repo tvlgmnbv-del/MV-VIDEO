@@ -1,0 +1,1 @@
+# MV Vídeo - regras iniciais

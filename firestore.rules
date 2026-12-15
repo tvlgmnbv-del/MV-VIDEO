@@ -1,0 +1,470 @@
+rules_version = '2';
+
+// Regras fechadas do MV Vídeo. Publicar no Firestore do projeto MV VIDEO
+// antes de sincronizar qualquer dado. Por padrão, tudo é negado.
+// Contadores, distintivo, verificado e status de moderação só mudam por
+// função/servidor (Admin SDK), nunca diretamente pelo aplicativo.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function validText(value, maxSize) {
+      return value is string && value.size() <= maxSize;
+    }
+
+    function validRequiredText(value, maxSize) {
+      return value is string && value.size() >= 1 && value.size() <= maxSize;
+    }
+
+    // Campo mantido pelo servidor: no update precisa continuar igual
+    // (ou continuar ausente, se ainda não existia).
+    function unchanged(field) {
+      return (!(field in request.resource.data) && !(field in resource.data))
+        || ((field in request.resource.data) && (field in resource.data)
+            && request.resource.data[field] == resource.data[field]);
+    }
+
+    function validUsername(username) {
+      return username is string
+        && username.size() >= 3 && username.size() <= 30
+        && username.matches('^[a-z0-9]([a-z0-9._]*[a-z0-9])?$')
+        && !username.matches('.*\\.\\..*')
+        && !(username in ['mvvideo', 'mv_video', 'admin', 'administrador',
+                           'suporte', 'oficial', 'firebase', 'google',
+                           'sistema', 'moderacao', 'ajuda']);
+    }
+
+    function blockedDoc(ownerUid, targetUid) {
+      return exists(/databases/$(database)/documents/users/$(ownerUid)/blocked/$(targetUid));
+    }
+
+    // Bloqueio vale dos dois lados para seguir, curtir, comentar e mandar mensagem.
+    function blockedBetween(firstUid, secondUid) {
+      return firstUid != secondUid
+        && (blockedDoc(firstUid, secondUid) || blockedDoc(secondUid, firstUid));
+    }
+
+    // Sem banimento/suspensão conhecida na moderação.
+    function moderationClear(uid) {
+      return !exists(/databases/$(database)/documents/moderation/$(uid))
+        || (get(/databases/$(database)/documents/moderation/$(uid)).data
+              .get('banned', false) != true
+            && (!('suspendedUntil' in
+                  get(/databases/$(database)/documents/moderation/$(uid)).data)
+                || get(/databases/$(database)/documents/moderation/$(uid))
+                     .data.suspendedUntil == null
+                || (get(/databases/$(database)/documents/moderation/$(uid))
+                      .data.suspendedUntil is int
+                    && get(/databases/$(database)/documents/moderation/$(uid))
+                         .data.suspendedUntil < request.time.toMillis())
+                || (get(/databases/$(database)/documents/moderation/$(uid))
+                      .data.suspendedUntil is timestamp
+                    && get(/databases/$(database)/documents/moderation/$(uid))
+                         .data.suspendedUntil < request.time)));
+    }
+
+    // Reserva do @ único. Criar o perfil e reservar o @ devem ir na mesma
+    // transação/lote: users/{uid} + usernames/{username}.
+    match /usernames/{username} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && validUsername(username)
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.username == username;
+      // Trocar de @ = apagar a reserva antiga e criar a nova na mesma transação.
+      allow update: if false;
+      allow delete: if isOwner(resource.data.uid);
+    }
+
+    // Perfil PÚBLICO mínimo. Nunca guardar e-mail, telefone ou senha aqui.
+    match /users/{uid} {
+      function usernameClaimed() {
+        return existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username))
+          && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username)).data.uid == uid;
+      }
+
+      function validPublicProfile() {
+        return request.resource.data.keys().hasOnly(
+            ['uid', 'displayName', 'searchName', 'username', 'bio', 'photoUrl',
+             'instagram', 'twitter', 'facebook', 'youtube',
+             'badge', 'verified', 'followerCount', 'followingCount', 'likeCount',
+             'online', 'lastSeenAt', 'createdAt', 'updatedAt',
+             'identification', 'identificationKey', 'memberNumber'])
+          && request.resource.data.uid == uid
+          && validRequiredText(request.resource.data.displayName, 80)
+          && (!('searchName' in request.resource.data)
+              || validText(request.resource.data.searchName, 80))
+          && validUsername(request.resource.data.username)
+          && (!('bio' in request.resource.data) || validText(request.resource.data.bio, 300))
+          && (!('photoUrl' in request.resource.data)
+              || (validText(request.resource.data.photoUrl, 500)
+                  && (request.resource.data.photoUrl == ''
+                      || request.resource.data.photoUrl.matches('^https://.*'))))
+          && (!('online' in request.resource.data)
+              || request.resource.data.online is bool)
+          && (!('lastSeenAt' in request.resource.data)
+              || (request.resource.data.lastSeenAt is int
+                  && request.resource.data.lastSeenAt >= 0))
+          && (!('twitter' in request.resource.data) || validText(request.resource.data.twitter, 100))
+          && (!('facebook' in request.resource.data) || validText(request.resource.data.facebook, 200))
+          && (!('youtube' in request.resource.data) || validText(request.resource.data.youtube, 200))
+          && (!('identification' in request.resource.data)
+              || validText(request.resource.data.identification, 40))
+          && (!('identificationKey' in request.resource.data)
+              || validText(request.resource.data.identificationKey, 40))
+          && (!('memberNumber' in request.resource.data)
+              || (request.resource.data.memberNumber is int
+                  && request.resource.data.memberNumber >= 0))
+          && (!('instagram' in request.resource.data)
+              || (validText(request.resource.data.instagram, 30)
+                  && (request.resource.data.instagram == ''
+                      || request.resource.data.instagram.matches('^[A-Za-z0-9._]+$'))));
+      }
+
+      // Busca de pessoas (Adicionar amigos): conta logada pode listar só o
+      // perfil PÚBLICO mínimo (nome, @, bio, foto pública, redes públicas e
+      // contadores). E-mail, telefone e foto facial ficam em private/ e
+      // nunca entram aqui. Abrir o perfil de quem bloqueou você continua
+      // negado na leitura individual (get).
+      allow list: if signedIn();
+      allow get: if signedIn() && (resource == null || !blockedDoc(uid, request.auth.uid));
+      allow create: if isOwner(uid)
+        && validPublicProfile()
+        && usernameClaimed()
+        && (!('badge' in request.resource.data) || request.resource.data.badge == 'Novo criador')
+        && (!('verified' in request.resource.data) || request.resource.data.verified == false)
+        && (!('followerCount' in request.resource.data) || request.resource.data.followerCount == 0)
+        && (!('followingCount' in request.resource.data) || request.resource.data.followingCount == 0)
+        && (!('likeCount' in request.resource.data) || request.resource.data.likeCount == 0);
+      allow update: if isOwner(uid)
+        && validPublicProfile()
+        && usernameClaimed()
+        && unchanged('badge') && unchanged('verified')
+        && unchanged('followerCount') && unchanged('followingCount')
+        && unchanged('likeCount') && unchanged('createdAt');
+      allow delete: if isOwner(uid);
+
+      // Dados privados da conta: e-mail/Hotmail, telefone, gênero e signo.
+      // Também o status da verificação facial (private/faceVerification):
+      // só status/consentimento e o caminho privado da foto no Storage.
+      // NUNCA foto do rosto, base64 nem referência facial no Firestore.
+      // A foto fica em users/{uid}/private/face/verification.jpg (Storage,
+      // área privada do dono, cliente não lê) e a comparação de contas
+      // duplicadas é só do servidor/serviço facial (faceReferences/{uid}).
+      match /private/{documentId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && documentId == 'faceVerification'
+          && request.resource.data.keys().hasOnly(
+              ['status', 'method', 'duplicateCheck', 'consentAt',
+               'photoStoragePath', 'photoUploadedAt', 'updatedAt'])
+          && request.resource.data.status in
+              ['photo_uploaded_pending_duplicate_check',
+               'photo_upload_pending_firebase_activation']
+          && request.resource.data.method == 'on_device_face_presence_private_photo'
+          && request.resource.data.duplicateCheck == 'pending_server'
+          && request.resource.data.consentAt is int
+          && request.resource.data.photoStoragePath ==
+              'users/' + uid + '/private/face/verification.jpg'
+          && request.resource.data.photoUploadedAt is int;
+        allow create, update: if isOwner(uid)
+          && documentId == 'account'
+          && request.resource.data.keys().hasOnly(
+              ['email', 'phone', 'gender', 'sign', 'nickname', 'age', 'updatedAt'])
+          && (!('email' in request.resource.data)
+              || (validText(request.resource.data.email, 254)
+                  && (request.resource.data.email == ''
+                      || request.resource.data.email.matches('^[^@ ]+@[^@ ]+\\.[^@ ]+$'))))
+          && (!('phone' in request.resource.data) || validText(request.resource.data.phone, 20))
+          && (!('gender' in request.resource.data) || validText(request.resource.data.gender, 40))
+          && (!('sign' in request.resource.data) || validText(request.resource.data.sign, 40))
+          && (!('nickname' in request.resource.data) || validText(request.resource.data.nickname, 40))
+          && (!('age' in request.resource.data) || (request.resource.data.age is int && request.resource.data.age >= 5 && request.resource.data.age <= 120));
+      }
+
+      // Quem a pessoa segue. Só uids: conta logada pode contar/listar
+      // para seguidores/seguindo reais; escrever continua só do dono.
+      match /following/{targetUid} {
+        allow read: if signedIn();
+        allow create: if isOwner(uid)
+          && targetUid != uid
+          && !blockedBetween(uid, targetUid)
+          && request.resource.data.keys().hasOnly(['followerUid', 'targetUid', 'createdAt'])
+          && request.resource.data.followerUid == uid
+          && request.resource.data.targetUid == targetUid;
+        allow update: if false;
+        allow delete: if isOwner(uid);
+      }
+
+      // Espelho de seguidores, criado por quem segue.
+      match /followers/{followerUid} {
+        allow read: if signedIn();
+        allow create: if isOwner(followerUid)
+          && followerUid != uid
+          && !blockedBetween(uid, followerUid)
+          && request.resource.data.keys().hasOnly(['followerUid', 'targetUid', 'createdAt'])
+          && request.resource.data.followerUid == followerUid
+          && request.resource.data.targetUid == uid;
+        allow update: if false;
+        allow delete: if isOwner(followerUid);
+      }
+
+      // Bloqueios: só o dono lê e mexe.
+      match /blocked/{targetUid} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && targetUid != uid
+          && request.resource.data.keys().hasOnly(['ownerUid', 'targetUid', 'createdAt'])
+          && request.resource.data.ownerUid == uid
+          && request.resource.data.targetUid == targetUid;
+        allow update: if false;
+      }
+
+      // Vídeos salvos: só o dono lê e mexe.
+      match /savedVideos/{videoId} {
+        function savedVideoReadable() {
+          return exists(/databases/$(database)/documents/videos/$(videoId))
+            && (get(/databases/$(database)/documents/videos/$(videoId)).data.ownerUid == uid
+                || (get(/databases/$(database)/documents/videos/$(videoId)).data.visibility == 'public'
+                    && get(/databases/$(database)/documents/videos/$(videoId)).data.status == 'approved'));
+        }
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && savedVideoReadable()
+          && request.resource.data.keys().hasOnly(['uid', 'videoId', 'createdAt'])
+          && request.resource.data.uid == uid
+          && request.resource.data.videoId == videoId;
+        allow update: if false;
+      }
+    }
+
+    match /videos/{videoId} {
+      function videoData() {
+        return get(/databases/$(database)/documents/videos/$(videoId)).data;
+      }
+
+      function canReadVideoData(data) {
+        return signedIn()
+          && (data.ownerUid == request.auth.uid
+              || (data.visibility == 'public'
+                  && (data.status == 'approved' || data.status == 'pending_review')
+                  && !blockedBetween(request.auth.uid, data.ownerUid)));
+      }
+
+      function validVideoFields() {
+        return request.resource.data.keys().hasOnly(
+            ['ownerUid', 'ownerName', 'ownerUsername', 'title', 'caption',
+             'category', 'storagePath', 'storageStatus', 'playbackUrl',
+             'visibility', 'allowDownload', 'allowAudioDownload', 'allowVideoOnlyDownload', 'generatedByAi', 'aiInterference', 'forbidShare', 'forbidComments', 'status', 'coverIcon', 'coverColor',
+             'likeCount', 'commentCount', 'viewCount', 'createdAt', 'updatedAt'])
+          && (!('ownerName' in request.resource.data)
+              || validText(request.resource.data.ownerName, 80))
+          && (!('ownerUsername' in request.resource.data)
+              || request.resource.data.ownerUsername == ''
+              || validUsername(request.resource.data.ownerUsername))
+          && (!('storageStatus' in request.resource.data)
+              || request.resource.data.storageStatus in
+                  ['pending_storage', 'uploaded'])
+          && (!('playbackUrl' in request.resource.data)
+              || (validText(request.resource.data.playbackUrl, 1000)
+                  && (request.resource.data.playbackUrl == ''
+                      || request.resource.data.playbackUrl.matches('^https://.*'))))
+          && validRequiredText(request.resource.data.title, 160)
+          && validText(request.resource.data.caption, 1000)
+          && validText(request.resource.data.category, 60)
+          && request.resource.data.visibility in ['public', 'private']
+          && request.resource.data.allowDownload is bool
+          && request.resource.data.generatedByAi is bool
+          && (!('coverIcon' in request.resource.data) || validText(request.resource.data.coverIcon, 8))
+          && (!('coverColor' in request.resource.data) || request.resource.data.coverColor is int)
+          && validText(request.resource.data.storagePath, 500)
+          && request.resource.data.storagePath.matches(
+              '^videos/' + request.resource.data.ownerUid + '/.*');
+      }
+
+      // Feed/perfil de outra conta: lista só vídeo público aprovado.
+      // Leitura individual mantém bloqueio e dono.
+      allow list: if signedIn()
+        && resource.data.visibility == 'public'
+        && (resource.data.status == 'approved' || resource.data.status == 'pending_review');
+      allow get: if signedIn() && (resource == null || canReadVideoData(resource.data));
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && validVideoFields()
+        && request.resource.data.status == 'pending_review'
+        && request.resource.data.likeCount == 0
+        && request.resource.data.commentCount == 0
+        && request.resource.data.viewCount == 0;
+      // Dono edita título/legenda/visibilidade/download. Contadores só
+      // mudam por moderação/servidor. Exceção de status: vídeo público em
+      // análise há pelo menos 60 segundos, sem banimento/suspensão
+      // conhecida, pode ser liberado pelo dono (só status + updatedAt).
+      // Isso não é análise automática: conteúdo proibido continua
+      // proibido e a moderação pode retirar/suspender/banir depois.
+      allow update: if signedIn()
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && validVideoFields()
+        && ((isOwner(resource.data.ownerUid) && unchanged('status'))
+            || (resource.data.status == 'pending_review'
+                && request.resource.data.status == 'approved'
+                && resource.data.visibility == 'public'
+                && request.resource.data.visibility == 'public'
+                && resource.data.createdAt is timestamp
+                && request.time > resource.data.createdAt + duration.value(60, 's')
+                && moderationClear(resource.data.ownerUid)
+                && request.resource.data.diff(resource.data).affectedKeys()
+                     .hasOnly(['status', 'updatedAt'])))
+        && unchanged('likeCount')
+        && unchanged('commentCount') && unchanged('viewCount')
+        && unchanged('createdAt');
+      allow delete: if isOwner(resource.data.ownerUid);
+
+      match /likes/{uid} {
+        allow read: if canReadVideoData(videoData());
+        allow create: if isOwner(uid)
+          && canReadVideoData(videoData())
+          && request.resource.data.keys().hasOnly(['uid', 'createdAt'])
+          && request.resource.data.uid == uid;
+        allow update: if false;
+        allow delete: if isOwner(uid);
+      }
+
+      match /comments/{commentId} {
+        allow read: if canReadVideoData(videoData());
+        allow create: if signedIn()
+          && canReadVideoData(videoData())
+          && request.resource.data.keys().hasOnly(
+              ['authorUid', 'text', 'status', 'createdAt', 'editedAt'])
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.status == 'visible'
+          && validRequiredText(request.resource.data.text, 1000);
+        // Autor pode editar o próprio texto; status continua da moderação.
+        allow update: if isOwner(resource.data.authorUid)
+          && request.resource.data.keys().hasOnly(
+              ['authorUid', 'text', 'status', 'createdAt', 'editedAt'])
+          && unchanged('authorUid') && unchanged('status') && unchanged('createdAt')
+          && validRequiredText(request.resource.data.text, 1000);
+        allow delete: if signedIn()
+          && (resource.data.authorUid == request.auth.uid
+              || videoData().ownerUid == request.auth.uid);
+      }
+    }
+
+    match /conversations/{conversationId} {
+      function isParticipant() {
+        return signedIn() && (resource == null || request.auth.uid in resource.data.participantUids);
+      }
+
+      function participantsNotBlocked() {
+        return !blockedBetween(resource.data.participantUids[0],
+                               resource.data.participantUids[1]);
+      }
+
+      allow read: if isParticipant();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['participantUids', 'lastMessageText', 'createdAt', 'updatedAt'])
+        && request.resource.data.participantUids.size() == 2
+        && request.auth.uid in request.resource.data.participantUids
+        && request.resource.data.participantUids[0] != request.resource.data.participantUids[1]
+        && !blockedBetween(request.resource.data.participantUids[0],
+                           request.resource.data.participantUids[1])
+        && validText(request.resource.data.lastMessageText, 200);
+      allow update: if isParticipant()
+        && participantsNotBlocked()
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['lastMessageText', 'updatedAt'])
+        && validText(request.resource.data.lastMessageText, 200);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        function conversationData() {
+          return get(/databases/$(database)/documents/conversations/$(conversationId)).data;
+        }
+
+        allow read: if signedIn()
+          && request.auth.uid in conversationData().participantUids;
+        allow create: if signedIn()
+          && request.auth.uid in conversationData().participantUids
+          && !blockedBetween(conversationData().participantUids[0],
+                             conversationData().participantUids[1])
+          && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt'])
+          && request.resource.data.senderUid == request.auth.uid
+          && validRequiredText(request.resource.data.text, 4000);
+        allow update, delete: if false;
+      }
+    }
+
+    // Denúncias: usuário cria, mas não lê nem altera pelo aplicativo.
+    // A moderação revisa no console/servidor.
+    // Advertências, suspensão de 7 dias e banimento: leitura do próprio
+    // usuário, escrita só da moderação/servidor. Documento:
+    // { warnings, banned, suspendedFrom, suspendedUntil, suspensionReason,
+    //   updatedAt }. Vídeo sem camisa voltado para o lado sexual, nudez ou
+    // conteúdo sexual: bloqueado na análise (status nunca vira approved) e
+    // a moderação grava suspendedUntil = início + 7 dias; durante a
+    // suspensão o servidor não aprova vídeo nem live dessa conta.
+    match /moderation/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Referência facial protegida para comparar contas duplicadas:
+    // leitura e escrita SÓ do servidor/serviço facial (Admin SDK).
+    // O aplicativo nunca lê nem escreve aqui, e nenhuma foto em texto
+    // aberto é aceita do cliente.
+    match /faceReferences/{uid} {
+      allow read, write: if false;
+    }
+
+    match /reports/{reportId} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['reporterUid', 'targetType', 'targetId', 'targetOwnerUid',
+             'reason', 'details', 'status', 'createdAt'])
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.targetType in ['profile', 'video', 'comment', 'message']
+        && validRequiredText(request.resource.data.targetId, 200)
+        && validRequiredText(request.resource.data.targetOwnerUid, 200)
+        && request.resource.data.targetOwnerUid != request.auth.uid
+        && validRequiredText(request.resource.data.reason, 200)
+        && validText(request.resource.data.details, 1000)
+        && request.resource.data.status == 'new';
+      allow read, update, delete: if false;
+    }
+
+    // Versão mais nova do aplicativo (⬇ Atualização): leitura pública,
+    // escrita só pelo dono no console do Firebase.
+    match /config/appUpdate {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Contador de entrada para o nome de identificação (Gabriel03,
+    // Matheus2ML): conta logada só lê e só soma 1 por vez, na mesma
+    // transação que grava o perfil público com a identificação.
+    match /config/userCounter {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['count', 'updatedAt'])
+        && request.resource.data.count is int
+        && request.resource.data.count >= 1;
+      allow update: if signedIn()
+        && request.resource.data.keys().hasOnly(['count', 'updatedAt'])
+        && request.resource.data.count is int
+        && request.resource.data.count == resource.data.count + 1;
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

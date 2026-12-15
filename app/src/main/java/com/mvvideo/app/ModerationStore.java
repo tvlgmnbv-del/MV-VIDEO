@@ -1,0 +1,259 @@
+package com.mvvideo.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+/**
+ * Regras de moderação do Via Láxia.
+ *
+ * Vídeo publicado entra em análise (pending_review) antes de aparecer para
+ * outras pessoas. Nudez ou conteúdo voltado para relação sexual não publica:
+ * é bloqueado na moderação. Na live, tirar a camisa ou expor qualquer parte
+ * do corpo de forma inadequada encerra/bloqueia a live. Persistir em nudez
+ * ou conteúdo sexual gera advertências e pode banir a conta.
+ *
+ * Honestidade: ainda não há servidor de live nem análise automática real de
+ * imagem. Vídeo comum sem bloqueio conhecido é liberado após 1 minuto pelas
+ * regras do Firestore; conteúdo proibido continua proibido e é retirado por
+ * denúncia/moderação, com suspensão de 7 dias e banimento se persistir.
+ */
+final class ModerationStore {
+    static final int MAX_WARNINGS_BEFORE_BAN = 3;
+    static final int SUSPENSION_DAYS = 7;
+    private static final long DAY_MS = 24L * 60L * 60L * 1000L;
+
+    static final String TERMS_TEXT =
+            "Termos e Política do Via Láxia (rigorosa)\n\n"
+            + "O Via Láxia é um aplicativo saudável, para todas as idades. Ao criar conta, "
+            + "você aceita estas regras. Quem não aceita, não usa o Via Láxia.\n\n"
+            + "1. PROIBIDO: dança sexual, conteúdo adulto/sexual, nudez e vídeo ou live sem "
+            + "camisa mostrando o tórax. Não importa a intenção: sem camisa mostrando o "
+            + "tórax não pode no Via Láxia.\n"
+            + "2. Todo vídeo publicado fica em análise por no máximo 1 minuto. Conteúdo "
+            + "proibido, ao ser denunciado ou visto pela moderação, é REMOVIDO E BLOQUEADO "
+            + "IMEDIATAMENTE, sem explicação e sem discussão, conforme esta política. Na "
+            + "live, a câmera e a live são FECHADAS NAQUELE MOMENTO.\n"
+            + "3. Postou sem camisa mostrando o tórax, dança sexual ou conteúdo adulto: o "
+            + "vídeo é removido e a conta fica BANIDA/SUSPENSA POR 7 DIAS, sem publicar "
+            + "vídeo nem fazer live. Para voltar, a pessoa assina no aplicativo o Termo de "
+            + "Compromisso e Danos Morais do Via Láxia. Se não assinar, a conta fica BANIDA "
+            + "PERMANENTEMENTE na regra do aplicativo.\n"
+            + "4. Persistir depois da suspensão gera novas advertências e pode BANIR a conta "
+            + "de vez.\n"
+            + "5. Honestidade: ainda não há detecção automática real de imagem ligada. A "
+            + "remoção/bloqueio é feita por denúncia e moderação, e a liberação em 1 minuto "
+            + "não é aprovação de conteúdo proibido. Denuncie pelos três pontinhos: na "
+            + "denúncia de conteúdo proibido, os vídeos da pessoa somem do seu feed na hora "
+            + "e a denúncia vai para a moderação remover e punir.\n"
+            + "6. A assinatura do termo é um registro dentro do aplicativo (nome, data e "
+            + "aceite). Ela vale como compromisso com as regras do Via Láxia; o aplicativo "
+            + "não promete efeito jurídico além do próprio Via Láxia.\n"
+            + "7. Cada usuário só edita o próprio perfil. Seus dados privados (e-mail, "
+            + "telefone) não aparecem no perfil público.\n"
+            + "8. O Via Láxia não pede verificação facial para criar conta, entrar, publicar "
+            + "vídeo ou fazer live.\n"
+            + "9. LGPD e privacidade: coletamos só os dados necessários para a conta "
+            + "funcionar (perfil, vídeos, mensagens e presença online sem localização). "
+            + "E-mail/telefone ficam privados, não vendemos dados pessoais e você pode "
+            + "apagar sua conta e seus dados em Configurações.\n"
+            + "10. Direitos autorais: publique só vídeo/música seus ou com licença. Vídeo "
+            + "publicado e aprovado na moderação recebe no canto o selo próprio "
+            + "“✓ Via Láxia verificado” (vídeo verificado e analisado, licenças autorais "
+            + "respeitadas). É selo do próprio Via Láxia, não certificação externa. "
+            + "Conteúdo de outra pessoa sem licença pode ser removido por denúncia.\n"
+            + "11. Denúncias: conta com 3 denúncias confirmadas pela moderação fica "
+            + "BANIDA/SUSPENSA POR 2 MESES. Com 6 denúncias de usuários diferentes "
+            + "confirmadas, a conta é BANIDA PERMANENTEMENTE. A contagem é feita pela "
+            + "moderação (denúncia falsa/abuso de denúncia também pune quem denuncia). "
+            + "O Via Láxia não encaminha denúncia automaticamente para a polícia; em "
+            + "caso grave (crime, ameaça, exploração), procure a autoridade competente "
+            + "conforme a lei e guarde as provas.\n"
+            + "12. Anúncios: no Via Láxia NÃO há anúncio de bets, casa de aposta ou "
+            + "jogo de azar, nem divulgação disso por usuários. Só anúncios de "
+            + "mercadorias do dia a dia (produtos, lojas e serviços comuns), com "
+            + "regras claras e respeito ao consumidor.";
+
+    static final String COMMITMENT_TEXT =
+            "Termo de Compromisso e Danos Morais — Via Láxia\n\n"
+            + "Eu reconheço que publiquei conteúdo proibido pela política do Via Láxia "
+            + "(sem camisa mostrando o tórax, dança sexual ou conteúdo adulto/sexual), "
+            + "que o vídeo foi removido e minha conta ficou suspensa por 7 dias.\n\n"
+            + "Comprometo-me a não repetir: nada de sem camisa mostrando o tórax, dança "
+            + "sexual, nudez ou conteúdo adulto em vídeo ou live. Sei que o Via Láxia é um "
+            + "aplicativo saudável para todas as idades e que repetir pode banir minha "
+            + "conta permanentemente, sem explicação, conforme a política.\n\n"
+            + "Reconheço os danos morais causados à comunidade do Via Láxia e aceito as "
+            + "regras do aplicativo. Esta assinatura é um registro dentro do aplicativo "
+            + "(nome, data e aceite), sem promessa de efeito jurídico além do Via Láxia. "
+            + "Se eu não assinar, minha conta fica banida permanentemente na regra do "
+            + "aplicativo.";
+
+    static final String POLICY_TEXT = TERMS_TEXT;
+
+    private ModerationStore() {}
+
+    static int warnings(Context context) {
+        return VideoStore.prefs(context).getInt("moderation_warnings", 0);
+    }
+
+    static boolean isBannedLocally(Context context) {
+        return VideoStore.prefs(context).getBoolean("moderation_banned", false)
+                || warnings(context) >= MAX_WARNINGS_BEFORE_BAN;
+    }
+
+    /** Suspende a conta por 7 dias a partir de agora (registro local). */
+    static void suspendSevenDays(Context context, String reason) {
+        long now = System.currentTimeMillis();
+        VideoStore.prefs(context).edit()
+                .putLong("moderation_suspended_from", now)
+                .putLong("moderation_suspended_until", now + SUSPENSION_DAYS * DAY_MS)
+                .putString("moderation_suspension_reason", reason == null ? "" : reason)
+                .apply();
+        VideoStore.addNotification(context,
+                "Conta suspensa por " + SUSPENSION_DAYS + " dias: " + reason
+                        + ". Durante a suspensão não pode publicar vídeo nem fazer live.");
+    }
+
+    static long suspendedUntil(Context context) {
+        return VideoStore.prefs(context).getLong("moderation_suspended_until", 0L);
+    }
+
+    static boolean isSuspended(Context context) {
+        return suspendedUntil(context) > System.currentTimeMillis();
+    }
+
+    /** Dias que faltam para acabar a suspensão (arredonda para cima). */
+    static int suspensionDaysLeft(Context context) {
+        long left = suspendedUntil(context) - System.currentTimeMillis();
+        if (left <= 0) return 0;
+        return (int) Math.max(1, (left + DAY_MS - 1) / DAY_MS);
+    }
+
+    static String suspensionMessage(Context context) {
+        String until = new SimpleDateFormat("dd/MM/yyyy", Locale.ROOT)
+                .format(new Date(suspendedUntil(context)));
+        return "Conta suspensa por moderação. Faltam " + suspensionDaysLeft(context)
+                + " dia(s) (até " + until + "). Durante a suspensão não pode publicar "
+                + "vídeo nem fazer live. Persistir pode banir a conta.";
+    }
+
+    /** Registra advertência local e devolve o total. */
+    static int addWarning(Context context, String reason) {
+        SharedPreferences prefs = VideoStore.prefs(context);
+        int total = warnings(context) + 1;
+        prefs.edit()
+                .putInt("moderation_warnings", total)
+                .putString("moderation_last_reason", reason == null ? "" : reason)
+                .putBoolean("moderation_banned", total >= MAX_WARNINGS_BEFORE_BAN)
+                .apply();
+        VideoStore.addNotification(context,
+                "Advertência de moderação (" + total + " de " + MAX_WARNINGS_BEFORE_BAN + "): "
+                        + reason + ". Persistir pode banir a conta.");
+        String r = reason == null ? "" : reason.toLowerCase(Locale.ROOT);
+        if (r.contains("sexual") || r.contains("nudez") || r.contains("exposi")
+                || r.contains("sem camisa") || r.contains("torax")
+                || r.contains("tórax") || r.contains("adulto")) {
+            suspendSevenDays(context, reason);
+            requireCommitment(context);
+        }
+        return total;
+    }
+
+    /** Depois de conteúdo proibido, precisa assinar o termo para voltar. */
+    static void requireCommitment(Context context) {
+        VideoStore.prefs(context).edit()
+                .putBoolean("moderation_commitment_required", true)
+                .putBoolean("moderation_commitment_signed", false)
+                .apply();
+    }
+
+    static boolean commitmentRequired(Context context) {
+        return VideoStore.prefs(context)
+                .getBoolean("moderation_commitment_required", false)
+                && !commitmentSigned(context);
+    }
+
+    static boolean commitmentSigned(Context context) {
+        return VideoStore.prefs(context)
+                .getBoolean("moderation_commitment_signed", false);
+    }
+
+    /** Assina o termo no aplicativo: nome, data e aceite registrados. */
+    static void signCommitment(Context context, String fullName) {
+        VideoStore.prefs(context).edit()
+                .putBoolean("moderation_commitment_signed", true)
+                .putString("moderation_commitment_name",
+                        fullName == null ? "" : fullName.trim())
+                .putLong("moderation_commitment_at", System.currentTimeMillis())
+                .apply();
+        VideoStore.addNotification(context,
+                "Termo de Compromisso e Danos Morais assinado no Via Láxia. "
+                        + "A suspensão de 7 dias continua valendo até o fim.");
+    }
+
+    /** Não assinar: banimento permanente na regra do aplicativo. */
+    static void refuseCommitment(Context context) {
+        VideoStore.prefs(context).edit()
+                .putBoolean("moderation_banned", true)
+                .putBoolean("moderation_commitment_refused", true)
+                .apply();
+        VideoStore.addNotification(context,
+                "Termo de compromisso não assinado: conta banida permanentemente "
+                        + "na regra do Via Láxia.");
+    }
+
+    /** 3 denúncias confirmadas: suspensão de 2 meses. */
+    static void suspendTwoMonths(Context context, String reason) {
+        long now = System.currentTimeMillis();
+        long until = now + 60L * DAY_MS;
+        if (suspendedUntil(context) < until) {
+            VideoStore.prefs(context).edit()
+                    .putLong("moderation_suspended_from", now)
+                    .putLong("moderation_suspended_until", until)
+                    .putString("moderation_suspension_reason",
+                            reason == null ? "" : reason)
+                    .apply();
+        }
+        VideoStore.addNotification(context,
+                "Conta suspensa por 2 meses: 3 denúncias confirmadas pela "
+                        + "moderação. 6 denúncias de usuários diferentes banem "
+                        + "permanentemente.");
+    }
+
+    /**
+     * Aplica a regra de denúncias contra esta conta, conforme contagem
+     * confirmada pela moderação/servidor: 3 denúncias = 2 meses de
+     * suspensão; 6 de usuários diferentes = banimento permanente.
+     * Não encaminha nada automaticamente para a polícia.
+     */
+    static void applyReportThresholds(Context context, int confirmedReports,
+                                      int distinctReporters) {
+        VideoStore.prefs(context).edit()
+                .putInt("moderation_reports_against_me", confirmedReports)
+                .putInt("moderation_distinct_reporters", distinctReporters)
+                .apply();
+        if (distinctReporters >= 6) {
+            VideoStore.prefs(context).edit()
+                    .putBoolean("moderation_banned", true).apply();
+            VideoStore.addNotification(context,
+                    "Conta banida permanentemente: 6 denúncias de usuários "
+                            + "diferentes confirmadas pela moderação.");
+        } else if (confirmedReports >= 3) {
+            suspendTwoMonths(context, "3 denúncias confirmadas");
+        }
+    }
+
+    static void recordReport(Context context, String targetType, String targetName, String reason) {
+        SharedPreferences prefs = VideoStore.prefs(context);
+        int total = prefs.getInt("moderation_reports_sent", 0) + 1;
+        prefs.edit()
+                .putInt("moderation_reports_sent", total)
+                .putString("moderation_last_report",
+                        targetType + ": " + targetName + " — " + reason)
+                .apply();
+    }
+}
