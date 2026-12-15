@@ -2003,54 +2003,12 @@ public class MainActivity extends Activity {
         return result;
     }
 
-    // Catálogo de teste local: cerca de 240 capas de exemplo liberadas, geradas no
-    // aparelho sem copiar vídeo protegido, para quem entra ver o feed cheio.
-    // A paginação já está pronta para milhares reais vindos depois do
-    // servidor/Firebase e de envios liberados dos usuários, não embutidos no APK.
+    // Catálogo de exemplos fictícios removido a pedido do Marco:
+    // nada de capas de emoji/cor fraca sem vídeo. Ficam só vídeos
+    // reais de usuários (locais e do Firebase) e o canal oficial
+    // vazio até anúncio. Nenhum dado real é apagado.
     private List<VideoStore.VideoItem> exampleCatalog() {
-        String[] categories = {"Alegria", "Tristeza", "Comédia", "Aprenda a fazer"};
-        String[] icons = {"😄", "🙏", "😂", "🛠️"};
-        int[] colors = {0xFFFF8F00, 0xFF37474F, 0xFF6A1B9A, 0xFF00695C};
-        String[][] titles = {
-            {"Forró, teclado e alegria", "Dança coladinho em família", "Festa na comunidade", "Sorriso que contagia", "Música boa para animar", "Aniversário surpresa", "Brincadeira no quintal", "Alegria de viver", "Show de talentos da escola", "Domingo em família", "Piseiro para dançar", "Boa notícia do dia"},
-            {"Mensagem de força", "Saudade de quem partiu", "Carta para um amigo", "Não desista agora", "Oração da noite", "História de superação", "Abraço que consola", "Lembrança da infância", "Fé nos dias difíceis", "Despedida com carinho", "Choro e esperança", "Palavra de conforto"},
-            {"O tombo do vizinho", "Confusão na feira", "O cachorro esperto", "Pegadinha do bolo", "Imitando o locutor", "A galinha fujona", "Troca de nomes", "O telefone sem sinal", "Dança engraçada", "O gato no telhado", "História de pescador", "Risada garantida"},
-            {"Como fazer bolo de cenoura", "Aprenda teclado do zero", "Conserte a torneira pingando", "Plante tomate em casa", "Faça pão caseiro fofinho", "Costure um botão fácil", "Troque a lâmpada com segurança", "Faça sabão caseiro", "Aprenda a pescar", "Monte uma horta pequena", "Faça um banco de madeira", "Cuide das plantas no calor"}
-        };
-        String[][] captions = {
-            {"Toquinho para dançar coladinho 🎹", "Alegria para compartilhar com quem você ama.", "Vídeo de exemplo liberado do Via Láxia.", "Curta, comente e encaminhe para a família."},
-            {"Para quem precisa de força hoje. 🙏", "Mensagem de exemplo liberada do Via Láxia.", "Compartilhe com quem está precisando.", "Respire fundo: vai passar."},
-            {"Segura a risada 😂", "Comédia de exemplo liberada do Via Láxia.", "Encaminhe para aquele amigo engraçado.", "Final surpreendente!"},
-            {"Passo a passo devagar, para fazer em casa.", "Aula de exemplo liberada do Via Láxia.", "Salve para fazer depois.", "Comente se deu certo aí."}
-        };
-        String[] owners = {
-            "Forró da Comunidade", "Talentos do Brasil", "Alegria do Brasil", "Família Comunidade",
-            "Mensagens do Brasil", "Fé e Comunidade", "Risada do Brasil", "Comédia da Comunidade",
-            "Aprenda no Brasil", "Oficina da Comunidade", "Cozinha do Brasil", "Horta da Comunidade",
-            "Criadores Via Láxia", "Comunidade do Brasil", "Vozes do Brasil", "Quintal da Comunidade"
-        };
-        List<VideoStore.VideoItem> result = new ArrayList<>(EXAMPLE_CATALOG_SIZE);
-        long now = System.currentTimeMillis();
-        Random random = new Random(42L);
-        for (int i = 0; i < EXAMPLE_CATALOG_SIZE; i++) {
-            int cat = i % categories.length;
-            int part = i / categories.length + 1;
-            String title = titles[cat][(i / categories.length) % titles[cat].length] + " • parte " + part;
-            String caption = captions[cat][i % captions[cat].length];
-            String owner = owners[i % owners.length];
-            boolean allowDownload = i % 5 != 4;
-            boolean ai = i % 17 == 0;
-            int likes = 80 + random.nextInt(9800);
-            int comments = 3 + random.nextInt(420);
-            int shares = 2 + random.nextInt(900);
-            long createdAt = now - (long) (i % 720) * 60L * 60L * 1000L;
-            result.add(new VideoStore.VideoItem(
-                    "ex_" + cat + "_" + part, "", title, caption, false, createdAt,
-                    owner, "", false, allowDownload, ai, likes, comments, shares)
-                    .withCover(categories[cat], icons[cat], colors[cat]));
-        }
-        Collections.shuffle(result, new Random(20261213L));
-        return result;
+        return new ArrayList<>();
     }
 
     private int loadNextFeedPage() {
@@ -2076,7 +2034,7 @@ public class MainActivity extends Activity {
     private List<VideoStore.VideoItem> buildCatalogForFeed() {
         List<VideoStore.VideoItem> all = new ArrayList<>();
         // Locais primeiro (arquivo neste aparelho toca), depois vídeos
-        // públicos aprovados do servidor, depois exemplos locais.
+        // públicos aprovados do servidor.
         all.addAll(VideoStore.loadForAccount(this, AccountSync.currentUid(), false));
         all.addAll(seedCatalog());
         all.addAll(remoteVideos);
