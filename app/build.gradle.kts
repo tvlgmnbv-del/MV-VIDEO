@@ -11,8 +11,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 45
-        versionName = "0.45.0"
+        versionCode = 46
+        versionName = "0.45.1"
     }
 
     // Assinatura estável de teste: sem isto, cada máquina de compilação gera
@@ -62,4 +62,3 @@ dependencies {
     implementation("com.google.firebase:firebase-storage")
     implementation("com.google.firebase:firebase-messaging")
 }
-
