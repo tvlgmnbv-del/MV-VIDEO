@@ -110,6 +110,7 @@ public class MainActivity extends Activity {
     private ScrollView contentScroll;
     private LinearLayout content;
     private View topTabs;
+    private View topNameMarquee;
     private View categoryTabs;
     private View searchBar;
     private EditText searchInput;
@@ -226,6 +227,7 @@ public class MainActivity extends Activity {
         contentScroll = findViewById(R.id.content_scroll);
         content = findViewById(R.id.content);
         topTabs = findViewById(R.id.top_tabs_scroll);
+        installTopNameMarquee();
         categoryTabs = null; // sem fileira de categorias no topo
         searchBar = findViewById(R.id.search_bar);
         searchInput = findViewById(R.id.search_input);
@@ -330,6 +332,66 @@ public class MainActivity extends Activity {
     // em tela pequena os textos da barra inferior encolhem sozinhos.
 // Tela de abertura: foto inteira de 2027 (mulher com presente),
     // em tela cheia, no lugar da tela marrom. Some sozinha rapidinho.
+// Nome no topo, perto da câmera: "Marco Lopes, desenvolvedor da
+    // Via Láxia" passando só para um lado (da direita para a esquerda,
+    // sem ir e voltar), dourado ouro brilhante com uma camada fina de
+    // tinta preta ao redor das letras para destacar.
+    private void installTopNameMarquee() {
+        try {
+            View overlay = findViewById(R.id.top_overlay);
+            if (!(overlay instanceof LinearLayout)) return;
+            final String phrase =
+                    "Marco Lopes, desenvolvedor da Via Láxia   ✦   ";
+            final long startMs = System.currentTimeMillis();
+            TextView marquee = new TextView(this) {
+                @Override protected void onDraw(android.graphics.Canvas canvas) {
+                    android.graphics.Paint paint = getPaint();
+                    paint.setTypeface(Typeface.DEFAULT_BOLD);
+                    float textWidth = paint.measureText(phrase);
+                    if (textWidth <= 0) return;
+                    float speedPxPerSec = dp(55);
+                    float travelled = (System.currentTimeMillis() - startMs)
+                            * speedPxPerSec / 1000f;
+                    float x = -(travelled % textWidth);
+                    float baseline = getHeight() / 2f
+                            - (paint.descent() + paint.ascent()) / 2f;
+                    // Camada fina de tinta preta ao redor das letras.
+                    paint.setShader(null);
+                    paint.setStyle(android.graphics.Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(2f, dp(1)));
+                    paint.setColor(Color.BLACK);
+                    for (float drawX = x; drawX < getWidth(); drawX += textWidth) {
+                        canvas.drawText(phrase, drawX, baseline, paint);
+                    }
+                    // Dourado ouro brilhante por cima do contorno preto.
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    paint.setShader(new android.graphics.LinearGradient(
+                            0, 0, 0, getHeight(),
+                            new int[]{0xFFFFF3A6, 0xFFFFD700, 0xFFFFAA00},
+                            null, android.graphics.Shader.TileMode.CLAMP));
+                    for (float drawX = x; drawX < getWidth(); drawX += textWidth) {
+                        canvas.drawText(phrase, drawX, baseline, paint);
+                    }
+                    paint.setShader(null);
+                    if (getVisibility() == View.VISIBLE) {
+                        postInvalidateDelayed(16);
+                    }
+                }
+            };
+            marquee.setText(phrase);
+            marquee.setSingleLine(true);
+            marquee.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+            marquee.setTypeface(Typeface.DEFAULT_BOLD);
+            marquee.setBackgroundColor(0x66000000);
+            marquee.setContentDescription(
+                    "Marco Lopes, desenvolvedor da Via Láxia");
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(28));
+            ((LinearLayout) overlay).addView(marquee, 0, params);
+            topNameMarquee = marquee;
+        } catch (Exception ignored) { }
+    }
+
     private void showSplash2027() {
         try {
             int res = getResources().getIdentifier(
@@ -810,6 +872,9 @@ public class MainActivity extends Activity {
             searchBar.setVisibility(home && searchBarOpen ? View.VISIBLE : View.GONE);
         }
         topTabs.setVisibility(home && !searchBarOpen ? View.VISIBLE : View.GONE);
+        if (topNameMarquee != null) {
+            topNameMarquee.setVisibility(home && !searchBarOpen ? View.VISIBLE : View.GONE);
+        }
         if (categoryTabs != null) {
             categoryTabs.setVisibility(home && !searchBarOpen ? View.VISIBLE : View.GONE);
         }
@@ -1307,6 +1372,7 @@ public class MainActivity extends Activity {
         } else {
             if (searchBar != null) searchBar.setVisibility(View.VISIBLE);
             topTabs.setVisibility(View.GONE);
+            if (topNameMarquee != null) topNameMarquee.setVisibility(View.GONE);
             if (categoryTabs != null) categoryTabs.setVisibility(View.GONE);
         }
         if (searchInput != null) {
@@ -1329,6 +1395,7 @@ public class MainActivity extends Activity {
         if (searchBar != null) searchBar.setVisibility(View.GONE);
         if ("home".equals(section)) {
             topTabs.setVisibility(View.VISIBLE);
+            if (topNameMarquee != null) topNameMarquee.setVisibility(View.VISIBLE);
             if (categoryTabs != null) categoryTabs.setVisibility(View.VISIBLE);
         }
         InputMethodManager keyboard = (InputMethodManager)

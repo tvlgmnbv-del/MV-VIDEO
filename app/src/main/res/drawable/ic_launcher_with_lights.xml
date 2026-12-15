@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Foto atual do Via Láxia mantida, com luzinhas de Natal pequenas e
-     coloridas ao redor. O ícone do launcher é estático no Android;
-     quem pisca é o widget (ChristmasLightsWidgetProvider). -->
+<!-- Só a foto enviada por Marco como ícone, com as luzes de Natal da
+     própria foto. Sem arco nem luzinhas desenhados por cima. O ícone
+     do launcher é estático no Android; quem pisca é o widget. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@drawable/ic_launcher_photo" />
-    <item android:drawable="@drawable/christmas_lights_a" />
 </layer-list>
