@@ -1,0 +1,64 @@
+name: Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    name: Compilar APK de teste
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Preparar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Instalar plataforma Android 35
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Preparar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Restaurar vídeo de exemplo
+        run: |
+          if [ ! -f app/src/main/res/raw/mv_example.mp4 ]; then
+            base64 -d app/src/main/res/raw/mv_example_mp4_b64.txt > app/src/main/res/raw/mv_example.mp4
+          fi
+
+      - name: Compilar APK de teste
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Guardar APK para baixar
+        uses: actions/upload-artifact@v4
+        with:
+          name: mv-video-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publicar APK direto para baixar sem login
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk via-laxia.apk
+          if gh release view via-laxia-latest >/dev/null 2>&1; then
+            gh release upload via-laxia-latest via-laxia.apk --clobber
+          else
+            gh release create via-laxia-latest via-laxia.apk \
+              --target main \
+              --title "Via Láxia - versão mais nova" \
+              --notes "Baixe o arquivo via-laxia.apk e instale por cima do aplicativo antigo."
+          fi
