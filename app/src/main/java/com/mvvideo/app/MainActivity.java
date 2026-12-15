@@ -2078,50 +2078,11 @@ public class MainActivity extends Activity {
         return added;
     }
 
-    // Vídeos iniciais do aplicativo, para incentivar e mostrar como
-    // funciona. Nomes genéricos (Vídeo feliz, Vídeo alegre...), dono
-    // Via Láxia, sem identificar nenhuma pessoa.
+    // Canal oficial Via Láxia/@vialaxia: os vídeos de exemplo foram
+    // removidos a pedido do Marco. O canal fica vazio até ele postar
+    // um anúncio novo; vídeos de outros usuários não são afetados.
     private List<VideoStore.VideoItem> seedCatalog() {
-        String[][] seeds = {
-            {"Vídeo feliz", "Vídeo do aplicativo para mostrar como funciona.", "Alegria"},
-            {"Vídeo alegre", "Assista, curta, comente e compartilhe.", "Alegria"},
-            {"Vídeo de conversa boa", "Papo curto para assistir e compartilhar.", "Alegria"},
-            {"Vídeo de conselho", "Mensagem curta para o seu dia.", "Alegria"},
-            {"Vídeo de força", "Para quem precisa de força hoje.", "Tristeza"},
-            {"Vídeo com carinho", "Mensagem curta para a família.", "Alegria"},
-            {"Vídeo de ofertas", "Veja como um vídeo de divulgação aparece aqui.", "Alegria"},
-            {"Vídeo engraçado", "Resenha para rir e encaminhar.", "Comédia"},
-            {"Vídeo de música", "Toquinho para dançar coladinho.", "Músicas"},
-            {"Vídeo de som ligado", "Som bom para animar o dia.", "Músicas"},
-            {"Vídeo da natureza", "Paisagem calma para respirar.", "Alegria"},
-            {"Vídeo da chuva", "Natureza forte e bonita.", "Tristeza"},
-            {"Vídeo curioso", "Curiosidade para aprender.", "Aprenda a fazer"},
-            {"Vídeo emocionante", "História para assistir até o fim.", "Tristeza"},
-            {"Vídeo de resenha", "Resenha curta no Via Láxia.", "Comédia"},
-            {"Natureza calma", "Paisagem para respirar e relaxar.", "Alegria"},
-            {"Caminho da natureza", "Vídeo exemplar do Via Láxia.", "Alegria"},
-            {"Ano novo chegando", "Vídeo exemplar do Via Láxia.", "Alegria"},
-            {"Força no trabalho", "Mensagem de força para o dia a dia.", "Alegria"},
-            {"Resenha do ventilador", "Resenha curta para rir e encaminhar.", "Comédia"},
-            {"Bichinhos curiosos", "Vídeo exemplar do Via Láxia.", "Alegria"},
-            {"Som ligado no carro", "Som bom para animar o dia.", "Músicas"}
-        };
-        List<VideoStore.VideoItem> result = new ArrayList<>();
-        long now = System.currentTimeMillis();
-        for (int i = 4; i < seeds.length; i++) {
-            int n = i + 1;
-            VideoStore.VideoItem video = new VideoStore.VideoItem(
-                    "seed_marco_" + n,
-                    "android.resource://" + getPackageName() + "/raw/seed_marco_" + n,
-                    seeds[i][0], seeds[i][1], false,
-                    now - (long) n * 60L * 60L * 1000L,
-                    "Via Láxia", "", false, true, n != 10, 0, 0, 0)
-                    .withCover(seeds[i][2], "▶", 0xFF263238);
-            video.ownerUsername = "vialaxia";
-            video.status = "approved";
-            result.add(video);
-        }
-        return result;
+        return new ArrayList<>();
     }
 
     private List<VideoStore.VideoItem> buildCatalogForFeed() {
