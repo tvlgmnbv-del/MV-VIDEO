@@ -98,6 +98,8 @@ public class MainActivity extends Activity {
     private boolean museTtsReady = false;
     private String museTtsPending = "";
     private boolean faceVerificationOpen;
+    private boolean updateAvailable = false;
+    private View updateDotView;
     private String facePendingContinuedUid = "";
 
     private FrameLayout feedContainer;
@@ -296,12 +298,11 @@ public class MainActivity extends Activity {
         Presence.heartbeat();
         scheduleVideoRelease();
         schedulePeriodicRefresh();
-        // Atualização automática só se a pessoa ativou a chavinha
-        // no perfil: havendo versão nova, abre a tela de download
-        // para instalar por cima. Desativada, nada acontece.
-        if (VideoStore.prefs(this).getBoolean("auto_update", false)) {
-            handler.postDelayed(() -> checkForUpdate(true), 1500);
-        }
+        // Ao entrar, confere em silêncio se há versão nova: havendo,
+        // aparece a bolinha vermelha em cima da setinha de atualizar
+        // no perfil. Só abre o download sozinho se a pessoa ativou
+        // a chavinha de atualização automática.
+        handler.postDelayed(() -> checkForUpdate(true), 1500);
     }
 
 
@@ -1515,10 +1516,18 @@ public class MainActivity extends Activity {
         box.setGravity(Gravity.CENTER);
         box.setPadding(dp(22), dp(20), dp(22), dp(20));
         boolean available = latestCode > currentVersionCode();
+        updateAvailable = available;
+        if (updateDotView != null) {
+            updateDotView.setVisibility(available ? View.VISIBLE : View.GONE);
+        }
         if (automatic) {
             // Chavinha ativada pela pessoa: havendo atualização nova,
             // joga direto para a tela de download/instalar por cima.
-            if (available) openUpdateDownload(downloadUrl);
+            // Sem a chavinha, fica só a bolinha vermelha na setinha.
+            if (available && VideoStore.prefs(this)
+                    .getBoolean("auto_update", false)) {
+                openUpdateDownload(downloadUrl);
+            }
             return;
         }
         // Surgindo atualização, aparece só "Atualizar": tocou, baixa
@@ -4114,7 +4123,7 @@ public class MainActivity extends Activity {
         shortcuts.setPadding(0, dp(18), 0, dp(4));
         shortcuts.addView(profileShortcut("⚡\nCentral do\nCriador", v -> { creatorReturn = "profile"; show("creator"); }));
         shortcuts.addView(profileShortcut("🛍\nShopping", v -> show("mv_shop")));
-        shortcuts.addView(profileShortcut("⬇\nAtualização", "#00E5C7", v -> checkForUpdate()));
+        shortcuts.addView(updateShortcut());
         shortcuts.addView(profileShortcut("◷\nHistórico de\nvisualização", v -> show("history")));
         content.addView(shortcuts);
 
@@ -4300,6 +4309,38 @@ public class MainActivity extends Activity {
         box.addView(number);
         box.addView(name);
         return box;
+    }
+
+    // Setinha de atualizar com bolinha vermelha logo em cima dela
+    // quando há atualização nova; sem atualização, sem bolinha.
+    // Tocar continua abrindo a mesma conferência de sempre.
+    private FrameLayout updateShortcut() {
+        FrameLayout frame = new FrameLayout(this);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(92), 1);
+        params.setMargins(dp(4), 0, dp(4), 0);
+        frame.setLayoutParams(params);
+        TextView view = profileShortcut("⬇\nAtualização", "#00E5C7",
+                v -> checkForUpdate());
+        view.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        frame.addView(view);
+        View dot = new View(this);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(Color.parseColor("#FF1744"));
+        circle.setStroke(dp(2), Color.WHITE);
+        dot.setBackground(circle);
+        FrameLayout.LayoutParams dotParams =
+                new FrameLayout.LayoutParams(dp(14), dp(14));
+        dotParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        dotParams.topMargin = dp(4);
+        dot.setLayoutParams(dotParams);
+        dot.setVisibility(updateAvailable ? View.VISIBLE : View.GONE);
+        frame.addView(dot);
+        updateDotView = dot;
+        frame.setOnClickListener(v -> checkForUpdate());
+        return frame;
     }
 
     private TextView profileShortcut(String label, View.OnClickListener listener) {
