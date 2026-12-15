@@ -807,7 +807,13 @@ public class MainActivity extends Activity {
         }
         feedContainer.setVisibility(home ? View.VISIBLE : View.GONE);
         contentScroll.setVisibility(home ? View.GONE : View.VISIBLE);
-        if ("creator".equals(next)) {
+        if ("profile".equals(next) || "public_profile".equals(next)
+                || "remote_profile".equals(next)) {
+            // Só nos perfis: verde-pinho gelatina clarinho meio
+            // escuro, vidro comprido sem fim e pedras preciosas
+            // transparentes lapidadas de diversas cores/formatos.
+            contentScroll.setBackground(new ProfileGemBackgroundDrawable());
+        } else if ("creator".equals(next)) {
             // Central do Criador: fundo verde-pinho gelatina, mesma
             // tonalidade verde brilhante da imagem do Player, com
             // brilho diagonal de vidro transparente por cima para
@@ -6892,16 +6898,12 @@ public class MainActivity extends Activity {
         handle.setLayoutParams(handleParams);
         content.addView(handle);
         addMenuRow("◷", "Histórico de visualização", "Novo", v -> show("history"));
-        addMenuRow("☁", "Modo offline", "", v -> show("offline"));
         addMenuRow("▦", "Ler QR Code", "", v -> show("qr"));
         addMenuRow("$", "Ganhar dinheiro", "", v -> show("earn_money"));
         addMenuRow("⚡", "Central do criador", "", v -> { creatorReturn = "profile_menu"; show("creator"); });
-        addMenuRow("🎮", "Jogos", "", v -> show("game"));
-        addMenuRow("🚀", "Impulsionar", "", v -> show("boost"));
         addMenuRow("🛍", "Shopping", "", v -> show("mv_shop"));
         addMenuRow("💳", "Crédito shopping", "", v -> show("mv_credit"));
         addMenuRow("☝", "Solicitar novas publicações", "", v -> show("request_publications"));
-        addMenuRow("🔖", "Materiais favoritos", "", v -> show("favorite_materials"));
         addMenuRow("⚙", "Configurações", "", v -> show("settings"));
     }
 
