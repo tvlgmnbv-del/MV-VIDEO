@@ -1534,53 +1534,41 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        // Surgindo atualização, aparece só "Atualizar": tocou, baixa
-        // e instala por cima, mudando o que tiver de mudar.
-        TextView line1 = text(available
-                        ? "Atualizar"
-                        : "Não há atualização",
-                available ? "#00C853" : "#FF1744", 24, true);
-        line1.setGravity(Gravity.CENTER);
-        box.addView(line1);
-        if (!available) {
-            TextView line2 = text("Você já está com a versão mais nova",
-                    "#FF1744", 16, true);
-            line2.setGravity(Gravity.CENTER);
-            line2.setPadding(0, dp(8), 0, 0);
-            box.addView(line2);
-        }
-        // Muse aparece e fala: com atualização, caderno escrevendo;
-        // sem atualização, acenando e jogando beijo.
-        android.graphics.Bitmap avatar = available
-                ? MuseAvatar.notebookBitmap() : MuseAvatar.waveBitmap();
-        if (avatar != null) {
-            ImageView muse = new ImageView(this);
-            muse.setImageBitmap(avatar);
-            muse.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            muse.setClipToOutline(true);
-            muse.setOutlineProvider(new ViewOutlineProvider() {
+        // Mascote do Marco na setinha: foto dele com a mensagem
+        // conforme houver ou não atualização.
+        String mascoteMessage = available
+                ? "Apareceu uma atualização para você agora"
+                : "Não encontramos nada para você aqui.";
+        int mascoteRes = getResources().getIdentifier(
+                "mascote_atualizacao", "drawable", getPackageName());
+        if (mascoteRes != 0) {
+            ImageView mascote = new ImageView(this);
+            mascote.setImageResource(mascoteRes);
+            mascote.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            mascote.setClipToOutline(true);
+            mascote.setOutlineProvider(new ViewOutlineProvider() {
                 @Override public void getOutline(View view, Outline outline) {
                     outline.setRoundRect(0, 0, view.getWidth(),
                             view.getHeight(), dp(24));
                 }
             });
-            LinearLayout.LayoutParams museParams =
-                    new LinearLayout.LayoutParams(dp(190), dp(190));
-            museParams.topMargin = dp(12);
-            muse.setLayoutParams(museParams);
-            box.addView(muse);
+            LinearLayout.LayoutParams mascoteParams =
+                    new LinearLayout.LayoutParams(dp(230), dp(330));
+            mascote.setLayoutParams(mascoteParams);
+            box.addView(mascote);
         }
-        String museSpeech = available
-                ? "Opa! Chegou na hora certa, hein? Vamos atualizar?"
-                : "Olá! No momento, você está usando a atualização mais nova. "
-                        + "Até a próxima!";
-        TextView note = text(available
-                        ? "📝 " + museSpeech
-                        : "👋💋 Até a próxima!",
-                available ? "#00C853" : "#FF1744", 16, true);
+        TextView note = text(mascoteMessage,
+                available ? "#00C853" : "#FF1744", 19, true);
         note.setGravity(Gravity.CENTER);
-        note.setPadding(0, dp(10), 0, 0);
+        note.setPadding(0, dp(14), 0, 0);
         box.addView(note);
+        if (available) {
+            TextView hint = text("Toque aqui para atualizar",
+                    "#00C853", 15, true);
+            hint.setGravity(Gravity.CENTER);
+            hint.setPadding(0, dp(8), 0, 0);
+            box.addView(hint);
+        }
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(box)
                 .setNegativeButton("Fechar", null)
@@ -1601,7 +1589,7 @@ public class MainActivity extends Activity {
         }
         dialog.setOnDismissListener(d -> stopMuseSpeech());
         dialog.show();
-        speakMuse(museSpeech);
+        speakMuse(mascoteMessage);
     }
 
     // Voz do Muse no aviso de atualização (TTS do próprio celular,

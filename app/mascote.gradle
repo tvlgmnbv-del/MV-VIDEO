@@ -1,0 +1,7 @@
+// Mascote enviado por Marco: foto em base64 em app/mascote-src
+// (o envio ao GitHub so leva texto), restaurada aqui na
+// configuracao do Gradle, antes de os recursos serem juntados.
+def mascoteBytes = file('mascote-src/mascote_atualizacao.b64.txt').text.decodeBase64()
+def mascoteDir = file('src/main/res/drawable-nodpi')
+mascoteDir.mkdirs()
+new File(mascoteDir, 'mascote_atualizacao.jpg').bytes = mascoteBytes
