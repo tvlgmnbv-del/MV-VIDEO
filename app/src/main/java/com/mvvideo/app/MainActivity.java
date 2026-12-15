@@ -60,6 +60,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -100,6 +101,8 @@ public class MainActivity extends Activity {
     private boolean faceVerificationOpen;
     private boolean updateAvailable = false;
     private View updateDotView;
+    private boolean updateDownloading = false;
+    private volatile boolean updateDownloadCancelled = false;
     private String facePendingContinuedUid = "";
 
     private FrameLayout feedContainer;
@@ -302,6 +305,7 @@ public class MainActivity extends Activity {
         // aparece a bolinha vermelha em cima da setinha de atualizar
         // no perfil. Só abre o download sozinho se a pessoa ativou
         // a chavinha de atualização automática.
+        handler.postDelayed(this::showUpdatedNoticeIfNeeded, 900);
         handler.postDelayed(() -> checkForUpdate(true), 1500);
     }
 
@@ -1644,23 +1648,218 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Atualização por dentro do aplicativo: baixa o APK aqui mesmo,
+    // mostra o carregamento e abre o instalador do Android para a
+    // pessoa confirmar a instalação por cima. Sem sair para o Chrome.
     private void openUpdateDownload(String downloadUrl) {
         String url = downloadUrl == null || !downloadUrl.startsWith("https://")
                 || !downloadUrl.contains(".apk")
                 ? "https://github.com/tvlgmnbv-del/MV-VIDEO"
                         + "/releases/download/via-laxia-latest/via-laxia.apk"
                 : downloadUrl;
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-        intent.setPackage("com.android.chrome");
+        if (updateDownloading) {
+            Toast.makeText(this, "A atualização já está baixando...",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        downloadUpdateInApp(url);
+    }
+
+    private String currentVersionName() {
         try {
-            startActivity(intent);
+            String name = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            return name == null ? "" : name;
         } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // Depois de atualizar e reabrir, aparece "Atualizado" uma vez.
+    private void showUpdatedNoticeIfNeeded() {
+        try {
+            SharedPreferences prefs = VideoStore.prefs(this);
+            int current = currentVersionCode();
+            int pending = prefs.getInt("update_pending_code", 0);
+            int lastSeen = prefs.getInt("update_last_seen_code", 0);
+            boolean justUpdated = (pending > 0 && current >= pending)
+                    || (lastSeen > 0 && current > lastSeen);
+            prefs.edit()
+                    .putInt("update_last_seen_code", current)
+                    .remove("update_pending_code")
+                    .apply();
+            if (!justUpdated || isFinishing()) return;
+            String name = currentVersionName();
+            new AlertDialog.Builder(this)
+                    .setTitle("Atualizado")
+                    .setMessage("O Via Láxia foi atualizado"
+                            + (name.isEmpty() ? "" : " para a versão " + name)
+                            + ". Já está tudo pronto para usar.")
+                    .setPositiveButton("Entendi", null)
+                    .show();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void downloadUpdateInApp(String url) {
+        updateDownloading = true;
+        updateDownloadCancelled = false;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(18), dp(24), dp(10));
+        TextView label = text("Baixando a atualização...", "#FFFFFF", 17, true);
+        label.setGravity(Gravity.CENTER);
+        box.addView(label);
+        ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(14));
+        barParams.topMargin = dp(16);
+        bar.setLayoutParams(barParams);
+        box.addView(bar);
+        TextView percent = text("0%", "#CFCFD8", 15, false);
+        percent.setGravity(Gravity.CENTER);
+        percent.setPadding(0, dp(8), 0, 0);
+        box.addView(percent);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Atualizar")
+                .setView(box)
+                .setNegativeButton("Cancelar", (d, w) ->
+                        updateDownloadCancelled = true)
+                .setCancelable(false)
+                .create();
+        dialog.show();
+        new Thread(() -> {
+            File apk = new File(getCacheDir(), "via-laxia-update.apk");
+            String error = null;
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-            } catch (Exception ignored) {
-                Toast.makeText(this, "Não consegui abrir o download.",
-                        Toast.LENGTH_LONG).show();
+                java.net.HttpURLConnection conn =
+                        (java.net.HttpURLConnection)
+                                new java.net.URL(url).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", "ViaLaxia-Android");
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    throw new java.io.IOException("HTTP " + status);
+                }
+                long total = conn.getContentLengthLong();
+                long doneBytes = 0;
+                int lastPercent = -1;
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = new FileOutputStream(apk)) {
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    while ((read = in.read(buffer)) > 0) {
+                        if (updateDownloadCancelled) {
+                            throw new java.io.IOException("cancelado");
+                        }
+                        out.write(buffer, 0, read);
+                        doneBytes += read;
+                        if (total > 0) {
+                            int p = (int) Math.min(100,
+                                    doneBytes * 100 / total);
+                            if (p != lastPercent) {
+                                lastPercent = p;
+                                runOnUiThread(() -> {
+                                    bar.setProgress(p);
+                                    percent.setText(p + "%");
+                                });
+                            }
+                        }
+                    }
+                }
+                if (apk.length() < 1000000) {
+                    throw new java.io.IOException("arquivo incompleto");
+                }
+            } catch (Exception e) {
+                error = e.getMessage();
             }
+            final String errorFinal = error;
+            runOnUiThread(() -> {
+                updateDownloading = false;
+                if (dialog.isShowing()) dialog.dismiss();
+                if (updateDownloadCancelled) {
+                    Toast.makeText(this, "Download cancelado.",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (errorFinal != null) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Atualizar")
+                            .setMessage("Não consegui baixar a atualização "
+                                    + "agora. Confira a internet e tente "
+                                    + "de novo.")
+                            .setPositiveButton("Tentar de novo",
+                                    (d, w) -> downloadUpdateInApp(url))
+                            .setNegativeButton("Fechar", null)
+                            .show();
+                    return;
+                }
+                installDownloadedUpdate(apk, url);
+            });
+        }).start();
+    }
+
+    private void installDownloadedUpdate(File apk, String url) {
+        // Android 8+: o Via Láxia precisa da permissão de instalar
+        // aplicativos. Sem ela, orienta aqui dentro e abre a tela
+        // de permissão do sistema, sem Chrome.
+        if (Build.VERSION.SDK_INT >= 26
+                && !getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Permitir instalar")
+                    .setMessage("Para terminar a atualização aqui dentro, "
+                            + "o Android pede uma permissão: permitir que "
+                            + "o Via Láxia instale aplicativos. Toque em "
+                            + "Permitir, ligue a chavinha e volte para cá. "
+                            + "Depois toque na setinha de atualizar de novo.")
+                    .setPositiveButton("Permitir", (d, w) -> {
+                        try {
+                            startActivity(new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (Exception e) {
+                            Toast.makeText(this,
+                                    "Abra Configurações > Aplicativos > "
+                                            + "Via Láxia > Instalar "
+                                            + "aplicativos desconhecidos.",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    })
+                    .setNegativeButton("Agora não", null)
+                    .show();
+            return;
+        }
+        try {
+            VideoStore.prefs(this).edit()
+                    .putInt("update_pending_code",
+                            currentVersionCode() + 1)
+                    .apply();
+            Uri uri = Uri.parse("content://" + getPackageName()
+                    + ".updateprovider/via-laxia-update.apk");
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri,
+                    "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            Toast.makeText(this,
+                    "Download pronto. Toque em Instalar para terminar.",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Atualizar")
+                    .setMessage("Baixei a atualização, mas o Android não "
+                            + "abriu o instalador. Toque na setinha e "
+                            + "tente de novo.")
+                    .setPositiveButton("Tentar de novo",
+                            (d, w) -> downloadUpdateInApp(url))
+                    .setNegativeButton("Fechar", null)
+                    .show();
         }
     }
 
