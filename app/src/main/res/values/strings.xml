@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Via Láxia</string>
+    <string name="widget_name">Via Láxia com luzinhas de Natal</string>
+    <string name="widget_description">Ícone do Via Láxia rodeado de luzinhas de Natal coloridas piscando. Toque para abrir.</string>
+    <string name="shortcut_short_label">Via Láxia</string>
+    <string name="shortcut_long_label">Abrir o Via Láxia</string>
 </resources>
