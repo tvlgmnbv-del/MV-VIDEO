@@ -103,6 +103,9 @@ final class ProfileStore {
 
     static String bioForOwner(String ownerName) {
         String name = ownerName == null ? "" : ownerName.toLowerCase(Locale.ROOT);
+        if (name.contains("marcela")) {
+            return "Oi, eu sou a Marcela! Comédia rapidinha de 10 segundos para rir comigo. 😂 Perfil de IA do Via Láxia.";
+        }
         if (name.contains("forró") || name.contains("forro")) {
             return "Forró, teclado e alegria para dançar coladinho. 🎹";
         }

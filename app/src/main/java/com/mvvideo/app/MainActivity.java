@@ -2099,8 +2099,35 @@ public class MainActivity extends Activity {
     // nada de capas de emoji/cor fraca sem vídeo. Ficam só vídeos
     // reais de usuários (locais e do Firebase) e o canal oficial
     // vazio até anúncio. Nenhum dado real é apagado.
+    // Perfil da Marcela, igual a qualquer outro: menina de comédia
+    // com cinco vídeos aleatórios de 10 segundos para interagir
+    // (curtir, comentar, compartilhar, seguir e mandar mensagem).
     private List<VideoStore.VideoItem> exampleCatalog() {
-        return new ArrayList<>();
+        List<VideoStore.VideoItem> list = new ArrayList<>();
+        String[] titles = {"Tentando ser fitness", "Wi-Fi caiu",
+                "Segunda-feira", "Bateria 1%", "Economizando"};
+        String[] captions = {
+                "Eu tentando ser fitness e a geladeira vencendo 😂",
+                "Wi-Fi caiu e a família voltou a conversar 😂",
+                "Segunda-feira me olhou e ninguém piscou 😂",
+                "Celular com 1% e eu com 100% de drama 😂",
+                "Economizando: comprei só três promoções 😂"};
+        for (int i = 0; i < titles.length; i++) {
+            VideoStore.VideoItem video = new VideoStore.VideoItem(
+                    "marcela_" + (i + 1),
+                    "android.resource://" + getPackageName()
+                            + "/raw/marcela_" + (i + 1),
+                    titles[i], captions[i], false,
+                    1797300000000L + i * 3600000L,
+                    "Marcela", "", false, true, true,
+                    1200 + i * 317, 48 + i * 9, 25 + i * 4);
+            video.ownerUsername = "marcela.comedia";
+            video.category = "Comédia";
+            video.status = "approved";
+            video.coverIcon = "😂";
+            list.add(video);
+        }
+        return list;
     }
 
     private int loadNextFeedPage() {

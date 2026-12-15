@@ -11,8 +11,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 59
-        versionName = "0.46.4"
+        versionCode = 60
+        versionName = "0.46.5"
     }
 
     // Assinatura estável de teste: sem isto, cada máquina de compilação gera
@@ -54,8 +54,7 @@ android {
 
 apply(from = "launcher-icon.gradle")
 apply(from = "mascote.gradle")
-// Vídeos de exemplo do canal oficial removidos: seed-videos.gradle não é mais aplicado,
-// então nenhum seed_marco_*.mp4 entra no APK.
+apply(from = "seed-videos.gradle") // vídeos da Marcela
 
 dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))

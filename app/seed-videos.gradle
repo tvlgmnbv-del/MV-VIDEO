@@ -1,9 +1,8 @@
-// Videos reais iniciais do Marco Lopes/Forro Pesado, comprimidos e
-// guardados em base64 em app/seed-src (o envio ao GitHub so leva texto).
-// Restaurados aqui, na configuracao do Gradle, para res/raw.
-(5..22).each { n ->
-    def encoded = file("seed-src/seed_marco_${n}.b64.txt").text
+// Vídeos de comédia da Marcela (10s cada), em base64 em
+// app/seed-src, restaurados para res/raw na compilação.
+(1..5).each { n ->
+    def encoded = file("seed-src/marcela_${n}.b64.txt").text
     def dir = file("src/main/res/raw")
     dir.mkdirs()
-    new File(dir, "seed_marco_${n}.mp4").bytes = encoded.decodeBase64()
+    new File(dir, "marcela_${n}.mp4").bytes = encoded.decodeBase64()
 }
