@@ -2849,38 +2849,71 @@ public class MainActivity extends Activity {
         }
     }
 
-    // Abaixo da setinha baixar: bolinha de disco antigo (borda preta,
-    // centro branco) para extrair/baixar só o áudio do vídeo, somente
-    // quando o dono permite e os direitos são respeitados.
+    // Cantinho perto do perfil: sem ícone de baixar áudio/música.
+    // No lugar, uma mulher simulando linguagem labial e Libras,
+    // com a legenda escrita do vídeo, para pessoas surdas.
     private View audioDiscButton(VideoStore.VideoItem video) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setPadding(dp(4), dp(6), dp(4), dp(6));
-        TextView disc = new TextView(this);
-        disc.setText("●");
-        disc.setTextColor(Color.WHITE);
-        disc.setTextSize(13);
-        disc.setGravity(Gravity.CENTER);
-        GradientDrawable outer = new GradientDrawable();
-        outer.setShape(GradientDrawable.OVAL);
-        outer.setColor(Color.BLACK);
-        outer.setStroke(dp(2), Color.rgb(60, 60, 60));
-        GradientDrawable inner = new GradientDrawable();
-        inner.setShape(GradientDrawable.OVAL);
-        inner.setColor(Color.WHITE);
-        LayerDrawable layers = new LayerDrawable(
-                new android.graphics.drawable.Drawable[]{outer, inner});
-        layers.setLayerInset(1, dp(14), dp(14), dp(14), dp(14));
-        disc.setBackground(layers);
-        disc.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
-        box.addView(disc);
-        TextView label = text(video.own || video.allowAudioDownload
-                ? "Áudio" : "Sem áudio", "#FFFFFF", 11, true);
+        TextView woman = new TextView(this);
+        woman.setText("👩\u200d🦰🤟");
+        woman.setTextSize(20);
+        woman.setGravity(Gravity.CENTER);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(Color.argb(200, 20, 20, 30));
+        circle.setStroke(dp(2), Color.parseColor("#FFD700"));
+        woman.setBackground(circle);
+        woman.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        box.addView(woman);
+        TextView label = text("Libras", "#FFFFFF", 11, true);
         label.setGravity(Gravity.CENTER);
         box.addView(label);
-        box.setOnClickListener(v -> downloadAudioOnly(video));
+        box.setOnClickListener(v -> showLibrasWoman(video));
         return box;
+    }
+
+    private void showLibrasWoman(VideoStore.VideoItem video) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(20), dp(16), dp(20), dp(8));
+        TextView woman = new TextView(this);
+        woman.setGravity(Gravity.CENTER);
+        woman.setTextSize(72);
+        box.addView(woman);
+        String caption = displayTitle(video);
+        if (video.caption != null && !video.caption.trim().isEmpty()) {
+            caption += "\n" + video.caption.trim();
+        }
+        TextView captionView = text(caption, "#111111", 19, true);
+        captionView.setGravity(Gravity.CENTER);
+        box.addView(captionView);
+        TextView note = text("Mulher simulando linguagem labial e Libras, "
+                + "com o texto do vídeo escrito para leitura.",
+                "#555555", 14, false);
+        note.setGravity(Gravity.CENTER);
+        box.addView(note);
+        String[] frames = {"👩\u200d🦰👄🤟", "👩\u200d🦰👐👄",
+                "👩\u200d🦰🤟👐", "👩\u200d🦰👄👐"};
+        int[] frame = {0};
+        Runnable animate = new Runnable() {
+            @Override public void run() {
+                woman.setText(frames[frame[0] % frames.length]);
+                frame[0]++;
+                handler.postDelayed(this, 450);
+            }
+        };
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("🤟 Libras e linguagem labial")
+                .setView(box)
+                .setPositiveButton("Fechar", null)
+                .create();
+        dialog.setOnDismissListener(d -> handler.removeCallbacks(animate));
+        dialog.show();
+        handler.post(animate);
     }
 
     private void downloadAudioOnly(VideoStore.VideoItem video) {
