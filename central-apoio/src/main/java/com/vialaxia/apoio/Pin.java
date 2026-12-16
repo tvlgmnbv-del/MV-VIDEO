@@ -8,7 +8,7 @@ import java.security.SecureRandom;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 
-/** Código de segurança (PIN) do Apoio.
+/** Senha de acesso do Apoio.
  *  Guarda só o resumo seguro (PBKDF2 com sal aleatório) no aparelho.
  *  O código puro nunca é gravado. */
 public final class Pin {
@@ -20,12 +20,9 @@ public final class Pin {
             && !p.getString("pin_salt", "").isEmpty();
     }
 
-    /** Código válido: só números, de 4 a 6 dígitos. */
+    /** Senha válida: de 4 a 32 caracteres (letras, números ou símbolos). */
     public static boolean formatoValido(String pin) {
-        if (pin == null || pin.length() < 4 || pin.length() > 6) return false;
-        for (int i = 0; i < pin.length(); i++)
-            if (!Character.isDigit(pin.charAt(i))) return false;
-        return true;
+        return pin != null && pin.length() >= 4 && pin.length() <= 32;
     }
 
     /** Cria/troca o código. Gera sal novo a cada vez. */

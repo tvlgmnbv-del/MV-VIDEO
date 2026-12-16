@@ -48,22 +48,24 @@ public final class Rest {
             .remove("refresh_token").apply();
     }
 
-    /** Login e-mail/senha. Devolve o UID. */
-    public static String login(Context c, String email, String pass) throws Exception {
+    /** Identidade anônima do aparelho (sem e-mail/senha do Google).
+     *  Criada uma vez e guardada; devolve o UID para a liberação
+     *  supportAdmins/{UID}. Se já existir, reaproveita a mesma. */
+    public static synchronized String ensureAnonymous(Context c) throws Exception {
+        if (loggedIn(c)) return uid(c);
         JSONObject body = new JSONObject();
-        body.put("email", email); body.put("password", pass);
         body.put("returnSecureToken", true);
-        String url = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="
+        String url = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key="
             + URLEncoder.encode(BuildConfig.FIREBASE_API_KEY, "UTF-8");
-        // Content-Type JSON é obrigatório: sem ele o Firebase ignora o corpo
-        // e responde MISSING_EMAIL mesmo com o e-mail preenchido.
         JSONObject r = new JSONObject(http("POST", url, body.toString(), null,
             "application/json"));
         String uid = r.optString("localId", "");
+        if (uid.isEmpty()) throw new Exception("O Firebase não devolveu o código do aparelho.");
         ApoioApp.prefs(c).edit()
             .putString("uid", uid)
             .putString("id_token", r.optString("idToken", ""))
             .putString("refresh_token", r.optString("refreshToken", ""))
+            .putBoolean("anon", true)
             .apply();
         return uid;
     }
@@ -260,20 +262,8 @@ public final class Rest {
             int code = ((HttpError) t).code;
             if (code == 403) return "O Firebase recusou (403). Falta a liberação "
                 + "supportAdmins do seu código, ou as regras não permitem.";
-            if (code == 400 && m.contains("INVALID_LOGIN_CREDENTIALS"))
-                return "E-mail ou senha errados.";
-            if (code == 400 && m.contains("EMAIL_NOT_FOUND"))
-                return "E-mail não encontrado.";
-            if (code == 400 && m.contains("INVALID_PASSWORD"))
-                return "Senha errada.";
-            if (code == 400 && m.contains("MISSING_EMAIL"))
-                return "Faltou o e-mail. Confira o campo do e-mail e tente de novo.";
-            if (code == 400 && m.contains("MISSING_PASSWORD"))
-                return "Faltou a senha. Digite a senha e tente de novo.";
-            if (code == 400 && m.contains("INVALID_EMAIL"))
-                return "E-mail inválido. Confira o e-mail digitado.";
-            if (code == 400 && m.contains("USER_DISABLED"))
-                return "Esta conta foi desativada.";
+            if (code == 400 && m.contains("OPERATION_NOT_ALLOWED"))
+                return "A entrada anônima está desligada no Firebase.";
             if (code == 400 && m.contains("TOO_MANY_ATTEMPTS"))
                 return "Muitas tentativas. Espere um pouco e tente de novo.";
             return "Firebase respondeu " + code + ": " + m;

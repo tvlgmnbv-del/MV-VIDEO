@@ -75,16 +75,11 @@ public class UsersActivity extends Activity {
 
     private void refresh() {
         if (loading) return;
-        if (!Rest.loggedIn(this)) {
-            status.setText("Você não está logado. Volte, entre com e-mail e senha, "
-                + "depois toque no +.");
-            return;
-        }
         loading = true;
         io.execute(() -> {
             String chatsErr = "", usersErr = "";
             List<Rest.Doc> chats = null, users = null;
-            try { chats = Rest.chats(this); }
+            try { Rest.ensureAnonymous(this); chats = Rest.chats(this); }
             catch (Throwable t) { chatsErr = Rest.friendly(t); }
             try { users = Rest.users(this); }
             catch (Throwable t) { usersErr = Rest.friendly(t); }

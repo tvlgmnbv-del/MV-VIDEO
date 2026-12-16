@@ -107,6 +107,7 @@ public class ChatActivity extends Activity {
         io.execute(() -> {
             boolean ok = false;
             try {
+                Rest.ensureAnonymous(this);
                 List<Rest.Msg> msgs = Rest.messages(this, chatId);
                 ok = true;
                 StringBuilder sb = new StringBuilder();
@@ -142,13 +143,10 @@ public class ChatActivity extends Activity {
     private void send() {
         String text = input.getText().toString().trim();
         if (text.isEmpty()) { status.setText("Escreva a mensagem primeiro."); return; }
-        if (!Rest.loggedIn(this)) {
-            status.setText("Você não está logado. Volte e entre de novo.");
-            return;
-        }
         status.setText("Enviando…");
         io.execute(() -> {
             try {
+                Rest.ensureAnonymous(this);
                 String warn = Rest.send(this, chatId, text);
                 ui.post(() -> {
                     if (!alive) return;
