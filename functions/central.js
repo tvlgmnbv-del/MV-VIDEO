@@ -64,6 +64,18 @@ exports.onCentralUserLeft = onDocumentDeleted({ ...FAST, document: "users/{uid}"
   });
 });
 
+// Vídeo postado por um usuário: o Marco recebe na hora, em tempo real,
+// todas as informações na central (notificação imediata). O vídeo em si
+// NÃO vai para a central — só título, quem postou, categoria e hora.
+exports.onCentralVideoPosted = onDocumentCreated({ ...FAST, document: "videos/{videoId}" }, async (event) => {
+  const v = event.data.data();
+  const title = v.title || "Vídeo novo";
+  const owner = v.ownerName || v.ownerUsername || "Usuário";
+  await notifyAdmin("Vídeo novo postado", owner + ": " + title + (v.category ? " (" + v.category + ")" : ""), {
+    type: "video_posted", uid: v.ownerUid || "", userName: owner, userEmail: "",
+  });
+});
+
 // Mensagem nova no suporte (do usuário): avisa o Marco na central.
 exports.onCentralSupportMessage = onDocumentCreated(
   { ...FAST, document: "support_chats/{chatId}/messages/{msgId}" },
