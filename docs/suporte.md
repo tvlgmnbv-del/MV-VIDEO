@@ -1,13 +1,13 @@
-# Via Láxia 0.47.6 — Suporte ao cliente
+# Via Láxia 0.47.7 — Suporte ao cliente
 
 No lugar onde estava "Libras" no feed, agora fica o **Suporte ao cliente**:
-um robozinho pequeno de fone (🤖🎧) com o texto "suporte ao cliente"
+um fone de ouvido 🎧 dentro de uma bolinha, com o texto "suporte ao cliente"
 embaixo. Quem toca nele abre a tela de suporte — a mensagem **não** vai
 para o Muse; ela cai **direto na central de administração do Marco**.
 
 ## Como funciona
 
-1. O usuário toca no robozinho do suporte no feed.
+1. O usuário toca no fone do suporte no feed. Não precisa de verificação nenhuma: sem login, sem e-mail, sem senha — o aplicativo cria uma identidade anônima do aparelho e a mensagem vai direto para a central.
 2. Na tela de suporte ele escreve a mensagem (dúvida ou erro) e toca
    em **Enviar**. A conversa dele aparece ali mesmo, com as respostas
    do Marco.

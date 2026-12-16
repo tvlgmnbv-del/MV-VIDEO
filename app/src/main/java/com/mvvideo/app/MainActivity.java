@@ -7,6 +7,7 @@ import android.animation.ValueAnimator;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.ContentUris;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
@@ -243,6 +244,34 @@ public class MainActivity extends Activity {
     private ConnectivityManager.NetworkCallback networkCallback;
     private String creatorReturn = "profile";
     private boolean showAgendaContacts = false;
+
+    // Idioma (0.47.7): aplica o idioma salvo antes de montar a tela,
+    // para o aplicativo abrir já no idioma escolhido.
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(updateBaseContextLocale(base));
+    }
+
+    private Context updateBaseContextLocale(Context base) {
+        String tag = "";
+        try { tag = VideoStore.prefs(base).getString("app_language", ""); } catch (Exception ignored) {}
+        if (tag == null || tag.isEmpty()) return base;
+        Locale locale = Locale.forLanguageTag(tag);
+        Locale.setDefault(locale);
+        Configuration config = new Configuration(base.getResources().getConfiguration());
+        config.setLocale(locale);
+        return base.createConfigurationContext(config);
+    }
+
+    private void applyAppLanguage(String tag) {
+        VideoStore.prefs(this).edit().putString("app_language", tag).apply();
+        Locale locale = Locale.forLanguageTag(tag);
+        Locale.setDefault(locale);
+        Configuration config = getResources().getConfiguration();
+        config.setLocale(locale);
+        getResources().updateConfiguration(config, getResources().getDisplayMetrics());
+        recreate();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -932,6 +961,7 @@ public class MainActivity extends Activity {
         else if ("favorite_materials".equals(next)) showFavoriteMaterials();
         else if ("friends".equals(next)) showAddFriends();
         else if ("settings".equals(next)) showSettings();
+        else if ("language".equals(next)) showLanguageSettings();
         else if ("phone_link".equals(next)) showPhoneLink();
         else if ("account_management".equals(next)) showAccountManagement();
         else if ("account_login".equals(next)) showAccountLogin();
@@ -2367,6 +2397,9 @@ public class MainActivity extends Activity {
         messageView.setPadding(0, dp(16), 0, 0);
         box.addView(titleView);
         box.addView(messageView);
+        Button support = button("🎧 Suporte ao cliente", false);
+        support.setOnClickListener(v -> show("support"));
+        box.addView(support);
         if (!searchQuery.isEmpty() || !"all".equals(categoryFilter)
                 || !"for_you".equals(feedTab)) {
             Button all = button("Ver todos os vídeos", true);
@@ -2553,7 +2586,7 @@ public class MainActivity extends Activity {
         actions.setPadding(dp(4), dp(8), dp(8), dp(12));
         FrameLayout.LayoutParams actionsParams = new FrameLayout.LayoutParams(
                 dp(86), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.BOTTOM);
-        actionsParams.bottomMargin = dp(18);
+        actionsParams.bottomMargin = dp(12);
         page.addView(actions, actionsParams);
 
         actions.addView(ownerAvatar(video));
@@ -2656,7 +2689,7 @@ public class MainActivity extends Activity {
         Integer realComments = remoteCommentCounts.get(video.id);
         int commentCount = realComments != null ? realComments
                 : video.baseComments + VideoStore.comments(this, video.id).size();
-        actions.addView(actionButton("💬", !video.own && video.forbidComments ? "Sem comentar" : formatCount(commentCount), "#FFFFFF", v -> showComments(video)));
+        actions.addView(commentDotsButton(video, commentCount));
         actions.addView(actionButton("➦", !video.own && video.forbidShare ? "Sem encaminhar" : formatCount(VideoStore.shareCount(this, video)), "#FFFFFF", v -> shareVideo(video)));
         actions.addView(actionButton("⬇", video.own || video.allowDownload || video.allowVideoOnlyDownload ? "Baixar" : "Sem baixar", "#FFFFFF", v -> downloadVideo(video)));
         actions.addView(audioDiscButton(video));
@@ -2850,6 +2883,13 @@ public class MainActivity extends Activity {
                 outline.setOval(0, 0, view.getWidth(), view.getHeight());
             }
         });
+        // Anel branco em volta da bolinha, estilo Kwai: a foto redonda
+        // do autor fica bem visível na lateral, com o "Seguir" embaixo.
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(Color.TRANSPARENT);
+        ring.setStroke(dp(2), Color.WHITE);
+        frame.setBackground(ring);
         String photoUri = video.ownerPhotoUri;
         if ((photoUri == null || photoUri.isEmpty()) && video.own) {
             photoUri = VideoStore.prefs(this).getString("profile_photo", "");
@@ -2859,8 +2899,10 @@ public class MainActivity extends Activity {
         if (!housePhoto && photoUri != null && !photoUri.isEmpty()) {
             try { photo.setImageURI(Uri.parse(photoUri)); } catch (Exception ignored) {}
         }
-        frame.addView(photo, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams photoParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        photoParams.setMargins(dp(2), dp(2), dp(2), dp(2));
+        frame.addView(photo, photoParams);
         if (!housePhoto && (photoUri == null || photoUri.isEmpty())) {
             String initial = video.ownerName == null || video.ownerName.isEmpty()
                     ? "M" : video.ownerName.substring(0, 1).toUpperCase(Locale.ROOT);
@@ -2896,9 +2938,9 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(0, dp(7), 0, dp(7));
+        box.setPadding(0, dp(5), 0, dp(5));
         box.setOnClickListener(listener);
-        TextView iconView = text(icon, color, 30, true);
+        TextView iconView = text(icon, color, 28, true);
         iconView.setGravity(Gravity.CENTER);
         iconView.setShadowLayer(7, 0, 1, Color.BLACK);
         TextView labelView = text(label, "#FFFFFF", 13, true);
@@ -3081,9 +3123,38 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Botão de comentar estilo Kwai (0.47.7): uma bolinha com três
+    // pontinhos dentro, com a quantidade de comentários embaixo. Quem
+    // toca abre os comentários do vídeo, como era antigamente.
+    private View commentDotsButton(VideoStore.VideoItem video, int commentCount) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(4), dp(5), dp(4), dp(5));
+        TextView dots = new TextView(this);
+        dots.setText("⋯");
+        dots.setTextSize(28);
+        dots.setTypeface(null, android.graphics.Typeface.BOLD);
+        dots.setTextColor(Color.WHITE);
+        dots.setGravity(Gravity.CENTER);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(Color.argb(200, 20, 20, 30));
+        circle.setStroke(dp(2), Color.WHITE);
+        dots.setBackground(circle);
+        dots.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        box.addView(dots);
+        TextView label = text(!video.own && video.forbidComments ? "Sem comentar" : formatCount(commentCount), "#FFFFFF", 13, true);
+        label.setGravity(Gravity.CENTER);
+        label.setShadowLayer(7, 0, 1, Color.BLACK);
+        box.addView(label);
+        box.setOnClickListener(v -> showComments(video));
+        return box;
+    }
+
     // Cantinho perto do perfil: sem ícone de baixar áudio/música.
-    // No lugar, o Suporte ao cliente (0.47.6): robozinho pequeno de fone
-    // com carinha, com o texto "suporte ao cliente" embaixo. Quem toca
+    // No lugar, o Suporte ao cliente (0.47.7): um fone de ouvido dentro
+    // de uma bolinha, com o texto "suporte ao cliente" embaixo. Quem toca
     // manda uma mensagem que cai na central do Marco, pelo Firebase —
     // nunca para o assistente (Muse).
     private View audioDiscButton(VideoStore.VideoItem video) {
@@ -3091,17 +3162,17 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setPadding(dp(4), dp(6), dp(4), dp(6));
-        TextView robot = new TextView(this);
-        robot.setText("🤖🎧");
-        robot.setTextSize(18);
-        robot.setGravity(Gravity.CENTER);
+        TextView headphone = new TextView(this);
+        headphone.setText("🎧");
+        headphone.setTextSize(26);
+        headphone.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(Color.argb(200, 20, 20, 30));
         circle.setStroke(dp(2), Color.parseColor("#FFD700"));
-        robot.setBackground(circle);
-        robot.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
-        box.addView(robot);
+        headphone.setBackground(circle);
+        headphone.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        box.addView(headphone);
         TextView label = text("suporte ao\ncliente", "#FFFFFF", 11, true);
         label.setGravity(Gravity.CENTER);
         box.addView(label);
@@ -3114,21 +3185,33 @@ public class MainActivity extends Activity {
     // mesmo projeto mv-video-d3ed0). A mensagem cai direto na central e o
     // Marco responde por lá. Nada vai para o Muse.
     private void showSupportScreen() {
-        addLightHeader("💬 Suporte ao cliente", "home");
+        addLightHeader("🎧 Suporte ao cliente", "home");
         LinearLayout intro = lightCard();
-        TextView robot = text("🤖🎧", "#111111", 40, true);
+        TextView robot = text("🎧", "#111111", 40, true);
         robot.setGravity(Gravity.CENTER);
         intro.addView(robot);
         intro.addView(text("Olá! Eu sou o suporte do Via Láxia. Escreva sua "
                 + "dúvida ou o erro que apareceu e o Marco responde para você por aqui.",
                 "#333333", 16, false));
         content.addView(intro);
+        // 0.47.7 — suporte SEM verificação nenhuma: qualquer usuário
+        // pode clicar no fone e mandar mensagem, sem login, sem e-mail,
+        // sem senha. Se ainda não houver identidade, cria uma identidade
+        // anônima do aparelho (só para a mensagem ter um remetente) e
+        // abre a conversa; a mensagem cai na central do Marco.
         if (!AccountSync.isSignedIn()) {
-            creatorCard("💎 Entre na sua conta",
-                    "Entre na sua conta para mandar mensagem ao suporte e ver as respostas.");
-            Button login = button("Entrar na minha conta", true);
-            login.setOnClickListener(v -> show("account_login"));
-            content.addView(login);
+            content.addView(text("Ligando o suporte…", "#666666", 15, false));
+            AccountSync.ensureAnonymousIdentity(new AccountSync.Callback() {
+                @Override public void onSuccess(String message) {
+                    show("support");
+                }
+                @Override public void onError(String message) {
+                    Toast.makeText(MainActivity.this,
+                            "Não consegui ligar o suporte agora. Verifique a internet e toque no fone de novo.",
+                            Toast.LENGTH_LONG).show();
+                    show("home");
+                }
+            });
             return;
         }
         final String myUid = AccountSync.currentUid();
@@ -3186,16 +3269,18 @@ public class MainActivity extends Activity {
 
     private void sendSupportChatMessage(String uid, String message) {
         SharedPreferences prefs = VideoStore.prefs(this);
+        String senderName = prefs.getString("profile_name", "");
+        if (senderName == null || senderName.trim().isEmpty()) senderName = "Usuário do Via Láxia";
         Map<String, Object> chat = new HashMap<>();
         chat.put("uid", uid);
-        chat.put("userName", prefs.getString("profile_name", ""));
+        chat.put("userName", senderName);
         chat.put("userEmail", prefs.getString("profile_email", ""));
         chat.put("lastMessage", message);
         chat.put("status", "open");
         chat.put("updatedAt", FieldValue.serverTimestamp());
         Map<String, Object> msg = new HashMap<>();
         msg.put("from", "user");
-        msg.put("senderName", prefs.getString("profile_name", ""));
+        msg.put("senderName", senderName);
         msg.put("text", message);
         msg.put("createdAt", FieldValue.serverTimestamp());
         FirebaseBackend.firestore().collection("support_chats").document(uid)
@@ -7542,7 +7627,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isSettingsSubpage(String value) {
-        return "phone_link".equals(value) || "account_management".equals(value)
+        return "language".equals(value) || "phone_link".equals(value) || "account_management".equals(value)
                 || "privacy_settings".equals(value) || "push_notifications".equals(value)
                 || "other_notifications".equals(value) || "wallet".equals(value)
                 || "parental".equals(value) || "help".equals(value) || "about".equals(value)
@@ -7934,8 +8019,86 @@ public class MainActivity extends Activity {
                 "#333333", 16, false));
         content.addView(emailCard);
         addDivider();
+        addSettingsRow("🌐", "Idioma",
+                currentLanguageName(), v -> show("language"));
+        addDivider();
         addSettingsRow("⚠️", "Apagar conta",
                 "Apagar todos os dados", v -> confirmDeleteAccount());
+    }
+
+    private String currentLanguageName() {
+        String tag = VideoStore.prefs(this).getString("app_language", "");
+        if (tag == null || tag.isEmpty()) return "Português (Brasil)";
+        Locale locale = Locale.forLanguageTag(tag);
+        String name = locale.getDisplayName(locale);
+        return name == null || name.isEmpty() ? tag : name;
+    }
+
+    // Idioma (0.47.7): lista completa de idiomas que o Android conhece —
+    // incluindo os da África e do resto do mundo. Quem baixar o aplicativo
+    // procura o idioma dele, toca, e o aplicativo troca na hora e salva.
+    private void showLanguageSettings() {
+        addLightHeader("🌐 Idioma", "settings");
+        LinearLayout card = lightCard();
+        card.addView(text("Escolha o idioma do aplicativo", "#111111", 20, true));
+        card.addView(text("O idioma muda na hora e fica salvo neste aparelho. Os textos do sistema (datas, números e voz) passam a usar o idioma escolhido.",
+                "#666666", 16, false));
+        content.addView(card);
+        final EditText search = input("Procurar idioma…", "");
+        content.addView(search);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        content.addView(list);
+        fillLanguageList(list, "");
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                fillLanguageList(list, String.valueOf(s));
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+    }
+
+    private void fillLanguageList(LinearLayout list, String filter) {
+        list.removeAllViews();
+        String q = filter == null ? "" : filter.trim().toLowerCase(Locale.ROOT);
+        String current = VideoStore.prefs(this).getString("app_language", "");
+        for (Locale locale : languageLocales()) {
+            final String tag = locale.toLanguageTag();
+            final String nativeName = locale.getDisplayName(locale);
+            String englishName = locale.getDisplayName(Locale.ENGLISH);
+            String hay = (nativeName + " " + englishName + " " + tag).toLowerCase(Locale.ROOT);
+            if (!q.isEmpty() && !hay.contains(q)) continue;
+            String label = nativeName + (englishName.equalsIgnoreCase(nativeName) ? "" : "  ·  " + englishName);
+            if (tag.equals(current)) label = "✓ " + label;
+            TextView row = text(label, "#111111", 17, tag.equals(current));
+            row.setPadding(dp(4), dp(14), dp(4), dp(14));
+            row.setOnClickListener(v -> {
+                applyAppLanguage(tag);
+                Toast.makeText(MainActivity.this, "Idioma alterado para " + nativeName + ".", Toast.LENGTH_SHORT).show();
+            });
+            list.addView(row);
+        }
+        if (list.getChildCount() == 0) {
+            list.addView(text("Nenhum idioma encontrado.", "#666666", 16, false));
+        }
+    }
+
+    private java.util.List<Locale> languageLocales() {
+        java.util.Map<String, Locale> byTag = new java.util.TreeMap<>();
+        for (Locale locale : Locale.getAvailableLocales()) {
+            if (locale.getLanguage() == null || locale.getLanguage().isEmpty()) continue;
+            String tag = locale.toLanguageTag();
+            if (!byTag.containsKey(tag)) byTag.put(tag, locale);
+        }
+        java.util.List<Locale> out = new java.util.ArrayList<>(byTag.values());
+        out.sort((a, b) -> {
+            String ta = a.toLanguageTag(), tb = b.toLanguageTag();
+            if ("pt-BR".equals(ta)) return -1;
+            if ("pt-BR".equals(tb)) return 1;
+            return a.getDisplayName(a).compareToIgnoreCase(b.getDisplayName(b));
+        });
+        return out;
     }
 
     private void showPhoneLink() {
