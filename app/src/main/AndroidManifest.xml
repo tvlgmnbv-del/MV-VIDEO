@@ -45,9 +45,13 @@
             android:exported="true"
             android:grantUriPermissions="true" />
 
+        <!-- 0.47.3: sem nome embaixo do ícone no launcher. O rótulo
+             vazio é só da MainActivity (a tela que abre); o nome do
+             aplicativo (@string/app_name) continua para o resto. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:label=""
             android:launchMode="singleTop"
             android:screenOrientation="portrait">
             <intent-filter>

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Só a foto enviada por Marco como ícone, com as luzes de Natal da
-     própria foto. Sem arco nem luzinhas desenhados por cima. O ícone
-     do launcher é estático no Android; quem pisca é o widget. -->
+<!-- Icone 0.47.3: sem foto, so o texto "LAXIA videos" em preto sobre
+     fundo vermelho. O PNG vem de app/icon-src/ic_launcher_foreground
+     (restaurado como ic_launcher_photo.png pelo launcher-icon.gradle).
+     O icone do launcher e estatico no Android; quem pisca e o widget. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@drawable/ic_launcher_photo" />
 </layer-list>

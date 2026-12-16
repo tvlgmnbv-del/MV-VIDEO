@@ -165,6 +165,18 @@ public class MainActivity extends Activity {
     private String profileFeedReturn = "profile";
     private VideoView currentVideoView;
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    // Abertura 0.47.3: mensagem dourada piscando por 5 segundos antes
+    // dos vídeos. Só na abertura fria; ao recriar a tela, não mostra
+    // de novo. O feed só começa quando a mensagem some.
+    private View splashOverlay;
+    private TextView splashMessageView;
+    private ObjectAnimator splashBlinkAnimator;
+    private boolean splashActive = false;
+    private static final long SPLASH_DURATION_MS = 5000;
+    private final Runnable splashHideRunnable = new Runnable() {
+        @Override public void run() { hideOpeningSplash(); }
+    };
     private Runnable gameTicker;
     private int gameScore;
     private int gameSeconds;
@@ -221,8 +233,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-        // Sem foto/tela de abertura: clicou no ícone, já vai direto
-        // para os vídeos. Só o pisca-pisca da borda continua.
+        // Abertura 0.47.3: mensagem dourada piscando por 5 segundos
+        // antes dos vídeos. Só na abertura fria; ao girar ou recriar
+        // a tela, não mostra de novo.
+        if (savedInstanceState == null) startOpeningSplash();
         ChristmasBorderLightsView.install(this);
         applySafeAreasAndResponsiveLayout();
         feedContainer = findViewById(R.id.feed_container);
@@ -300,7 +314,9 @@ public class MainActivity extends Activity {
         watchConnectivity();
         // Baixou, abriu, já vê os vídeos: sem login no início. A
         // identidade segura é criada por trás, sem travar a entrada.
-        show("home");
+        // Com a abertura 0.47.3, o feed só aparece quando a mensagem
+        // dourada some, depois de 5 segundos.
+        if (!splashActive) show("home");
         ensureIdentityInBackground();
         autoSyncProfile(false);
         refreshRemoteVideos();
@@ -320,6 +336,35 @@ public class MainActivity extends Activity {
         handler.postDelayed(this::showUpdatedNoticeIfNeeded, 900);
         handler.postDelayed(() -> checkForUpdate(true), 1500);
         scheduleHourlyViaLaxia();
+    }
+
+    // Abertura 0.47.3: tela preta com a mensagem dourada apagando e
+    // acendendo por 5 segundos. O feed só começa quando ela some, para
+    // nenhum vídeo tocar por trás da mensagem. Um link aberto durante
+    // a abertura (perfil ou e-mail) some com ela na hora.
+    private void startOpeningSplash() {
+        splashOverlay = findViewById(R.id.splash_overlay);
+        splashMessageView = findViewById(R.id.splash_message);
+        if (splashOverlay == null || splashMessageView == null) return;
+        splashOverlay.setVisibility(View.VISIBLE);
+        splashActive = true;
+        splashBlinkAnimator = ObjectAnimator.ofFloat(
+                splashMessageView, "alpha", 1f, 0.15f, 1f);
+        splashBlinkAnimator.setDuration(1200);
+        splashBlinkAnimator.setRepeatCount(ValueAnimator.INFINITE);
+        splashBlinkAnimator.start();
+        handler.postDelayed(splashHideRunnable, SPLASH_DURATION_MS);
+    }
+
+    private void hideOpeningSplash() {
+        if (!splashActive) return;
+        splashActive = false;
+        handler.removeCallbacks(splashHideRunnable);
+        if (splashBlinkAnimator != null) splashBlinkAnimator.cancel();
+        if (splashOverlay != null) splashOverlay.setVisibility(View.GONE);
+        // Só volta para os vídeos se nada mais já tiver levado a tela
+        // para outro lugar durante a abertura (ex.: link de e-mail).
+        if ("home".equals(section)) show("home");
     }
 
 
@@ -468,7 +513,10 @@ public class MainActivity extends Activity {
         setIntent(intent);
         handleProfileIntent(intent);
         handleEmailLinkIntent(intent);
-        show("home");
+        // Se a abertura ainda estiver na tela, some com ela e vá
+        // para os vídeos; senão, vá direto.
+        if (splashActive) hideOpeningSplash();
+        else show("home");
     }
 
     // Link de entrada recebido por e-mail: confirma o e-mail, sem senha
@@ -526,7 +574,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (feedContainer != null && !"game".equals(section)) show(section);
+        if (feedContainer != null && !splashActive && !"game".equals(section)) show(section);
         if (AccountSync.isSignedIn()) {
             AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
         }
@@ -596,6 +644,7 @@ public class MainActivity extends Activity {
         for (ListenerRegistration registration : commentsListeners) registration.remove();
         commentsListeners.clear();
         stopLocalPlayer();
+        if (splashBlinkAnimator != null) splashBlinkAnimator.cancel();
         handler.removeCallbacksAndMessages(null);
         try {
             ConnectivityManager manager =
