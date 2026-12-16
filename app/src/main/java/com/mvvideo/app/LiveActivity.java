@@ -64,8 +64,9 @@ public class LiveActivity extends Activity {
         viewers = findViewById(R.id.live_viewers);
         followersView = findViewById(R.id.live_followers);
         toggle = findViewById(R.id.live_toggle);
-        // 0.47.19: sem foto de outra pessoa na tela da live. O espaço
-        // fica pronto e vazio para a foto que o Marco vai mandar.
+        // 0.47.21: foto do Marco logo abaixo do LIVE.
+        ImageView marcoPhoto = findViewById(R.id.live_marco_photo);
+        if (marcoPhoto != null) marcoPhoto.setImageBitmap(MarcoLivePhoto.bitmap());
         followers = Math.max(0, VideoStore.prefs(this).getInt("profile_followers", 0));
         likes = 0;
         for (VideoStore.VideoItem video : VideoStore.loadForAccount(
