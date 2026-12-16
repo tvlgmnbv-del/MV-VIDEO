@@ -263,7 +263,7 @@ final class RemoteVideos {
                 .whereEqualTo("status", "approved")
                 .orderBy("randomOrder")
                 .startAt(start)
-                .limit(20)
+                .limit(40)
                 .get()
                 .addOnSuccessListener(snapshot -> {
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
@@ -281,7 +281,7 @@ final class RemoteVideos {
                             .whereEqualTo("status", "approved")
                             .orderBy("randomOrder")
                             .startAt(0.0)
-                            .limit(20)
+                            .limit(40)
                             .get()
                             .addOnSuccessListener(wrap -> {
                                 java.util.Set<String> seen =
@@ -406,87 +406,242 @@ final class RemoteVideos {
     }
 
 
-    // 0.47.17: cache local do último feed. Ao abrir, o aplicativo
-    // mostra e toca estes vídeos na hora, sem esperar o Firebase;
-    // a busca nova corre em paralelo e só acrescenta vídeos.
+    // 0.47.22: COMPARTIMENTO local de vídeos dentro do Via Láxia.
+    // Guarda no aparelho uma lista grande (até 300) de vídeos do
+    // Firebase — informações + miniaturas em disco, sem baixar os
+    // vídeos inteiros. Ao abrir, e quando o Firebase falhar ou
+    // demorar, o próprio aplicativo responde do compartimento e
+    // toca na hora enquanto busca atrás. Cada busca nova ACUMULA
+    // no compartimento (não substitui), então ele enche sozinho
+    // com o uso e com a tarefa em segundo plano.
+    private static final int COMPARTMENT_MAX = 300;
+
+    private static java.io.File compartmentFile(Context context) {
+        return new java.io.File(context.getFilesDir(),
+                "feed_compartment_v2.json");
+    }
+
     static void saveFeedCache(Context context,
                               List<VideoStore.VideoItem> videos) {
         if (context == null || videos == null || videos.isEmpty()) return;
         new Thread(() -> {
             try {
+                // Começa pelo que já está no compartimento e junta
+                // os novos na frente, sem repetir.
+                java.util.LinkedHashMap<String, org.json.JSONObject> all =
+                        new java.util.LinkedHashMap<>();
+                for (VideoStore.VideoItem v : videos) {
+                    org.json.JSONObject o = compartmentJson(v);
+                    if (o != null) all.put(v.id, o);
+                }
+                for (VideoStore.VideoItem v : loadFeedCache(context)) {
+                    if (!all.containsKey(v.id)) {
+                        org.json.JSONObject o = compartmentJson(v);
+                        if (o != null) all.put(v.id, o);
+                    }
+                    if (all.size() >= COMPARTMENT_MAX) break;
+                }
                 org.json.JSONArray array = new org.json.JSONArray();
                 int count = 0;
-                for (VideoStore.VideoItem v : videos) {
-                    if (count >= 30) break;
-                    if (v == null || v.id == null || v.uri == null
-                            || v.uri.isEmpty()) continue;
-                    org.json.JSONObject o = new org.json.JSONObject();
-                    o.put("id", v.id); o.put("uri", v.uri);
-                    o.put("title", v.title == null ? "" : v.title);
-                    o.put("caption", v.caption == null ? "" : v.caption);
-                    o.put("createdAt", v.createdAt);
-                    o.put("ownerName", v.ownerName == null ? "" : v.ownerName);
-                    o.put("ownerId", v.ownerId == null ? "" : v.ownerId);
-                    o.put("ownerUsername",
-                            v.ownerUsername == null ? "" : v.ownerUsername);
-                    o.put("thumbnailUrl",
-                            v.thumbnailUrl == null ? "" : v.thumbnailUrl);
-                    o.put("category", v.category == null ? "" : v.category);
-                    o.put("durationSeconds", v.durationSeconds);
-                    o.put("allowDownload", v.allowDownload);
-                    o.put("aiContent", v.aiContent);
-                    o.put("baseLikes", v.baseLikes);
-                    o.put("baseComments", v.baseComments);
-                    o.put("baseShares", v.baseShares);
-                    o.put("coverColor", v.coverColor);
-                    array.put(o); count++;
+                for (org.json.JSONObject o : all.values()) {
+                    if (count++ >= COMPARTMENT_MAX) break;
+                    array.put(o);
                 }
-                if (count > 0) {
-                    VideoStore.prefs(context).edit()
-                            .putString("feed_cache_v1", array.toString())
-                            .apply();
+                if (array.length() == 0) return;
+                java.io.File file = compartmentFile(context);
+                java.io.File tmp = new java.io.File(
+                        context.getFilesDir(), "feed_compartment_v2.tmp");
+                java.io.FileWriter writer = new java.io.FileWriter(tmp);
+                writer.write(array.toString());
+                writer.close();
+                if (!tmp.renameTo(file)) {
+                    java.io.FileWriter direct =
+                            new java.io.FileWriter(file);
+                    direct.write(array.toString());
+                    direct.close();
+                    tmp.delete();
                 }
+                // Espelho leve nas preferências (primeiros 60) como
+                // reserva se o arquivo sumir.
+                org.json.JSONArray mirror = new org.json.JSONArray();
+                for (int i = 0; i < Math.min(60, array.length()); i++) {
+                    mirror.put(array.get(i));
+                }
+                VideoStore.prefs(context).edit()
+                        .putString("feed_cache_v1", mirror.toString())
+                        .apply();
+                prefetchThumbnails(context, videos);
             } catch (Exception ignored) { }
         }).start();
+    }
+
+    private static org.json.JSONObject compartmentJson(
+            VideoStore.VideoItem v) {
+        try {
+            if (v == null || v.id == null || v.id.isEmpty()
+                    || !isPlayableFeedUri(v.uri)) return null;
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("id", v.id); o.put("uri", v.uri);
+            o.put("title", v.title == null ? "" : v.title);
+            o.put("caption", v.caption == null ? "" : v.caption);
+            o.put("createdAt", v.createdAt);
+            o.put("ownerName", v.ownerName == null ? "" : v.ownerName);
+            o.put("ownerId", v.ownerId == null ? "" : v.ownerId);
+            o.put("ownerUsername",
+                    v.ownerUsername == null ? "" : v.ownerUsername);
+            o.put("thumbnailUrl",
+                    v.thumbnailUrl == null ? "" : v.thumbnailUrl);
+            o.put("category", v.category == null ? "" : v.category);
+            o.put("durationSeconds", v.durationSeconds);
+            o.put("allowDownload", v.allowDownload);
+            o.put("aiContent", v.aiContent);
+            o.put("baseLikes", v.baseLikes);
+            o.put("baseComments", v.baseComments);
+            o.put("baseShares", v.baseShares);
+            o.put("coverColor", v.coverColor);
+            return o;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // Miniaturas dos próximos vídeos já no aparelho: abrir e
+    // deslizar mostram imagem na hora, nunca tela preta.
+    private static void prefetchThumbnails(Context context,
+            List<VideoStore.VideoItem> videos) {
+        try {
+            java.io.File dir = new java.io.File(
+                    context.getCacheDir(), "thumbs");
+            dir.mkdirs();
+            int done = 0;
+            for (VideoStore.VideoItem v : videos) {
+                if (done >= 60) break;
+                String thumbUrl = v.thumbnailUrl != null
+                        && v.thumbnailUrl.startsWith("https://")
+                        ? v.thumbnailUrl : "";
+                if (thumbUrl.isEmpty()
+                        && v.uri != null
+                        && v.uri.startsWith(
+                                "https://www.youtube.com/embed/")) {
+                    String id = v.uri.substring(
+                            "https://www.youtube.com/embed/".length());
+                    int cut = id.length();
+                    for (char sep : new char[]{'?', '&', '#', '/'}) {
+                        int i = id.indexOf(sep);
+                        if (i >= 0 && i < cut) cut = i;
+                    }
+                    thumbUrl = "https://i.ytimg.com/vi/"
+                            + id.substring(0, cut) + "/hqdefault.jpg";
+                }
+                if (thumbUrl.isEmpty()) continue;
+                java.io.File file = new java.io.File(dir,
+                        Math.abs(thumbUrl.hashCode()) + ".jpg");
+                if (file.isFile() && file.length() > 0) continue;
+                try {
+                    java.net.HttpURLConnection conn =
+                            (java.net.HttpURLConnection)
+                                    new java.net.URL(thumbUrl)
+                                            .openConnection();
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(4000);
+                    java.io.InputStream in = conn.getInputStream();
+                    java.io.FileOutputStream out =
+                            new java.io.FileOutputStream(file);
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = in.read(buffer)) > 0) {
+                        out.write(buffer, 0, read);
+                    }
+                    out.close();
+                    in.close();
+                    conn.disconnect();
+                    done++;
+                } catch (Exception ignored) { }
+            }
+        } catch (Exception ignored) { }
     }
 
     static List<VideoStore.VideoItem> loadFeedCache(Context context) {
         List<VideoStore.VideoItem> result = new ArrayList<>();
         if (context == null) return result;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        // Compartimento em arquivo primeiro; reserva das
+        // preferências depois. Formato que não toca (webm preso
+        // de versões anteriores) é descartado aqui também.
+        String[] raws = new String[2];
         try {
-            String raw = VideoStore.prefs(context)
-                    .getString("feed_cache_v1", "[]");
-            org.json.JSONArray array = new org.json.JSONArray(raw);
-            for (int i = 0; i < array.length(); i++) {
-                org.json.JSONObject o = array.optJSONObject(i);
-                if (o == null) continue;
-                String uri = o.optString("uri", "");
-                if (uri.isEmpty()) continue;
-                VideoStore.VideoItem v = new VideoStore.VideoItem(
-                        o.optString("id", ""), uri,
-                        o.optString("title", "Vídeo"),
-                        o.optString("caption", ""), false,
-                        o.optLong("createdAt", 0L),
-                        o.optString("ownerName", "Criador Via Láxia"), "",
-                        false, o.optBoolean("allowDownload", false),
-                        o.optBoolean("aiContent", false),
-                        o.optInt("baseLikes", 0),
-                        o.optInt("baseComments", 0),
-                        o.optInt("baseShares", 0));
-                v.ownerId = o.optString("ownerId", v.ownerId);
-                v.ownerUsername = o.optString("ownerUsername", "");
-                v.thumbnailUrl = o.optString("thumbnailUrl", "");
-                String category = o.optString("category", "");
-                if (!category.isEmpty()) v.category = category;
-                v.durationSeconds = o.optLong("durationSeconds", -1L);
-                int cover = o.optInt("coverColor", 0);
-                if (cover != 0) v.coverColor = cover;
-                v.remote = true;
-                v.status = "approved";
-                result.add(v);
+            java.io.File file = compartmentFile(context);
+            if (file.isFile() && file.length() > 0) {
+                java.io.FileInputStream in =
+                        new java.io.FileInputStream(file);
+                java.io.ByteArrayOutputStream bytes =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    bytes.write(buffer, 0, read);
+                }
+                in.close();
+                raws[0] = bytes.toString("UTF-8");
             }
         } catch (Exception ignored) { }
+        raws[1] = VideoStore.prefs(context)
+                .getString("feed_cache_v1", "[]");
+        for (String raw : raws) {
+            if (raw == null || raw.isEmpty()) continue;
+            try {
+                org.json.JSONArray array = new org.json.JSONArray(raw);
+                for (int i = 0; i < array.length(); i++) {
+                    if (result.size() >= COMPARTMENT_MAX) break;
+                    org.json.JSONObject o = array.optJSONObject(i);
+                    if (o == null) continue;
+                    String id = o.optString("id", "");
+                    String uri = o.optString("uri", "");
+                    if (id.isEmpty() || !seen.add(id)) continue;
+                    if (!isPlayableFeedUri(uri)) continue;
+                    VideoStore.VideoItem v = new VideoStore.VideoItem(
+                            id, uri,
+                            o.optString("title", "Vídeo"),
+                            o.optString("caption", ""), false,
+                            o.optLong("createdAt", 0L),
+                            o.optString("ownerName",
+                                    "Criador Via Láxia"), "",
+                            false, o.optBoolean("allowDownload", false),
+                            o.optBoolean("aiContent", false),
+                            o.optInt("baseLikes", 0),
+                            o.optInt("baseComments", 0),
+                            o.optInt("baseShares", 0));
+                    v.ownerId = o.optString("ownerId", v.ownerId);
+                    v.ownerUsername = o.optString("ownerUsername", "");
+                    v.thumbnailUrl = o.optString("thumbnailUrl", "");
+                    String category = o.optString("category", "");
+                    if (!category.isEmpty()) v.category = category;
+                    v.durationSeconds =
+                            o.optLong("durationSeconds", -1L);
+                    int cover = o.optInt("coverColor", 0);
+                    if (cover != 0) v.coverColor = cover;
+                    v.remote = true;
+                    v.status = "approved";
+                    result.add(v);
+                }
+            } catch (Exception ignored) { }
+        }
         return result;
+    }
+
+    // 0.47.22: formato que o aparelho toca de verdade no feed.
+    // Os vídeos Wikimedia entraram todos em .webm (VP9/Opus, arquivo
+    // original pesado): o VideoView de muitos aparelhos não prepara
+    // esse formato e a tela ficava preta para sempre. WebM/OGV/MOV
+    // de fora ficam fora do feed; YouTube embed e MP4/M4V tocam.
+    static boolean isPlayableFeedUri(String uri) {
+        if (uri == null || uri.isEmpty()) return false;
+        if (uri.startsWith("https://www.youtube.com/embed/")) return true;
+        if (!uri.startsWith("https://")) return false;
+        String clean = uri.toLowerCase(java.util.Locale.ROOT);
+        int q = clean.indexOf('?');
+        if (q >= 0) clean = clean.substring(0, q);
+        return clean.endsWith(".mp4") || clean.endsWith(".m4v");
     }
 
     private static VideoStore.VideoItem fromDocument(DocumentSnapshot doc) {
@@ -505,6 +660,11 @@ final class RemoteVideos {
             playbackUrl = embedUrl;
         } else {
             playbackUrl = youtubeEmbedUrl(playbackUrl);
+        }
+        // Vídeo de fora em formato que o aparelho não toca (webm
+        // etc.) não entra no feed: era a tela preta sem vídeo.
+        if (!playbackUrl.isEmpty() && !isPlayableFeedUri(playbackUrl)) {
+            return null;
         }
         long createdAt = createdAtMillis(doc);
         VideoStore.VideoItem video = new VideoStore.VideoItem(

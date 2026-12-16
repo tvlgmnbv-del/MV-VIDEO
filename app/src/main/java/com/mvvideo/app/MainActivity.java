@@ -196,6 +196,11 @@ public class MainActivity extends Activity {
     private final java.util.Map<String, Integer> youtubeAttempts =
             new HashMap<>();
     private int consecutiveYoutubeSkips = 0;
+    // 0.47.22: miniatura POR CIMA do player até o vídeo tocar de
+    // verdade (nunca tela preta) e contador de pulos de vídeo
+    // direto quebrado.
+    private ImageView currentFeedThumb;
+    private int consecutiveBrokenSkips = 0;
     private int youtubeLoadingChecks = 0;
     // 0.47.15: relógio do vigia — troca/recuperação em até ~4 s.
     private long youtubeWatchStartedAt = 0L;
@@ -647,7 +652,16 @@ public class MainActivity extends Activity {
         remoteVideosFetchedAt = now;
         RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
-                remoteVideos = videos;
+                // Compartimento: junta os novos com os que já
+                // estavam guardados no aparelho, sem perder a lista
+                // grande quando o Firebase responde só uma parte.
+                java.util.LinkedHashMap<String, VideoStore.VideoItem>
+                        merged = new java.util.LinkedHashMap<>();
+                for (VideoStore.VideoItem v : videos) merged.put(v.id, v);
+                for (VideoStore.VideoItem v : remoteVideos) {
+                    if (!merged.containsKey(v.id)) merged.put(v.id, v);
+                }
+                remoteVideos = new ArrayList<>(merged.values());
                 remoteVideosError = "";
                 RemoteVideos.saveFeedCache(MainActivity.this, videos);
                 if (!"home".equals(section)) return;
@@ -671,8 +685,16 @@ public class MainActivity extends Activity {
                 preloadNextYoutubeVideos();
             }
             @Override public void onError(String message) {
+                // Firebase não respondeu: o compartimento local
+                // responde pelo aplicativo e o feed continua.
                 remoteVideosError = message == null ? "" : message;
-                if ("home".equals(section) && feedItems.isEmpty()) renderFeed();
+                if (remoteVideos.isEmpty()) {
+                    remoteVideos = RemoteVideos.loadFeedCache(
+                            MainActivity.this);
+                }
+                if ("home".equals(section) && feedItems.isEmpty()) {
+                    renderFeed();
+                }
             }
         });
     }
@@ -1366,7 +1388,7 @@ public class MainActivity extends Activity {
         feedIndex = 0;
         updateTopTabs();
         if ("live".equals(tab)) {
-            showSimpleFeedMessage("Live", "Nenhuma live agora. Toque no + e escolha Fazer live.");
+            showSimpleFeedMessage("Live", "Nenhuma live real agora neste teste local.\n\nRequisitos da live: 250 seguidores, cerca de 7.800 curtidas e nenhuma denúncia. Cumprindo, live aprovada: toque no + e escolha Fazer live.");
             return;
         }
         if ("shop".equals(tab)) {
@@ -2268,6 +2290,13 @@ public class MainActivity extends Activity {
         for (VideoStore.VideoItem video : all) {
             if (!seen.add(video.id)) continue;
             if (video.durationSeconds > 60) continue;
+            // 0.47.22: vídeo de fora em formato que o aparelho não
+            // toca (webm etc.) fora do feed — era a tela preta.
+            if (video.remote && video.uri != null
+                    && !video.uri.isEmpty()
+                    && !RemoteVideos.isPlayableFeedUri(video.uri)) {
+                continue;
+            }
             if (!video.own && VideoStore.isBlocked(this, video.ownerName)) continue;
             if (!"all".equals(categoryFilter) && !categoryFilter.equals(video.category)) continue;
             if ("following".equals(feedTab) && !video.own
@@ -2573,7 +2602,7 @@ public class MainActivity extends Activity {
                     + "var v=document.querySelector('video');"
                     + "if(/Erro 153|Error 153|não está disponível|"
                     + "indisponível|unavailable/i.test(t))return 'error';"
-                    + "if(v&&(v.readyState>=2||v.currentTime>0))return 'ok';"
+                    + "if(v&&!v.paused&&v.currentTime>0.15)return 'ok';"
                     + "return 'loading';})()",
                     value -> {
                         if (webView != currentYoutubeWebView) return;
@@ -2581,6 +2610,8 @@ public class MainActivity extends Activity {
                                 : value.replace("\"", "");
                         if ("ok".equals(state)) {
                             consecutiveYoutubeSkips = 0;
+                            consecutiveBrokenSkips = 0;
+                            hideFeedThumb();
                             youtubeLoadingChecks = 0;
                             watchYoutubeEnded(webView);
                             return;
@@ -2607,7 +2638,7 @@ public class MainActivity extends Activity {
                             watchYoutubePlayer(webView);
                             return;
                         }
-                        if (consecutiveYoutubeSkips < 5
+                        if (consecutiveYoutubeSkips < 20
                                 && feedIndex < feedItems.size() - 1) {
                             consecutiveYoutubeSkips++;
                             feedIndex++;
@@ -2665,7 +2696,7 @@ public class MainActivity extends Activity {
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        webView.setBackgroundColor(Color.BLACK);
+        webView.setBackgroundColor(Color.TRANSPARENT);
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -2778,7 +2809,7 @@ public class MainActivity extends Activity {
 
     // Miniatura imediata atrás do player: o usuário vê o vídeo em
     // menos de 5 s enquanto o player termina de carregar por cima.
-    private void addThumbnailBehind(FrameLayout page,
+    private ImageView addThumbnailBehind(FrameLayout page,
             VideoStore.VideoItem video, String videoId) {
         String thumbUrl = video.thumbnailUrl != null
                 && video.thumbnailUrl.startsWith("https://")
@@ -2787,6 +2818,8 @@ public class MainActivity extends Activity {
                         : "https://i.ytimg.com/vi/" + videoId
                                 + "/hqdefault.jpg");
         ImageView thumb = new ImageView(this);
+        thumb.setClickable(false);
+        thumb.setFocusable(false);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
         // Nunca tela preta: fundo colorido do vídeo enquanto a
         // miniatura chega.
@@ -2795,11 +2828,11 @@ public class MainActivity extends Activity {
         page.addView(thumb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        if (thumbUrl.isEmpty()) return;
+        if (thumbUrl.isEmpty()) return thumb;
         Bitmap cached = thumbCache.get(thumbUrl);
         if (cached != null) {
             thumb.setImageBitmap(cached);
-            return;
+            return thumb;
         }
         new Thread(() -> {
             try {
@@ -2845,12 +2878,38 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
         }).start();
+        return thumb;
+    }
+
+    // 0.47.22: some a miniatura só quando o vídeo já está tocando.
+    private void hideFeedThumb() {
+        if (currentFeedThumb != null) {
+            currentFeedThumb.animate().alpha(0f).setDuration(180)
+                    .withEndAction(() -> {
+                        if (currentFeedThumb != null) {
+                            currentFeedThumb.setVisibility(View.GONE);
+                        }
+                    }).start();
+        }
+    }
+
+    // 0.47.22: vídeo que não toca em poucos segundos pula sozinho
+    // para o próximo, sem travar na tela preta e sem aviso chato.
+    private void skipBrokenFeedVideo() {
+        if (!"home".equals(section) || userPausedVideo) return;
+        if (consecutiveBrokenSkips >= 20) return;
+        consecutiveBrokenSkips++;
+        if (!advanceFeed(1)) {
+            loadNextFeedPage();
+            advanceFeed(1);
+        }
     }
 
     private void addYoutubeEmbedView(FrameLayout page,
             VideoStore.VideoItem video) {
         String videoId = youtubeEmbedId(video.uri);
-        addThumbnailBehind(page, video, videoId);
+        ImageView thumb = addThumbnailBehind(page, video, videoId);
+        currentFeedThumb = thumb;
         // Embed direto na WebView, com referer/origem do aplicativo
         // (0.47.13, correção do Erro 153): o player oficial toca
         // dentro do app e o vigia pula vídeo que falhar.
@@ -2862,6 +2921,9 @@ public class MainActivity extends Activity {
         watchYoutubePlayer(webView);
         page.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Miniatura por cima do player preto até tocar de verdade;
+        // informações e botões laterais entram depois, por cima dela.
+        page.bringChildToFront(thumb);
         preloadNextYoutubeVideos();
     }
 
@@ -2881,12 +2943,23 @@ public class MainActivity extends Activity {
         } else if (video.uri != null && !video.uri.isEmpty()) {
             // Miniatura atrás também no vídeo direto: troca com
             // clareza, sem tela escura enquanto o próximo carrega.
-            addThumbnailBehind(page, video, "");
+            ImageView thumb = addThumbnailBehind(page, video, "");
+            currentFeedThumb = thumb;
             VideoView videoView = new VideoView(this);
             currentVideoView = videoView;
             page.addView(videoView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            page.bringChildToFront(thumb);
             videoView.setVideoURI(Uri.parse(video.uri));
+            // Vigia do vídeo direto: não preparou/tocou em 4 s
+            // (formato recusado, arquivo pesado, rede), pula sozinho.
+            handler.postDelayed(() -> {
+                if (currentVideoView == videoView
+                        && "home".equals(section) && !userPausedVideo
+                        && !videoView.isPlaying()) {
+                    skipBrokenFeedVideo();
+                }
+            }, 4000);
             videoView.setOnPreparedListener(mp -> {
                 // 0.47.18: sem loop — terminou, avança sozinho.
                 mp.setLooping(false);
@@ -2917,6 +2990,13 @@ public class MainActivity extends Activity {
                 if (!userPausedVideo && "home".equals(section)
                         && currentVideoView == videoView) {
                     videoView.start();
+                    consecutiveBrokenSkips = 0;
+                    handler.postDelayed(() -> {
+                        if (currentVideoView == videoView
+                                && videoView.isPlaying()) {
+                            hideFeedThumb();
+                        }
+                    }, 350);
                 }
             });
             videoView.setOnCompletionListener(mp -> {
@@ -2928,8 +3008,20 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+            videoView.setOnInfoListener((mp, what, extra) -> {
+                if (what == android.media.MediaPlayer
+                        .MEDIA_INFO_VIDEO_RENDERING_START
+                        && currentVideoView == videoView) {
+                    consecutiveBrokenSkips = 0;
+                    hideFeedThumb();
+                }
+                return false;
+            });
             videoView.setOnErrorListener((mp, what, extra) -> {
-                Toast.makeText(this, "Não consegui tocar este vídeo neste aparelho.", Toast.LENGTH_LONG).show();
+                // Sem aviso e sem tela preta: pula para o próximo.
+                if (currentVideoView == videoView) {
+                    handler.post(this::skipBrokenFeedVideo);
+                }
                 return true;
             });
         } else {
