@@ -66,6 +66,21 @@ public class MainActivity extends Activity {
         title.setTextColor(Color.WHITE);
         root.addView(title);
 
+        // Setinha de atualização — só ela, simples como o Marco pediu:
+        // azul normal; clicou: se tiver atualização fica VERDE e já
+        // atualiza logo (abre o download do APK novo); se não tiver,
+        // fica VERMELHA, dá dois piscados e volta a ficar AZUL.
+        // A versão nova é lida do Firestore, documento
+        // config/centralUpdate (latestVersionCode / latestVersionName /
+        // downloadUrl), igual à setinha do Via Láxia.
+        final TextView updateArrow = new TextView(this);
+        updateArrow.setText("⬇ Atualização");
+        updateArrow.setTextSize(20);
+        updateArrow.setTextColor(Color.parseColor("#1565C0"));
+        updateArrow.setPadding(0, 8, 0, 8);
+        updateArrow.setOnClickListener(v -> checkCentralUpdate(updateArrow));
+        root.addView(updateArrow);
+
         statusView = new TextView(this);
         statusView.setTextColor(Color.parseColor("#9FB6D8"));
         statusView.setTextSize(14);
@@ -130,8 +145,7 @@ public class MainActivity extends Activity {
         listen();
     }
 
-    private void listen() {
-        FirebaseFirestore db = FirebaseFirestore.getInstance();
+    private void listen() {        FirebaseFirestore db = FirebaseFirestore.getInstance();
         eventsReg = db.collection("admin_events")
                 .orderBy("createdAt", Query.Direction.DESCENDING).limit(200)
                 .addSnapshotListener((snap, err) -> {
@@ -159,6 +173,50 @@ public class MainActivity extends Activity {
                     }
                     chatsAdapter.notifyDataSetChanged();
                 });
+    }
+
+    /** Setinha de atualização da central (ver o comentário no onCreate). */
+    private void checkCentralUpdate(TextView arrow) {
+        if (!CentralApp.isFirebaseReady()) {
+            Toast.makeText(this, "Firebase não configurado — não dá para verificar atualização.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        FirebaseFirestore.getInstance().document("config/centralUpdate").get()
+                .addOnSuccessListener(d -> {
+                    long latest = 1;
+                    Object v = d.get("latestVersionCode");
+                    if (v instanceof Number) latest = ((Number) v).longValue();
+                    if (latest > 1) {
+                        // Tem atualização: VERDE e já atualiza logo.
+                        arrow.setTextColor(Color.parseColor("#00C853"));
+                        arrow.setText("⬇ Atualização disponível — baixando...");
+                        String url = str(d, "downloadUrl");
+                        if (url.isEmpty()) {
+                            url = "https://github.com/tvlgmnbv-del/MV-VIDEO/releases/download/central-latest/central.apk";
+                        }
+                        try {
+                            startActivity(new android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(url)));
+                        } catch (Exception e) {
+                            Toast.makeText(this, "Não consegui abrir o download.", Toast.LENGTH_LONG).show();
+                        }
+                    } else {
+                        // Não tem atualização: VERMELHA, dois piscados, volta AZUL.
+                        arrow.setTextColor(Color.parseColor("#D32F2F"));
+                        arrow.setText("⬇ Sem atualização");
+                        android.os.Handler h = new android.os.Handler(getMainLooper());
+                        h.postDelayed(() -> arrow.setVisibility(android.view.View.INVISIBLE), 300);
+                        h.postDelayed(() -> arrow.setVisibility(android.view.View.VISIBLE), 600);
+                        h.postDelayed(() -> arrow.setVisibility(android.view.View.INVISIBLE), 900);
+                        h.postDelayed(() -> {
+                            arrow.setVisibility(android.view.View.VISIBLE);
+                            arrow.setTextColor(Color.parseColor("#1565C0"));
+                            arrow.setText("⬇ Atualização");
+                        }, 1200);
+                    }
+                })
+                .addOnFailureListener(e -> Toast.makeText(this, "Não consegui verificar a atualização.", Toast.LENGTH_LONG).show());
     }
 
     private String formatEvent(DocumentSnapshot d) {
