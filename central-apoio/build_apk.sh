@@ -1,12 +1,17 @@
 #!/bin/bash
-# Apoio 3.0.0 — Android puro, SEM bibliotecas Firebase.
+# Apoio 3.1.0 — acesso pelo código do FIREBASE. — Android puro, SEM bibliotecas Firebase.
 # Fala com o Firebase por HTTPS direto (Auth/Firestore REST).
 # Monta sem Gradle: aapt2/javac/d8/zipalign/apksigner.
 set -e
 if [ -z "${CENTRAL_FIREBASE_API_KEY:-}" ] && [ -f ~/workspace/.secrets/central-firebase-public.env ]; then
   set -a; . ~/workspace/.secrets/central-firebase-public.env; set +a
 fi
+if [ -z "${APOIO_ACCESS_HASH:-}" ] && [ -f ~/workspace/.secrets/apoio-access.env ]; then
+  set -a; . ~/workspace/.secrets/apoio-access.env; set +a
+fi
 : "${CENTRAL_FIREBASE_API_KEY:?defina CENTRAL_FIREBASE_API_KEY}"
+: "${APOIO_ACCESS_HASH:?defina APOIO_ACCESS_HASH (resumo do codigo)}"
+: "${APOIO_ACCESS_SALT:?defina APOIO_ACCESS_SALT}"
 PROJECT_ID="${CENTRAL_FIREBASE_PROJECT_ID:-mv-video-d3ed0}"
 ROOT=~/workspace/central-build
 SRC=~/workspace/apoio-rest
@@ -17,14 +22,14 @@ WORK=$SRC/build
 rm -rf "$WORK"; mkdir -p "$WORK"/{gen,classes,dex,compiled}
 mkdir -p ~/workspace/your_files
 
-# 1) Recursos + link (versão 6 / 3.0.0).
+# 1) Recursos + link (versão 7 / 3.1.0).
 "$BT/aapt2" compile --dir "$SRC/src/main/res" -o "$WORK/compiled/res.zip"
 sed 's|<manifest |<manifest package="com.vialaxia.apoio" |' \
   "$SRC/src/main/AndroidManifest.xml" > "$WORK/AndroidManifest.xml"
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$WORK/AndroidManifest.xml" \
   -R "$WORK/compiled/res.zip" --auto-add-overlay \
   --java "$WORK/gen" --min-sdk-version 24 --target-sdk-version 35 \
-  --version-code 6 --version-name 3.0.0 -o "$WORK/unsigned.apk"
+  --version-code 7 --version-name 3.1.0 -o "$WORK/unsigned.apk"
 
 # 2) BuildConfig: configuração pública do projeto (chave de API pública do
 # Firebase, igual à que vai em qualquer app cliente). Sem segredos.
@@ -33,10 +38,14 @@ cat > "$WORK/gen/com/vialaxia/apoio/BuildConfig.java" << EOF
 package com.vialaxia.apoio;
 public final class BuildConfig {
   public static final String APPLICATION_ID = "com.vialaxia.apoio";
-  public static final int VERSION_CODE = 6;
-  public static final String VERSION_NAME = "3.0.0";
+  public static final int VERSION_CODE = 7;
+  public static final String VERSION_NAME = "3.1.0";
   public static final String FIREBASE_API_KEY = "$CENTRAL_FIREBASE_API_KEY";
   public static final String FIREBASE_PROJECT_ID = "$PROJECT_ID";
+  // Resumo seguro do código de acesso do FIREBASE (o mesmo de
+  // config/apoioAccess no Firestore). O código puro não vai no APK.
+  public static final String APOIO_ACCESS_SALT = "$APOIO_ACCESS_SALT";
+  public static final String APOIO_ACCESS_HASH = "$APOIO_ACCESS_HASH";
 }
 EOF
 

@@ -54,10 +54,10 @@ public class MainActivity extends Activity {
     /** Primeira tela: FIREBASE + senha de acesso criada pelo Marco.
      *  Sem e-mail e sem senha do Google. */
     private void route() {
-        if (!ApoioApp.unlocked) {
-            if (Pin.existe(this)) { buildUnlock(); return; }
-            buildCreatePin(); return;
-        }
+        if (!ApoioApp.unlocked
+                && ApoioApp.prefs(this).getBoolean("acesso_ok", false))
+            ApoioApp.unlocked = true;
+        if (!ApoioApp.unlocked) { buildCodigoFirebase(); return; }
         build();
     }
 
@@ -109,47 +109,16 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    /** Primeira vez: criar a senha de acesso e confirmar. */
-    private void buildCreatePin() {
-        LinearLayout root = pinRoot("Criar senha de acesso",
-            "Crie sua senha de acesso ao Apoio. Ela fica guardada "
-            + "neste aparelho e vai ser o seu acesso: toda vez que "
-            + "abrir o Apoio, ele pede essa senha. Sem e-mail e "
-            + "sem senha do Google.");
-        EditText novo = pinField("Crie sua senha de acesso");
-        root.addView(novo, Ui.lp());
-        EditText conf = pinField("Repita a senha");
-        root.addView(conf, Ui.lp());
-        Button criar = Ui.button(this, "Criar senha e entrar");
-        criar.setOnClickListener(v -> {
-            try {
-                String a = novo.getText().toString();
-                String b = conf.getText().toString();
-                if (!Pin.formatoValido(a)) {
-                    status.setText("A senha precisa ter de 4 a 32 caracteres.");
-                    return;
-                }
-                if (!a.equals(b)) {
-                    status.setText("As duas senhas não são iguais. Confira e tente de novo.");
-                    return;
-                }
-                Pin.definir(this, a);
-                ApoioApp.unlocked = true;
-                build();
-                status.setText("Senha criada! Toque no + para ver os usuários.");
-            } catch (Throwable t) {
-                ApoioApp.saveError(this, t);
-                status.setText("Não deu para criar a senha: " + t.getMessage());
-            }
-        });
-        root.addView(criar, Ui.lp());
-    }
-
-    /** Toda abertura: pedir a senha de acesso antes dos usuários. */
-    private void buildUnlock() {
-        LinearLayout root = pinRoot("Senha de acesso",
-            "Digite sua senha de acesso para entrar no Apoio.");
-        EditText campo = pinField("Sua senha de acesso");
+    /** Acesso pelo código do FIREBASE (gerado e entregue ao Marco).
+     *  Sem e-mail, sem senha do Google, sem criar senha. */
+    private void buildCodigoFirebase() {
+        LinearLayout root = pinRoot("Código de acesso",
+            "Coloque o código do FIREBASE que você recebeu "
+            + "para entrar no Apoio e responder os usuários "
+            + "do Via Láxia.");
+        EditText campo = pinField("Coloque o código do FIREBASE");
+        campo.setInputType(InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         root.addView(campo, Ui.lp());
         Button entrar = Ui.button(this, "Entrar");
         entrar.setOnClickListener(v -> {
@@ -160,79 +129,33 @@ public class MainActivity extends Activity {
                         + espera + " segundos e tente de novo.");
                     return;
                 }
-                if (Pin.conferir(this, campo.getText().toString())) {
+                if (Pin.conferirCodigoFirebase(this,
+                        campo.getText().toString())) {
+                    ApoioApp.prefs(this).edit()
+                        .putBoolean("acesso_ok", true).apply();
                     ApoioApp.unlocked = true;
                     build();
+                    status.setText("Código certo! Você está dentro. "
+                        + "Toque no + para ver os usuários.");
                 } else {
                     campo.setText("");
                     long nova = Pin.esperaSegundos(this);
                     status.setText(nova > 0
-                        ? "Senha errada. Espere " + nova
+                        ? "Código errado. Espere " + nova
                           + " segundos e tente de novo."
-                        : "Senha errada. Confira e tente de novo.");
+                        : "Código errado. Confira o código do "
+                          + "FIREBASE e tente de novo.");
                 }
             } catch (Throwable t) {
                 ApoioApp.saveError(this, t);
-                status.setText("Erro ao conferir a senha: " + t.getMessage());
+                status.setText("Erro ao conferir o código: " + t.getMessage());
             }
         });
         root.addView(entrar, Ui.lp());
         root.addView(Ui.label(this,
-            "Esqueceu a senha? Desinstale o Apoio e instale de novo: "
-            + "a senha guardada neste aparelho é apagada e você cria "
-            + "uma nova. Atenção: o aparelho ganha um código novo no "
-            + "Firebase e precisa de nova liberação para ver os usuários.",
+            "O código certo fica guardado neste aparelho, para não "
+            + "pedir toda vez. O botão Bloquear pede o código de novo.",
             15, Color.rgb(230, 220, 255)), Ui.lp());
-    }
-
-    /** Trocar o código, pedindo o atual. */
-    private void buildChangePin() {
-        LinearLayout root = pinRoot("Trocar senha de acesso",
-            "Digite a senha atual e a nova senha.");
-        EditText atual = pinField("Senha atual");
-        root.addView(atual, Ui.lp());
-        EditText novo = pinField("Nova senha de acesso");
-        root.addView(novo, Ui.lp());
-        EditText conf = pinField("Repita a nova senha");
-        root.addView(conf, Ui.lp());
-        Button trocar = Ui.button(this, "Trocar senha");
-        trocar.setOnClickListener(v -> {
-            try {
-                long espera = Pin.esperaSegundos(this);
-                if (espera > 0) {
-                    status.setText("Muitas tentativas erradas. Espere "
-                        + espera + " segundos e tente de novo.");
-                    return;
-                }
-                if (!Pin.conferir(this, atual.getText().toString().trim())) {
-                    atual.setText("");
-                    status.setText("Senha atual errada. Confira e tente de novo.");
-                    return;
-                }
-                String a = novo.getText().toString().trim();
-                String b = conf.getText().toString().trim();
-                if (!Pin.formatoValido(a)) {
-                    status.setText("A nova senha precisa ter de 4 a 32 caracteres.");
-                    return;
-                }
-                if (!a.equals(b)) {
-                    status.setText("As duas senhas novas não são iguais.");
-                    return;
-                }
-                Pin.definir(this, a);
-                ApoioApp.unlocked = true;
-                build();
-                status.setText("Senha trocada! Na próxima abertura, "
-                    + "use a senha nova.");
-            } catch (Throwable t) {
-                ApoioApp.saveError(this, t);
-                status.setText("Não deu para trocar a senha: " + t.getMessage());
-            }
-        });
-        root.addView(trocar, Ui.lp());
-        Button voltar = Ui.button(this, "Voltar");
-        voltar.setOnClickListener(v -> build());
-        root.addView(voltar, Ui.lp());
     }
 
     private void build() {
@@ -316,17 +239,10 @@ public class MainActivity extends Activity {
         });
         root.addView(testar, Ui.lp());
 
-        Button trocar = Ui.button(this, "Trocar senha de acesso");
-        trocar.setOnClickListener(v -> {
-            if (!ApoioApp.unlocked) { route(); return; }
-            if (Pin.existe(this)) buildChangePin();
-            else buildCreatePin();
-        });
-        root.addView(trocar, Ui.lp());
-
         Button sair = Ui.button(this, "Bloquear");
         sair.setOnClickListener(v -> {
             ApoioApp.unlocked = false;
+            ApoioApp.prefs(this).edit().remove("acesso_ok").apply();
             route();
         });
         root.addView(sair, Ui.lp());

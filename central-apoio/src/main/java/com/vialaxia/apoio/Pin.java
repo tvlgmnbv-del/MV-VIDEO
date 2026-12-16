@@ -80,6 +80,43 @@ public final class Pin {
         }
     }
 
+    /** Confere o código do FIREBASE contra o resumo seguro embutido
+     *  na compilação (o mesmo gravado em config/apoioAccess no
+     *  Firestore). Aceita com ou sem tracinhos/espaços, maiúsculas
+     *  ou minúsculas. Errado: espera crescente igual à senha. */
+    public static boolean conferirCodigoFirebase(Context c, String entrada) {
+        try {
+            if (esperaSegundos(c) > 0) return false;
+            String norm = entrada == null ? ""
+                : entrada.toUpperCase(java.util.Locale.US)
+                    .replaceAll("[^A-Z0-9]", "");
+            byte[] salt = Base64.decode(BuildConfig.APOIO_ACCESS_SALT,
+                Base64.NO_WRAP);
+            byte[] esperado = Base64.decode(BuildConfig.APOIO_ACCESS_HASH,
+                Base64.NO_WRAP);
+            byte[] calculado = derivar(norm, salt);
+            SharedPreferences p = ApoioApp.prefs(c);
+            if (!norm.isEmpty() && MessageDigest.isEqual(esperado, calculado)) {
+                p.edit().remove("pin_fails").remove("pin_lock_until").apply();
+                return true;
+            }
+            int fails = p.getInt("pin_fails", 0) + 1;
+            long esperaMs = 0;
+            if (fails >= 3) {
+                int nivel = Math.min(fails - 3, 5);
+                esperaMs = Math.min(15000L << nivel, 300000L);
+            }
+            p.edit().putInt("pin_fails", fails)
+                .putLong("pin_lock_until",
+                    System.currentTimeMillis() + esperaMs)
+                .apply();
+            return false;
+        } catch (Throwable t) {
+            ApoioApp.saveError(c, t);
+            return false;
+        }
+    }
+
     private static byte[] derivar(String pin, byte[] salt) throws Exception {
         PBEKeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, ITERACOES, 256);
         return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
