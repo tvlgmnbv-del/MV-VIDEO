@@ -2622,6 +2622,11 @@ public class MainActivity extends Activity {
 
     private String youtubePlayerUrl(String videoId, boolean autoplay,
                                     boolean nocookie) {
+        return youtubePlayerUrl(videoId, autoplay, nocookie, 0);
+    }
+
+    private String youtubePlayerUrl(String videoId, boolean autoplay,
+                                    boolean nocookie, int attempt) {
         // 0.47.18: SEM loop — acabou o vídeo curto, o feed já
         // joga o próximo no lugar (watchYoutubeEnded). Sem vídeos
         // relacionados de outros canais e com controles mínimos.
@@ -2629,7 +2634,7 @@ public class MainActivity extends Activity {
                 : "https://www.youtube.com/embed/") + videoId
                 + "?autoplay=" + (autoplay ? "1" : "0")
                 + "&playsinline=1&rel=0&modestbranding=1&controls=0"
-                + "&fs=0&vq=" + suggestedVideoQuality()
+                + "&fs=0&vq=" + suggestedVideoQuality(attempt)
                 + "&enablejsapi=1&origin=" + YOUTUBE_ORIGIN;
     }
 
@@ -2641,6 +2646,18 @@ public class MainActivity extends Activity {
     // É sugestão ao player: se a rede cair, ele reduz sozinho
     // em vez de congelar (qualidade adaptativa continua ativa).
     private String suggestedVideoQuality() {
+        return suggestedVideoQuality(0);
+    }
+
+    // 0.47.29 (compatibilidade): resolução que o aparelho e a
+    // rede realmente reproduzem. Aparelho fraco (pouca memória),
+    // tela pequena ou rede lenta começam leves (360p/480p) e o
+    // player adaptativo só sobe se aguentar; aparelho bom no
+    // Wi-Fi recebe a melhor resolução da tela. Retentativa após
+    // falha rebaixa para 360p — nunca começa numa resolução que
+    // o aparelho não reproduz gerando tela preta/aviso.
+    private String suggestedVideoQuality(int attempt) {
+        if (attempt > 0) return "medium";
         try {
             android.util.DisplayMetrics metrics =
                     getResources().getDisplayMetrics();
@@ -2652,14 +2669,24 @@ public class MainActivity extends Activity {
             if (manager != null) {
                 medida = manager.isActiveNetworkMetered();
             }
-            // 0.47.27: em rede lenta (3G) pede 480p — abre na
-            // hora em vez de ficar preto esperando 720p.
-            if (isSlowNetwork()) return "large";
-            if (!medida && maiorLado >= 1600) return "hd1080";
-            if (maiorLado >= 1100) return "hd720";
-            return "large";
-        } catch (Exception ignored) {
+            // Rede lenta (3G): 360p abre na hora em vez de
+            // ficar preto esperando resolução maior.
+            if (isSlowNetwork()) return "medium";
+            // Aparelho fraco: pouca memória ou tela pequena
+            // começa leve (480p) e sobe sozinho se aguentar.
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                    getSystemService(ACTIVITY_SERVICE);
+            boolean fraco = maiorLado < 1100 || (am != null
+                    && (am.isLowRamDevice()
+                    || am.getMemoryClass() <= 128));
+            if (fraco) return "large";
+            // Dados móveis: teto 720p. Wi-Fi bom: melhor da tela.
+            if (medida) return "hd720";
+            if (maiorLado >= 1600) return "hd1080";
             return "hd720";
+        } catch (Exception ignored) {
+            return "large";
         }
     }
 
@@ -2697,8 +2724,8 @@ public class MainActivity extends Activity {
         int attempt = youtubeAttempts.containsKey(videoId)
                 ? youtubeAttempts.get(videoId) : 0;
         webView.setTag(videoId);
-        webView.loadUrl(youtubePlayerUrl(videoId, autoplay, attempt > 0),
-                youtubeHeaders());
+        webView.loadUrl(youtubePlayerUrl(videoId, autoplay,
+                attempt > 0, attempt), youtubeHeaders());
     }
 
     // Vigia do leitor: se o player mostrar erro (153, indisponível,
@@ -2718,7 +2745,11 @@ public class MainActivity extends Activity {
                     "(function(){var t=document.body?document.body.innerText:'';"
                     + "var v=document.querySelector('video');"
                     + "if(/Erro 153|Error 153|não está disponível|"
-                    + "indisponível|unavailable/i.test(t))return 'error';"
+                    + "indisponível|unavailable|não consegui tocar|"
+                    + "não é possível reproduzir|video unavailable|"
+                    + "playback error|sign in to confirm|"
+                    + "confirm your age|restricted/i.test(t))"
+                    + "return 'error';"
                     + "if(v&&v.paused&&!v.ended){var p=v.play();"
                     + "if(p&&p.catch)p.catch(function(){});}"
                     + "if(v&&!v.paused&&v.currentTime>0.15"
@@ -2759,9 +2790,11 @@ public class MainActivity extends Activity {
                         String videoId = String.valueOf(webView.getTag());
                         int attempt = youtubeAttempts.containsKey(videoId)
                                 ? youtubeAttempts.get(videoId) : 0;
-                        if (attempt < 1 && elapsed < 1800) {
-                            // Erro rápido: uma tentativa pelo domínio
-                            // nocookie ainda cabe nos ~4 s.
+                        if (attempt < 1) {
+                            // Uma tentativa pelo domínio nocookie
+                            // com qualidade rebaixada (360p), que
+                            // toca em qualquer aparelho, antes de
+                            // pular — sem aviso para o usuário.
                             youtubeAttempts.put(videoId, 1);
                             youtubeWatchStartedAt =
                                     System.currentTimeMillis();
@@ -2834,6 +2867,14 @@ public class MainActivity extends Activity {
         settings.setUseWideViewPort(false);
         settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        // 0.47.29 (compatibilidade): WebView antiga/fraca toca
+        // o player sem bloquear conteúdo misto nem travar o
+        // desenho do vídeo.
+        settings.setMixedContentMode(
+                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setAllowContentAccess(true);
+        settings.setDatabaseEnabled(true);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         webView.setBackgroundColor(Color.TRANSPARENT);
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
@@ -3260,7 +3301,7 @@ public class MainActivity extends Activity {
                         && !videoView.isPlaying()) {
                     skipBrokenFeedVideo();
                 }
-            }, 4000);
+            }, isSlowNetwork() ? 8000 : 4000);
             videoView.setOnPreparedListener(mp -> {
                 // 0.47.18: sem loop — terminou, avança sozinho.
                 mp.setLooping(false);
