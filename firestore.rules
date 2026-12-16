@@ -498,6 +498,13 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Versão mais nova da central (⬇ Atualização): leitura pública,
+    // escrita só pelo dono no console do Firebase.
+    match /config/centralUpdate {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // Contador de entrada para o nome de identificação (Gabriel03,
     // Matheus2ML): conta logada só lê e só soma 1 por vez, na mesma
     // transação que grava o perfil público com a identificação.
