@@ -295,8 +295,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // 0.47.24: clicou e entrou, o celular vibra leve em pulsos
-        // até o primeiro vídeo aparecer; para quando ele aparece.
+        // 0.47.25: teve atualização, o aplicativo reinicia sozinho —
+        // sai e entra de novo já na versão nova, tela limpa.
+        if (restartAfterUpdateIfNeeded()) return;
+        // 0.47.25: clicou no ícone e entrou, o celular vibra forte
+        // do começo e só para quando aparecer o primeiro vídeo
+        // (design do Marco para chamar a atenção da população).
         startEntryVibration();
         setContentView(R.layout.activity_main);
         // Sem abertura (pedido do Marco): clicou no aplicativo,
@@ -382,8 +386,12 @@ public class MainActivity extends Activity {
         // guardado no aparelho e o primeiro vídeo já aparece e toca
         // na hora, sem esperar o Firebase e sem tela escura. A busca
         // nova corre em paralelo e só acrescenta vídeos ao feed.
-        remoteVideos = RemoteVideos.loadFeedCache(this);
+        // 0.47.25 (ANR "não está a responder"): ler o compartimento
+        // e o catálogo embutido (1.885 vídeos) é trabalho pesado e
+        // NÃO pode rodar na tela principal. A tela abre na hora e
+        // o catálogo chega por trás, sem travar toque nem swipe.
         show("home");
+        loadFeedCacheInBackground();
         ensureIdentityInBackground();
         refreshRemoteVideos();
         // O resto (sincronização, ouvintes, presença) espera o
@@ -639,6 +647,38 @@ public class MainActivity extends Activity {
     // Vídeos públicos aprovados do servidor entram no feed junto dos
     // exemplos locais. Sem regras publicadas/sem internet, fica só local
     // e a tela de Adicionar amigos avisa com clareza.
+    // 0.47.25: compartimento + catálogo embutido fora da thread
+    // principal (era a causa do ANR na abertura). Quando chega, se
+    // o feed ainda está vazio, mostra o primeiro vídeo na hora.
+    private boolean feedCacheLoading;
+
+    private void loadFeedCacheInBackground() {
+        if (feedCacheLoading) return;
+        feedCacheLoading = true;
+        new Thread(() -> {
+            List<VideoStore.VideoItem> loaded =
+                    RemoteVideos.loadFeedCache(MainActivity.this);
+            runOnUiThread(() -> {
+                feedCacheLoading = false;
+                if (loaded == null || loaded.isEmpty()) return;
+                if (remoteVideos.isEmpty()) {
+                    remoteVideos = loaded;
+                } else {
+                    java.util.Set<String> present = new HashSet<>();
+                    for (VideoStore.VideoItem v : remoteVideos) {
+                        present.add(v.id);
+                    }
+                    for (VideoStore.VideoItem v : loaded) {
+                        if (present.add(v.id)) remoteVideos.add(v);
+                    }
+                }
+                if ("home".equals(section) && feedItems.isEmpty()) {
+                    renderFeed();
+                }
+            });
+        }).start();
+    }
+
     private void refreshRemoteVideos() {
         if (!AccountSync.isSignedIn()) {
             // 0.47.9: sem identidade ainda, o feed ficava vazio para sempre
@@ -692,8 +732,8 @@ public class MainActivity extends Activity {
                 // responde pelo aplicativo e o feed continua.
                 remoteVideosError = message == null ? "" : message;
                 if (remoteVideos.isEmpty()) {
-                    remoteVideos = RemoteVideos.loadFeedCache(
-                            MainActivity.this);
+                    loadFeedCacheInBackground();
+                    return;
                 }
                 if ("home".equals(section) && feedItems.isEmpty()) {
                     renderFeed();
@@ -2658,7 +2698,7 @@ public class MainActivity extends Activity {
                             renderFeedItem(feedItems.get(feedIndex));
                         }
                     });
-        }, youtubeLoadingChecks == 0 ? 1000 : 600);
+        }, youtubeLoadingChecks == 0 ? 1200 : 1100);
     }
 
     // 0.47.18: acabou um vídeo, já joga outro no lugar. Confere
@@ -2694,7 +2734,7 @@ public class MainActivity extends Activity {
                             watchYoutubeEnded(webView);
                         }
                     });
-        }, 700);
+        }, 1200);
     }
 
     private WebView createYoutubeWebView() {
@@ -2791,32 +2831,31 @@ public class MainActivity extends Activity {
     // Pré-carrega as próximas reproduções do feed (pausadas, sem som)
     // depois que a da tela já começou, para não competir com ela.
     private void preloadNextYoutubeVideos() {
-        // 0.47.15: pré-carga quase imediata (250 ms, antes 900 ms)
-        // e incluindo o vídeo anterior, para deslizar para baixo
-        // também ser instantâneo. Ordem: próximo, anterior,
-        // seguintes.
-        handler.postDelayed(() -> {
-            if (!"home".equals(section)) return;
-            int loaded = 0;
-            int[] order = {feedIndex + 1, feedIndex - 1,
-                    feedIndex + 2, feedIndex + 3};
-            for (int i : order) {
-                if (loaded >= YOUTUBE_POOL_MAX - 1) break;
-                if (i < 0 || i >= feedItems.size()) continue;
-                VideoStore.VideoItem next = feedItems.get(i);
-                if (!isYoutubeEmbed(next.uri)) continue;
-                String id = youtubeEmbedId(next.uri);
-                if (id.isEmpty() || youtubePool.containsKey(id)) {
-                    loaded++;
-                    continue;
-                }
-                if (youtubePool.size() >= YOUTUBE_POOL_MAX) break;
+        // 0.47.25 (ANR): pré-carga escalonada — um player por vez,
+        // com respiro entre eles, para nunca travar toque/swipe.
+        // Ordem: próximo, anterior, seguintes (deslizar para baixo
+        // também instantâneo).
+        int[] order = {feedIndex + 1, feedIndex - 1,
+                feedIndex + 2, feedIndex + 3};
+        int slot = 0;
+        for (int i : order) {
+            if (slot >= YOUTUBE_POOL_MAX - 1) break;
+            if (i < 0 || i >= feedItems.size()) continue;
+            VideoStore.VideoItem next = feedItems.get(i);
+            if (!isYoutubeEmbed(next.uri)) continue;
+            String id = youtubeEmbedId(next.uri);
+            if (id.isEmpty() || youtubePool.containsKey(id)) continue;
+            final String preloadId = id;
+            handler.postDelayed(() -> {
+                if (!"home".equals(section)) return;
+                if (youtubePool.containsKey(preloadId)) return;
+                if (youtubePool.size() >= YOUTUBE_POOL_MAX) return;
                 WebView preloaded = createYoutubeWebView();
-                loadYoutubePlayer(preloaded, id, false);
-                youtubePool.put(id, preloaded);
-                loaded++;
-            }
-        }, 250);
+                loadYoutubePlayer(preloaded, preloadId, false);
+                youtubePool.put(preloadId, preloaded);
+            }, 600L + slot * 900L);
+            slot++;
+        }
     }
 
     // Miniatura imediata atrás do player: o usuário vê o vídeo em
@@ -2939,6 +2978,37 @@ public class MainActivity extends Activity {
         preloadNextYoutubeVideos();
     }
 
+    // 0.47.25: depois de instalar uma atualização pela setinha, na
+    // primeira abertura o aplicativo reinicia sozinho uma única vez
+    // (sai e entra de novo já na versão nova, tela principal limpa).
+    // A versão guardada evita qualquer loop de reinício.
+    private boolean restartAfterUpdateIfNeeded() {
+        try {
+            if (getIntent() != null && getIntent().getBooleanExtra(
+                    "restarted_after_update", false)) {
+                return false;
+            }
+            int current = currentVersionCode();
+            if (current <= 0) return false;
+            android.content.SharedPreferences prefs =
+                    VideoStore.prefs(this);
+            int lastSeen = prefs.getInt("last_seen_version_code", 0);
+            prefs.edit().putInt("last_seen_version_code", current)
+                    .apply();
+            if (lastSeen > 0 && lastSeen < current) {
+                android.content.Intent intent =
+                        new android.content.Intent(this, MainActivity.class);
+                intent.putExtra("restarted_after_update", true);
+                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                        | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                startActivity(intent);
+                finish();
+                return true;
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
     private android.os.Vibrator entryVibrator;
     private boolean entryVibrationDone;
 
@@ -2949,16 +3019,19 @@ public class MainActivity extends Activity {
             if (entryVibrator == null || !entryVibrator.hasVibrator()) {
                 return;
             }
-            long[] pattern = {0, 60, 140, 60, 140, 60, 140};
+            // Vibração forte e contínua, repetindo até o primeiro
+            // vídeo aparecer (renderFeedItem chama stopEntryVibration).
+            long[] pattern = {0, 700, 120, 700, 120, 700, 120};
             if (android.os.Build.VERSION.SDK_INT >= 26) {
+                int[] amplitudes = {0, 255, 0, 255, 0, 255, 0};
                 entryVibrator.vibrate(android.os.VibrationEffect
-                        .createWaveform(pattern, 0));
+                        .createWaveform(pattern, amplitudes, 0));
             } else {
                 entryVibrator.vibrate(pattern, 0);
             }
             // Segurança: nunca vibra para sempre.
             new android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed(this::stopEntryVibration, 6000);
+                    .postDelayed(this::stopEntryVibration, 10000);
         } catch (Exception ignored) { }
     }
 
