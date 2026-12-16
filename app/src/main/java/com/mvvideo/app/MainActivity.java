@@ -204,6 +204,7 @@ public class MainActivity extends Activity {
     private int youtubeLoadingChecks = 0;
     // 0.47.15: relógio do vigia — troca/recuperação em até ~4 s.
     private long youtubeWatchStartedAt = 0L;
+    private boolean currentYoutubePlaying = false;
     private static final java.util.Map<String, Bitmap> thumbCache =
             new java.util.LinkedHashMap<>();
     private List<VideoStore.VideoItem> searchResults = new ArrayList<>();
@@ -2640,11 +2641,37 @@ public class MainActivity extends Activity {
             if (manager != null) {
                 medida = manager.isActiveNetworkMetered();
             }
+            // 0.47.27: em rede lenta (3G) pede 480p — abre na
+            // hora em vez de ficar preto esperando 720p.
+            if (isSlowNetwork()) return "large";
             if (!medida && maiorLado >= 1600) return "hd1080";
             if (maiorLado >= 1100) return "hd720";
             return "large";
         } catch (Exception ignored) {
             return "hd720";
+        }
+    }
+
+    // 0.47.27: rede lenta de verdade (3G): celular com banda
+    // estimada baixa. Wi-Fi e 4G/5G não entram aqui.
+    private boolean isSlowNetwork() {
+        try {
+            ConnectivityManager manager = (ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            if (manager == null) return false;
+            android.net.Network network = manager.getActiveNetwork();
+            if (network == null) return false;
+            android.net.NetworkCapabilities caps =
+                    manager.getNetworkCapabilities(network);
+            if (caps == null) return false;
+            if (!caps.hasTransport(
+                    android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                return false;
+            }
+            int kbps = caps.getLinkDownstreamBandwidthKbps();
+            return kbps > 0 && kbps < 2000;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -2681,25 +2708,37 @@ public class MainActivity extends Activity {
                     + "var v=document.querySelector('video');"
                     + "if(/Erro 153|Error 153|não está disponível|"
                     + "indisponível|unavailable/i.test(t))return 'error';"
-                    + "if(v&&!v.paused&&v.currentTime>0.15)return 'ok';"
+                    + "if(v&&v.paused&&!v.ended){var p=v.play();"
+                    + "if(p&&p.catch)p.catch(function(){});}"
+                    + "if(v&&!v.paused&&v.currentTime>0.15"
+                    + "&&v.readyState>=3&&v.videoWidth>0)return 'ok';"
                     + "return 'loading';})()",
                     value -> {
                         if (webView != currentYoutubeWebView) return;
                         String state = value == null ? ""
                                 : value.replace("\"", "");
                         if ("ok".equals(state)) {
+                            currentYoutubePlaying = true;
                             consecutiveYoutubeSkips = 0;
                             consecutiveBrokenSkips = 0;
                             hideFeedThumb();
                             youtubeLoadingChecks = 0;
+                            // 0.47.27: pré-carga só depois que o
+                            // vídeo da tela já toca — antes ela
+                            // roubava a rede dele (tela preta no 3G).
+                            preloadNextYoutubeVideos();
                             watchYoutubeEnded(webView);
                             return;
                         }
                         long elapsed = System.currentTimeMillis()
-                                - startedAt;
+                                - youtubeWatchStartedAt;
+                        // 0.47.27: prazo curto no Wi-Fi; no 3G um
+                        // pouco mais, com a miniatura visível o
+                        // tempo todo (nunca preto puro).
+                        long deadline = isSlowNetwork() ? 7000 : 3600;
                         if (!"error".equals(state)
-                                && elapsed < 3400
-                                && ++youtubeLoadingChecks < 6) {
+                                && elapsed < deadline
+                                && ++youtubeLoadingChecks < 14) {
                             // Ainda carregando dentro do prazo de
                             // ~4 s: confere de novo rapidinho.
                             watchYoutubePlayer(webView);
@@ -2713,6 +2752,8 @@ public class MainActivity extends Activity {
                             // Erro rápido: uma tentativa pelo domínio
                             // nocookie ainda cabe nos ~4 s.
                             youtubeAttempts.put(videoId, 1);
+                            youtubeWatchStartedAt =
+                                    System.currentTimeMillis();
                             loadYoutubePlayer(webView, videoId, true);
                             watchYoutubePlayer(webView);
                             return;
@@ -2725,7 +2766,7 @@ public class MainActivity extends Activity {
                             renderFeedItem(feedItems.get(feedIndex));
                         }
                     });
-        }, youtubeLoadingChecks == 0 ? 1200 : 1100);
+        }, youtubeLoadingChecks == 0 ? 900 : 700);
     }
 
     // 0.47.18: acabou um vídeo, já joga outro no lugar. Confere
@@ -2864,12 +2905,17 @@ public class MainActivity extends Activity {
     // Pré-carrega as próximas reproduções do feed (pausadas, sem som)
     // depois que a da tela já começou, para não competir com ela.
     private void preloadNextYoutubeVideos() {
+        // 0.47.27: nada de pré-carregar competindo com o vídeo
+        // da tela; no 3G, só o próximo e com respiro maior.
+        if (!currentYoutubePlaying) return;
+        boolean slow = isSlowNetwork();
         // 0.47.25 (ANR): pré-carga escalonada — um player por vez,
         // com respiro entre eles, para nunca travar toque/swipe.
         // Ordem: próximo, anterior, seguintes (deslizar para baixo
         // também instantâneo).
-        int[] order = {feedIndex + 1, feedIndex - 1,
-                feedIndex + 2, feedIndex + 3};
+        int[] order = slow ? new int[]{feedIndex + 1}
+                : new int[]{feedIndex + 1, feedIndex - 1,
+                        feedIndex + 2, feedIndex + 3};
         int slot = 0;
         for (int i : order) {
             if (slot >= YOUTUBE_POOL_MAX - 1) break;
@@ -2886,7 +2932,7 @@ public class MainActivity extends Activity {
                 WebView preloaded = createYoutubeWebView();
                 loadYoutubePlayer(preloaded, preloadId, false);
                 youtubePool.put(preloadId, preloaded);
-            }, 600L + slot * 900L);
+            }, (slow ? 1500L : 600L) + slot * 900L);
             slot++;
         }
     }
@@ -2938,8 +2984,9 @@ public class MainActivity extends Activity {
                     // para ela não esticar borrada na tela inteira
                     // enquanto o vídeo carrega. Se o vídeo não tiver
                     // versão grande, volta para a miniatura comum.
-                    bitmap = downloadSharpThumbnail(thumbUrl);
-                    if (bitmap != null) {
+                    bitmap = downloadSharpThumbnail(thumbUrl,
+                            isSlowNetwork());
+                    if (bitmap != null && bitmap.getWidth() >= 640) {
                         try {
                             thumbFile.getParentFile().mkdirs();
                             java.io.FileOutputStream out =
@@ -2985,6 +3032,15 @@ public class MainActivity extends Activity {
     // vídeo (erro ou imagem-placeholder minúscula), baixa a
     // comum. Roda fora da tela (thread), sem travar o feed.
     static Bitmap downloadSharpThumbnail(String thumbUrl) {
+        return downloadSharpThumbnail(thumbUrl, false);
+    }
+
+    // 0.47.27: em rede lenta baixa a miniatura leve (480px,
+    // poucos KB) direto — ela aparece na hora atrás do player
+    // em vez de a tela ficar preta esperando a grande.
+    static Bitmap downloadSharpThumbnail(String thumbUrl,
+                                         boolean fast) {
+        if (fast) return downloadBitmap(thumbUrl);
         String sharpUrl = sharpThumbnailUrl(thumbUrl);
         if (sharpUrl != null && !sharpUrl.equals(thumbUrl)) {
             Bitmap sharp = downloadBitmap(sharpUrl);
@@ -3000,8 +3056,8 @@ public class MainActivity extends Activity {
         try {
             conn = (java.net.HttpURLConnection)
                     new java.net.URL(url).openConnection();
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(4000);
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(3000);
             if (conn.getResponseCode() != 200) return null;
             return android.graphics.BitmapFactory.decodeStream(
                     conn.getInputStream());
@@ -3060,6 +3116,7 @@ public class MainActivity extends Activity {
         // (0.47.13, correção do Erro 153): o player oficial toca
         // dentro do app e o vigia pula vídeo que falhar.
         currentYoutubeId = videoId;
+        currentYoutubePlaying = false;
         WebView webView = obtainYoutubeWebView(videoId, true);
         currentYoutubeWebView = webView;
         youtubeLoadingChecks = 0;
@@ -3070,7 +3127,8 @@ public class MainActivity extends Activity {
         // Miniatura por cima do player preto até tocar de verdade;
         // informações e botões laterais entram depois, por cima dela.
         page.bringChildToFront(thumb);
-        preloadNextYoutubeVideos();
+        // Pré-carga dos próximos: o vigia chama quando este
+        // vídeo já estiver tocando (0.47.27).
     }
 
     // 0.47.25: depois de instalar uma atualização pela setinha, na
