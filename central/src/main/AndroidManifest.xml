@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Ícone azul, SEM nome nenhum no launcher (label vazio na activity
+         e no application) — é a central do Marco, ninguém sabe o que é. -->
+    <application
+        android:name=".CentralApp"
+        android:allowBackup="false"
+        android:icon="@drawable/ic_central"
+        android:label=""
+        android:roundIcon="@drawable/ic_central"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label=""
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="" />
+        <activity
+            android:name=".SupportChatActivity"
+            android:exported="false"
+            android:label="" />
+        <activity
+            android:name=".RemoteHelpActivity"
+            android:exported="false"
+            android:label="" />
+
+        <service
+            android:name=".CentralMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
