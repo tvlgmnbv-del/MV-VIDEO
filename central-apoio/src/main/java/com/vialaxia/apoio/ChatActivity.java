@@ -53,6 +53,7 @@ public class ChatActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         Ui.bg(root);
         root.setPadding(0, 36, 0, 24);
+        Ui.insets(root);
         setContentView(root);
 
         TextView titulo = Ui.label(this, userName, 24, Color.WHITE);

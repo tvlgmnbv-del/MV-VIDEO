@@ -6,6 +6,10 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.RingtoneManager;
 import android.os.Build;
 
@@ -50,6 +54,60 @@ public final class Notify {
                 .setDefaults(Notification.DEFAULT_ALL).build();
             c.getSystemService(NotificationManager.class)
                 .notify((int) (System.currentTimeMillis() % 100000), n);
+            sino(c);
         } catch (Throwable ignored) {}
+    }
+
+    /** Sino agudo no tom de la (880 Hz, com harmonicos de sino):
+     *  tres repicadas — pim, pim, pim — bem audivel, no volume
+     *  de notificacao do aparelho. */
+    public static void sino(final Context c) {
+        new Thread(() -> {
+            AudioTrack track = null;
+            try {
+                AudioManager am = c.getSystemService(AudioManager.class);
+                if (am != null && am.getStreamVolume(
+                        AudioManager.STREAM_NOTIFICATION) == 0) return;
+                int rate = 44100;
+                double dur = 0.45;               // cada repicada
+                double gap = 0.18;               // silencio entre elas
+                int total = (int) (rate * (dur * 3 + gap * 2));
+                short[] buf = new short[total];
+                double[] freqs = {880.0, 1760.0, 2637.0, 3520.0};
+                double[] amps = {1.0, 0.55, 0.28, 0.14};
+                for (int ping = 0; ping < 3; ping++) {
+                    int start = (int) (rate * ping * (dur + gap));
+                    int len = (int) (rate * dur);
+                    for (int i = 0; i < len; i++) {
+                        double t = i / (double) rate;
+                        double env = Math.exp(-6.0 * t);
+                        double v = 0;
+                        for (int h = 0; h < freqs.length; h++)
+                            v += amps[h] * Math.sin(2 * Math.PI * freqs[h] * t);
+                        buf[start + i] = (short) (v * env * 14000);
+                    }
+                }
+                track = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                        .setSampleRate(rate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build())
+                    .setBufferSizeInBytes(buf.length * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build();
+                track.write(buf, 0, buf.length);
+                track.play();
+                Thread.sleep((long) ((dur * 3 + gap * 2) * 1000) + 200);
+            } catch (Throwable ignored) {
+            } finally {
+                try { if (track != null) { track.stop(); track.release(); } }
+                catch (Throwable ignored) {}
+            }
+        }).start();
     }
 }

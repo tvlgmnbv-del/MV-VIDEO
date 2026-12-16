@@ -48,6 +48,7 @@ public class UsersActivity extends Activity {
         Ui.bg(root);
         root.setPadding(0, 40, 0, 40);
         scroll.addView(root);
+        Ui.insets(scroll);
         scroll.setBackgroundColor(Ui.FUNDO);
         setContentView(scroll);
 

@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(0, 72, 0, 56);
         scroll.addView(root);
+        Ui.insets(scroll);
         frame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         setContentView(frame);
         TextView app = Ui.label(this, "Apoio", 44, Color.WHITE);
@@ -174,6 +175,7 @@ public class MainActivity extends Activity {
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(0, 56, 0, 56);
         scroll.addView(root);
+        Ui.insets(scroll);
         frame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         setContentView(frame);
 
