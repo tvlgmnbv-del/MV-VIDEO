@@ -577,11 +577,24 @@ final class AccountSync {
             // sincroniza sem identificação, sem travar o perfil.
             DocumentSnapshot counter = compatLevel == 0
                     ? transaction.get(counterDoc) : null;
+            boolean usernameNeedsRepair = false;
             if (existingUsername.exists()) {
                 Object owner = existingUsername.get("uid");
-                if (owner != null && !user.getUid().equals(String.valueOf(owner))) {
+                Object legacyOwner = existingUsername.get("ownerUid");
+                String ownerUid = owner == null ? "" : String.valueOf(owner).trim();
+                String legacyOwnerUid = legacyOwner == null
+                        ? "" : String.valueOf(legacyOwner).trim();
+                if ((!ownerUid.isEmpty() && !user.getUid().equals(ownerUid))
+                        || (!legacyOwnerUid.isEmpty()
+                            && !user.getUid().equals(legacyOwnerUid))) {
                     throw new UsernameTakenException();
                 }
+                // Reserva antiga sem uid (órfã): as regras exigem
+                // usernames/{@}.uid == dono para liberar o perfil.
+                // Sem reparar aqui, a transação inteira era recusada
+                // ("perfil ainda não sincronizou") em todos os níveis
+                // de compatibilidade. Repara na mesma transação.
+                usernameNeedsRepair = ownerUid.isEmpty();
             }
             Map<String, Object> profile = new HashMap<>(publicProfile);
             if (existingUser.exists()) {
@@ -599,7 +612,9 @@ final class AccountSync {
                     DocumentReference oldUsernameDoc = FirebaseBackend.usernameDocument(oldUsername);
                     DocumentSnapshot oldReservation = transaction.get(oldUsernameDoc);
                     if (oldReservation.exists()
-                            && user.getUid().equals(String.valueOf(oldReservation.get("uid")))) {
+                            && (user.getUid().equals(String.valueOf(oldReservation.get("uid")))
+                                || user.getUid().equals(
+                                    String.valueOf(oldReservation.get("ownerUid"))))) {
                         transaction.delete(oldUsernameDoc);
                     }
                 }
@@ -641,7 +656,7 @@ final class AccountSync {
                         .identificationKey(assignedIdentification[0]));
                 profile.put("memberNumber", assignedMemberNumber[0]);
             }
-            if (!existingUsername.exists()) {
+            if (!existingUsername.exists() || usernameNeedsRepair) {
                 transaction.set(usernameDoc, FirebaseBackend.usernamePayload(user.getUid(), syncUsername));
             }
             transaction.set(userDoc, profile);
@@ -941,7 +956,12 @@ final class AccountSync {
     }
 
     private static void copyIfPresent(DocumentSnapshot snapshot, Map<String, Object> target, String field) {
-        if (snapshot.contains(field)) target.put(field, snapshot.get(field));
+        // Valor nulo/pendente (ex.: createdAt de gravação ainda não
+        // confirmada) não vai de volta: as regras aceitam omitir campo
+        // do servidor, mas recusam trocar o valor dele.
+        if (snapshot.contains(field) && snapshot.get(field) != null) {
+            target.put(field, snapshot.get(field));
+        }
     }
 
     private static void putIfPresent(DocumentSnapshot snapshot, SharedPreferences.Editor editor,

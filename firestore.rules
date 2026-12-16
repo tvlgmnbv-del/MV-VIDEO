@@ -1,6 +1,10 @@
 rules_version = '2';
 
-// Regras fechadas do MV Vídeo. Publicar no Firestore do projeto MV VIDEO
+// Regras fechadas do MV Vídeo. 0.47.8: sincronização de perfil não pode
+// cair por dado antigo (reserva de @ órfã, campo do servidor nulo/omitido,
+// leitura de documento que ainda não existe) — ver unchangedOrOmitted e
+// o reparo de reserva em usernames. Segurança mantida: ninguém grava no
+// perfil/reserva de outra conta nem inventa contador/verificado. Publicar no Firestore do projeto MV VIDEO
 // antes de sincronizar qualquer dado. Por padrão, tudo é negado.
 // Contadores, distintivo, verificado e status de moderação só mudam por
 // função/servidor (Admin SDK), nunca diretamente pelo aplicativo.
@@ -28,6 +32,15 @@ service cloud.firestore {
       return (!(field in request.resource.data) && !(field in resource.data))
         || ((field in request.resource.data) && (field in resource.data)
             && request.resource.data[field] == resource.data[field]);
+    }
+
+    // Campo do servidor omitido numa gravação completa (set) do próprio
+    // perfil: o dono pode apagar o próprio distintivo/contador, mas nunca
+    // criar nem trocar o valor — se o campo vier, tem que ser igual ao
+    // que já estava (unchanged). Sem isso, um valor nulo/pendente lido do
+    // documento antigo derrubava a sincronização inteira do perfil.
+    function unchangedOrOmitted(field) {
+      return !(field in request.resource.data) || unchanged(field);
     }
 
     function validUsername(username) {
@@ -79,15 +92,27 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.username == username;
       // Trocar de @ = apagar a reserva antiga e criar a nova na mesma transação.
-      allow update: if false;
-      allow delete: if isOwner(resource.data.uid);
+      // Reparo de reserva órfã (documento antigo sem uid, ou com o dono
+      // gravado em ownerUid): só quem já é o dono gravado, ou reserva sem
+      // dono nenhum, pode completar a reserva com o próprio uid. Reserva
+      // com dono de outra conta continua intocável.
+      allow update: if signedIn()
+        && validUsername(username)
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.username == username
+        && (resource.data.get('uid', '') == ''
+            || resource.data.get('uid', '') == request.auth.uid)
+        && (resource.data.get('ownerUid', '') == ''
+            || resource.data.get('ownerUid', '') == request.auth.uid);
+      allow delete: if isOwner(resource.data.get('uid', ''));
     }
 
     // Perfil PÚBLICO mínimo. Nunca guardar e-mail, telefone ou senha aqui.
     match /users/{uid} {
       function usernameClaimed() {
-        return existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username))
-          && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username)).data.uid == uid;
+        return existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.get('username', '')))
+          && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.get('username', ''))).data.get('uid', '') == uid;
       }
 
       function validPublicProfile() {
@@ -97,11 +122,11 @@ service cloud.firestore {
              'badge', 'verified', 'followerCount', 'followingCount', 'likeCount',
              'online', 'lastSeenAt', 'createdAt', 'updatedAt',
              'identification', 'identificationKey', 'memberNumber'])
-          && request.resource.data.uid == uid
-          && validRequiredText(request.resource.data.displayName, 80)
+          && request.resource.data.get('uid', '') == uid
+          && validRequiredText(request.resource.data.get('displayName', ''), 80)
           && (!('searchName' in request.resource.data)
               || validText(request.resource.data.searchName, 80))
-          && validUsername(request.resource.data.username)
+          && validUsername(request.resource.data.get('username', ''))
           && (!('bio' in request.resource.data) || validText(request.resource.data.bio, 300))
           && (!('photoUrl' in request.resource.data)
               || (validText(request.resource.data.photoUrl, 500)
@@ -146,9 +171,11 @@ service cloud.firestore {
       allow update: if isOwner(uid)
         && validPublicProfile()
         && usernameClaimed()
-        && unchanged('badge') && unchanged('verified')
-        && unchanged('followerCount') && unchanged('followingCount')
-        && unchanged('likeCount') && unchanged('createdAt');
+        && unchangedOrOmitted('badge') && unchangedOrOmitted('verified')
+        && unchangedOrOmitted('followerCount')
+        && unchangedOrOmitted('followingCount')
+        && unchangedOrOmitted('likeCount')
+        && unchangedOrOmitted('createdAt');
       allow delete: if isOwner(uid);
 
       // Dados privados da conta: e-mail/Hotmail, telefone, gênero e signo.
@@ -185,9 +212,9 @@ service cloud.firestore {
           && (!('phone' in request.resource.data) || validText(request.resource.data.phone, 20))
           && (!('gender' in request.resource.data) || validText(request.resource.data.gender, 40))
           && (!('sign' in request.resource.data) || validText(request.resource.data.sign, 40))
-          && (!('nickname' in request.resource.data) || validText(request.resource.data.nickname, 40))
+          && (!('nickname' in request.resource.data) || validText(request.resource.data.nickname, 80))
           && (!('age' in request.resource.data) || (request.resource.data.age is int && request.resource.data.age >= 5 && request.resource.data.age <= 120))
-          && (!('birthDate' in request.resource.data) || validText(request.resource.data.birthDate, 10))
+          && (!('birthDate' in request.resource.data) || validText(request.resource.data.birthDate, 20))
           && (!('photoData' in request.resource.data) || validText(request.resource.data.photoData, 300000));
       }
 
@@ -265,7 +292,9 @@ service cloud.firestore {
             ['ownerUid', 'ownerName', 'ownerUsername', 'title', 'caption',
              'category', 'storagePath', 'storageStatus', 'playbackUrl',
              'visibility', 'allowDownload', 'allowAudioDownload', 'allowVideoOnlyDownload', 'generatedByAi', 'aiInterference', 'forbidShare', 'forbidComments', 'status', 'coverIcon', 'coverColor',
-             'likeCount', 'commentCount', 'viewCount', 'createdAt', 'updatedAt'])
+             'likeCount', 'commentCount', 'viewCount', 'createdAt', 'updatedAt',
+             'searchTitle', 'durationSeconds', 'thumbnailUrl', 'embedUrl',
+             'seedBatch', 'randomOrder', 'isShort'])
           && (!('ownerName' in request.resource.data)
               || validText(request.resource.data.ownerName, 80))
           && (!('ownerUsername' in request.resource.data)
@@ -284,6 +313,26 @@ service cloud.firestore {
           && request.resource.data.visibility in ['public', 'private']
           && request.resource.data.allowDownload is bool
           && request.resource.data.generatedByAi is bool
+          && (!('searchTitle' in request.resource.data) || validText(request.resource.data.searchTitle, 160))
+          && (!('durationSeconds' in request.resource.data)
+              || (request.resource.data.durationSeconds is int
+                  && request.resource.data.durationSeconds >= 0
+                  && request.resource.data.durationSeconds <= 86400))
+          && (!('thumbnailUrl' in request.resource.data)
+              || (validText(request.resource.data.thumbnailUrl, 1000)
+                  && (request.resource.data.thumbnailUrl == ''
+                      || request.resource.data.thumbnailUrl.matches('^https://.*'))))
+          && (!('embedUrl' in request.resource.data)
+              || (validText(request.resource.data.embedUrl, 1000)
+                  && (request.resource.data.embedUrl == ''
+                      || request.resource.data.embedUrl.matches('^https://.*'))))
+          && (!('seedBatch' in request.resource.data) || validText(request.resource.data.seedBatch, 40))
+          && (!('randomOrder' in request.resource.data)
+              || ((request.resource.data.randomOrder is int
+                   || request.resource.data.randomOrder is float)
+                  && request.resource.data.randomOrder >= 0
+                  && request.resource.data.randomOrder <= 1))
+          && (!('isShort' in request.resource.data) || request.resource.data.isShort is bool)
           && (!('coverIcon' in request.resource.data) || validText(request.resource.data.coverIcon, 8))
           && (!('coverColor' in request.resource.data) || request.resource.data.coverColor is int)
           && validText(request.resource.data.storagePath, 500)
@@ -461,7 +510,8 @@ service cloud.firestore {
       allow update: if signedIn()
         && request.resource.data.keys().hasOnly(['count', 'updatedAt'])
         && request.resource.data.count is int
-        && request.resource.data.count == resource.data.count + 1;
+        && resource.data.get('count', 0) is int
+        && request.resource.data.count == resource.data.get('count', 0) + 1;
       allow delete: if false;
     }
 
@@ -478,7 +528,7 @@ service cloud.firestore {
       allow write: if false;
     }
     match /diamondPurchases/{purchaseId} {
-      allow get: if signedIn() && resource.data.uid == request.auth.uid;
+      allow get: if signedIn() && (resource == null || resource.data.get('uid', '') == request.auth.uid);
       allow list, write: if false;
     }
 
@@ -505,23 +555,24 @@ service cloud.firestore {
     }
     match /support_chats/{chatId} {
       allow read: if signedIn()
-        && (isSupportAdmin() || request.auth.uid == resource.data.uid);
+        && (isSupportAdmin() || resource == null
+            || request.auth.uid == resource.data.get('uid', ''));
       allow create: if signedIn()
         && request.auth.uid == request.resource.data.uid
         && request.resource.data.keys().hasOnly(
             ['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt'])
         && request.resource.data.status == 'open';
       allow update: if signedIn()
-        && (isSupportAdmin() || request.auth.uid == resource.data.uid);
+        && (isSupportAdmin() || request.auth.uid == resource.data.get('uid', ''));
       allow delete: if false;
       match /messages/{msgId} {
         allow read: if signedIn()
           && (isSupportAdmin()
-              || request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.uid);
+              || request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.get('uid', ''));
         allow create: if signedIn()
           && (isSupportAdmin()
               || (request.resource.data.from == 'user'
-                  && request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.uid))
+                  && request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.get('uid', '')))
           && request.resource.data.keys().hasOnly(['from', 'senderName', 'text', 'createdAt'])
           && request.resource.data.from in ['user', 'admin']
           && validRequiredText(request.resource.data.text, 4000);
@@ -530,7 +581,8 @@ service cloud.firestore {
     }
     match /support_sessions/{sessionId} {
       allow read: if signedIn()
-        && (isSupportAdmin() || request.auth.uid == resource.data.uid);
+        && (isSupportAdmin() || resource == null
+            || request.auth.uid == resource.data.get('uid', ''));
       allow create, update: if signedIn()
         && (isSupportAdmin() || request.auth.uid == request.resource.data.uid)
         && request.resource.data.keys().hasOnly(
