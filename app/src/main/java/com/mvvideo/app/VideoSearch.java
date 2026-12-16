@@ -2,6 +2,7 @@ package com.mvvideo.app;
 
 import android.content.Context;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.os.Looper;
 import android.util.Log;
 
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,6 +41,12 @@ import java.util.regex.Pattern;
  * 3. O Gemini NÃO é fonte de vídeo: só interpretaria a pesquisa para
  *    trazer a resposta mais precisa (ver QueryInterpreter).
  *
+ * Limite de tempo (0.47.5): nenhum resultado demora mais de 30 segundos.
+ * O Firebase tem 5 segundos para responder; se não responder, o fallback
+ * do YouTube arranca logo. Um vigia entrega o resultado (ou o aviso de
+ * demora) aos 30 segundos, aconteça o que acontecer, e a resposta só é
+ * entregue uma vez.
+ *
  * A lista de resultados não mostra marca do YouTube. O usuário só vê o
  * Láxia Vídeo na tela de busca; o player dos itens do YouTube é o embed
  * padrão (WebView) — não dá para tocar vídeo do YouTube sem nenhuma UI
@@ -55,6 +63,13 @@ final class VideoSearch {
     private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
     private static final int CACHE_MAX = 20;
     private static final int MAX_RESULTS = 25;
+
+    // Limites de tempo da busca (0.47.5): Firebase rápido (ideal até
+    // 5 s); com fallback no YouTube, o resultado chega em até 30 s.
+    private static final long FIREBASE_TIMEOUT_MS = 5_000L;
+    private static final long SEARCH_TIMEOUT_MS = 30_000L;
+    private static final int YOUTUBE_CONNECT_TIMEOUT_MS = 5_000;
+    private static final int YOUTUBE_READ_TIMEOUT_MS = 10_000;
 
     private static final LinkedHashMap<String, CachedResult> CACHE = new LinkedHashMap<>();
 
@@ -94,25 +109,67 @@ final class VideoSearch {
             callback.onResult(new ArrayList<>(cached.videos));
             return;
         }
-        // Firebase primeiro: resposta rápida quando os vídeos já estão
-        // no banco (em até 5 segundos).
-        RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
+        final long startMs = SystemClock.elapsedRealtime();
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        final AtomicBoolean delivered = new AtomicBoolean(false);
+        final AtomicBoolean firebaseAnswered = new AtomicBoolean(false);
+        final AtomicBoolean fallbackStarted = new AtomicBoolean(false);
+        final Runnable[] watchdogs = new Runnable[2];
+        // A resposta só é entregue uma vez, aconteça o que acontecer.
+        Callback once = new Callback() {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
-                List<VideoStore.VideoItem> scored = filterAndScore(videos, normalized);
-                if (!scored.isEmpty()) {
-                    putCache(normalized, scored);
-                    callback.onResult(scored);
-                    return;
+                if (!delivered.compareAndSet(false, true)) return;
+                for (Runnable w : watchdogs) {
+                    if (w != null) mainHandler.removeCallbacks(w);
                 }
-                searchYoutube(normalized, callback);
+                callback.onResult(videos);
             }
 
             @Override public void onError(String message) {
-                searchYoutube(normalized, callback);
+                if (!delivered.compareAndSet(false, true)) return;
+                for (Runnable w : watchdogs) {
+                    if (w != null) mainHandler.removeCallbacks(w);
+                }
+                callback.onError(message);
+            }
+        };
+        // Firebase tem 5 s: se não responder, o fallback arranca logo.
+        watchdogs[0] = () -> {
+            if (!firebaseAnswered.get() && fallbackStarted.compareAndSet(false, true)) {
+                searchYoutube(normalized, startMs, once);
+            }
+        };
+        // Teto de 30 s: passou disto, entrega o aviso e não espera mais.
+        watchdogs[1] = () -> once.onError(
+                "A busca demorou mais de 30 segundos. Verifique a internet e tente de novo.");
+        mainHandler.postDelayed(watchdogs[0], FIREBASE_TIMEOUT_MS);
+        mainHandler.postDelayed(watchdogs[1], SEARCH_TIMEOUT_MS);
+        // Firebase primeiro: resposta rápida quando os vídeos já estão
+        // no banco (ideal até 5 segundos).
+        RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
+            @Override public void onResult(List<VideoStore.VideoItem> videos) {
+                firebaseAnswered.set(true);
+                if (delivered.get()) return;
+                List<VideoStore.VideoItem> scored = filterAndScore(videos, normalized);
+                if (!scored.isEmpty()) {
+                    putCache(normalized, scored);
+                    once.onResult(scored);
+                    return;
+                }
+                if (fallbackStarted.compareAndSet(false, true)) {
+                    searchYoutube(normalized, startMs, once);
+                }
+            }
+
+            @Override public void onError(String message) {
+                firebaseAnswered.set(true);
+                if (delivered.get()) return;
+                if (fallbackStarted.compareAndSet(false, true)) {
+                    searchYoutube(normalized, startMs, once);
+                }
             }
         });
     }
-
     private static List<VideoStore.VideoItem> filterAndScore(
             List<VideoStore.VideoItem> videos, String normalizedQuery) {
         List<String> terms = QueryInterpreter.expand(normalizedQuery);
@@ -161,7 +218,8 @@ final class VideoSearch {
 
     // ---- Fallback YouTube (só se o Firebase não tiver a resposta) ----
 
-    private static void searchYoutube(String normalizedQuery, Callback callback) {
+    private static void searchYoutube(String normalizedQuery, long startMs,
+                                        Callback callback) {
         String apiKey = BuildConfig.YOUTUBE_API_KEY;
         if (apiKey == null || apiKey.isEmpty()) {
             // Sem chave: fallback desactivado; a busca fica só no Firebase.
@@ -170,7 +228,8 @@ final class VideoSearch {
             return;
         }
         new Thread(() -> {
-            List<VideoStore.VideoItem> results = fetchYoutube(normalizedQuery, apiKey);
+            List<VideoStore.VideoItem> results =
+                    fetchYoutube(normalizedQuery, apiKey, startMs);
             new Handler(Looper.getMainLooper()).post(() -> {
                 putCache(normalizedQuery, results);
                 callback.onResult(results);
@@ -178,13 +237,15 @@ final class VideoSearch {
         }).start();
     }
 
-    private static List<VideoStore.VideoItem> fetchYoutube(String query, String apiKey) {
+    private static List<VideoStore.VideoItem> fetchYoutube(String query, String apiKey,
+                                                           long startMs) {
         try {
             String searchUrl = "https://www.googleapis.com/youtube/v3/search"
                     + "?part=snippet&type=video&videoDuration=short&maxResults=" + MAX_RESULTS
                     + "&order=relevance&q=" + URLEncoder.encode(query, "UTF-8")
                     + "&key=" + URLEncoder.encode(apiKey, "UTF-8");
-            JSONObject search = new JSONObject(httpGet(searchUrl));
+            JSONObject search = new JSONObject(httpGet(searchUrl,
+                    YOUTUBE_CONNECT_TIMEOUT_MS, YOUTUBE_READ_TIMEOUT_MS));
             JSONArray items = search.optJSONArray("items");
             if (items == null || items.length() == 0) return new ArrayList<>();
             List<String> ids = new ArrayList<>();
@@ -201,12 +262,19 @@ final class VideoSearch {
                 snippets.put(videoId, snippet);
             }
             if (ids.isEmpty()) return new ArrayList<>();
+            // Teto de 30 s: se já gastámos quase tudo na primeira
+            // chamada, não vale a pena pedir os detalhes — o vigia dos
+            // 30 s entrega o aviso e a busca não fica pendurada.
+            if (SystemClock.elapsedRealtime() > startMs + SEARCH_TIMEOUT_MS - 2_000L) {
+                return new ArrayList<>();
+            }
             // videoDuration=short aceita até 4 min: confirmar a duração
             // real e manter só vídeos de até 60 segundos.
             String detailsUrl = "https://www.googleapis.com/youtube/v3/videos"
                     + "?part=contentDetails&id=" + URLEncoder.encode(joinIds(ids), "UTF-8")
                     + "&key=" + URLEncoder.encode(apiKey, "UTF-8");
-            JSONObject details = new JSONObject(httpGet(detailsUrl));
+            JSONObject details = new JSONObject(httpGet(detailsUrl,
+                    YOUTUBE_CONNECT_TIMEOUT_MS, YOUTUBE_READ_TIMEOUT_MS));
             JSONArray detailItems = details.optJSONArray("items");
             Map<String, Long> durations = new LinkedHashMap<>();
             if (detailItems != null) {
@@ -256,11 +324,12 @@ final class VideoSearch {
         return out.toString();
     }
 
-    private static String httpGet(String urlString) throws Exception {
+    private static String httpGet(String urlString, int connectTimeoutMs,
+                                  int readTimeoutMs) throws Exception {
         HttpURLConnection connection =
                 (HttpURLConnection) new URL(urlString).openConnection();
-        connection.setConnectTimeout(8000);
-        connection.setReadTimeout(8000);
+        connection.setConnectTimeout(connectTimeoutMs);
+        connection.setReadTimeout(readTimeoutMs);
         connection.setRequestMethod("GET");
         InputStream input = connection.getInputStream();
         BufferedReader reader = new BufferedReader(new InputStreamReader(input, "UTF-8"));

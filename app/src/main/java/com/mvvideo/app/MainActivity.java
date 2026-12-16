@@ -1483,6 +1483,10 @@ public class MainActivity extends Activity {
             @Override public void onError(String message) {
                 showingSearchResults = false;
                 searchResults.clear();
+                if (message != null && !message.isEmpty()) {
+                    Toast.makeText(MainActivity.this, message,
+                            Toast.LENGTH_LONG).show();
+                }
                 finish.run();
             }
         });
@@ -2035,54 +2039,148 @@ public class MainActivity extends Activity {
                     .show();
             return;
         }
-        // Bolinha azul +: só desenhos/ícones lado a lado, sem texto longo.
-        String[] icons = {"🖼️", "🎥", "⏱️", "🎨", "🎵", "🔴"};
-        String[] labels = {"Álbum", "Longo", "Curto", "Montagem", "Música", "Live"};
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER);
-        row.setPadding(dp(6), dp(18), dp(6), dp(14));
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(row).create();
-        for (int i = 0; i < icons.length; i++) {
-            final int which = i;
-            LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER);
-            item.setPadding(dp(2), dp(8), dp(2), dp(8));
-            item.setLayoutParams(new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            item.setContentDescription(labels[i]);
-            TextView icon = text(icons[i], "#FFFFFF", 34, false);
-            icon.setGravity(Gravity.CENTER);
-            item.addView(icon);
-            TextView label = text(labels[i], "#FFFFFF", 11, true);
-            label.setGravity(Gravity.CENTER);
-            item.addView(label);
-            item.setOnClickListener(v -> {
-                dialog.dismiss();
-                if (which == 5) {
-                    startActivity(new Intent(this, LiveActivity.class));
-                    return;
-                }
-                Intent intent = new Intent(this, PostVideoActivity.class);
-                if (which == 0) intent.putExtra("mode", "album");
-                else if (which == 1) {
-                    intent.putExtra("mode", "long");
-                    intent.putExtra("durationSeconds", 360);
-                } else if (which == 2) {
-                    intent.putExtra("mode", "short");
-                    intent.putExtra("durationSeconds", 60);
-                } else if (which == 3) intent.putExtra("mode", "montage");
-                else if (which == 4) intent.putExtra("category", "Músicas");
-                startActivity(intent);
-            });
-            row.addView(item);
+
+        // Tela "Criar Conteúdo" (0.47.5): topo Via Láxia, 6 cartões com
+        // título e descrição, rodapé "Sua criatividade, sem limites!".
+        // Cada cartão abre a função que já existe no app (as mesmas do
+        // seletor antigo). As imagens da referência são só ilustração:
+        // aqui os cartões usam ícones e cores, sem copiar nenhuma foto.
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(18));
+        GradientDrawable createBg = new GradientDrawable();
+        createBg.setColor(Color.parseColor("#0A0F0A"));
+        createBg.setCornerRadius(dp(24));
+        createBg.setStroke(dp(2), Color.parseColor("#00E676"));
+        box.setBackground(createBg);
+        scroll.addView(box);
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandRow.addView(text("Via ", "#FFFFFF", 30, true));
+        brandRow.addView(text("Láxia", "#00E676", 30, true));
+        titleBox.addView(brandRow);
+        TextView tagline = text("Crie • Edite • Compartilhe", "#CFCFD8", 16, false);
+        tagline.setPadding(0, dp(2), 0, 0);
+        titleBox.addView(tagline);
+        topRow.addView(titleBox);
+        TextView close = text("✕", "#FFFFFF", 26, true);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(10), dp(6), dp(10), dp(6));
+        topRow.addView(close);
+        box.addView(topRow);
+
+        TextView createTitle = text("🚀 Criar Conteúdo", "#FFFFFF", 24, true);
+        createTitle.setGravity(Gravity.CENTER);
+        createTitle.setPadding(0, dp(18), 0, 0);
+        box.addView(createTitle);
+        TextView createSubtitle = text("Escolha uma opção para começar", "#CFCFD8", 16, false);
+        createSubtitle.setGravity(Gravity.CENTER);
+        createSubtitle.setPadding(0, dp(4), 0, dp(14));
+        box.addView(createSubtitle);
+
+        String[] icons = {"🎥", "📱", "🎬", "🎵", "🔴", "🖼️"};
+        String[] titles = {"Vídeo Longo", "Vídeo Curto", "Montagem",
+                "Música", "Ao Vivo", "Álbum"};
+        String[] descs = {"Gravar sem limite de tempo",
+                "Gravações rápidas e verticais",
+                "Editar vídeos, fotos e efeitos",
+                "Criar vídeos com sua música",
+                "Transmitir em tempo real",
+                "Selecionar e publicar fotos"};
+        String[] colors = {"#1565C0", "#AD00AD", "#E67E00",
+                "#7B1FA2", "#D32F2F", "#2E9E4F"};
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(scroll).create();
+        close.setOnClickListener(v -> dialog.dismiss());
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 3; c++) {
+                final int which = r * 3 + c;
+                row.addView(createContentCard(icons[which], titles[which],
+                        descs[which], colors[which], v -> {
+                            dialog.dismiss();
+                            openCreateOption(which);
+                        }));
+            }
+            box.addView(row);
         }
+
+        TextView footer = text("★  Sua criatividade, sem limites!", "#00E676", 17, true);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(0, dp(16), 0, dp(4));
+        box.addView(footer);
+
         dialog.show();
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
-                    new android.graphics.drawable.ColorDrawable(0xFF111318));
+                    new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         }
+    }
+
+    private LinearLayout createContentCard(String icon, String title, String desc,
+                                           String color, View.OnClickListener listener) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        card.setPadding(dp(8), dp(14), dp(8), dp(12));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(Color.parseColor(color));
+        cardBg.setCornerRadius(dp(18));
+        cardBg.setStroke(dp(2), Color.parseColor("#FFFFFF"));
+        card.setBackground(cardBg);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, dp(168), 1);
+        params.setMargins(dp(4), dp(4), dp(4), dp(4));
+        card.setLayoutParams(params);
+        TextView iconView = text(icon, "#FFFFFF", 38, false);
+        iconView.setGravity(Gravity.CENTER);
+        card.addView(iconView);
+        TextView titleView = text(title, "#FFFFFF", 16, true);
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setPadding(0, dp(6), 0, 0);
+        card.addView(titleView);
+        TextView descView = text(desc, "#FFFFFF", 12, false);
+        descView.setGravity(Gravity.CENTER);
+        descView.setPadding(dp(4), dp(2), dp(4), 0);
+        card.addView(descView);
+        TextView arrow = text("›", "#FFFFFF", 22, true);
+        arrow.setGravity(Gravity.CENTER);
+        card.addView(arrow);
+        card.setOnClickListener(listener);
+        return card;
+    }
+
+    // Ação de cada cartão de "Criar Conteúdo": as mesmas funções que
+    // o seletor antigo já abria (nada de novo por inventar aqui).
+    private void openCreateOption(int which) {
+        if (which == 4) { // Ao Vivo
+            startActivity(new Intent(this, LiveActivity.class));
+            return;
+        }
+        Intent intent = new Intent(this, PostVideoActivity.class);
+        if (which == 0) { // Vídeo Longo
+            intent.putExtra("mode", "long");
+            intent.putExtra("durationSeconds", 360);
+        } else if (which == 1) { // Vídeo Curto
+            intent.putExtra("mode", "short");
+            intent.putExtra("durationSeconds", 60);
+        } else if (which == 2) { // Montagem
+            intent.putExtra("mode", "montage");
+        } else if (which == 3) { // Música
+            intent.putExtra("category", "Músicas");
+        } else if (which == 5) { // Álbum
+            intent.putExtra("mode", "album");
+        }
+        startActivity(intent);
     }
 
     private List<VideoStore.VideoItem> buildAllFeedItems() {
@@ -4442,6 +4540,11 @@ public class MainActivity extends Activity {
         int badgeLevel = ProfileStore.badgeLevelFor(published, likes, followers);
         String badge = ProfileStore.badgeNameForLevel(badgeLevel);
 
+        // Perfil estilo Kwai (0.47.5): foto redonda com anel verde à
+        // esquerda, nome + selo + @ + bio à direita, estatísticas em 3
+        // colunas, botões Editar/Compartilhar, abas e grade 3 colunas.
+        // Os dados são os reais do usuário, do Firebase e do aparelho:
+        // nada da imagem de exemplo do Kwai é copiado.
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -4480,10 +4583,8 @@ public class MainActivity extends Activity {
             initial.setGravity(Gravity.CENTER);
             photoFrame.addView(initial, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        // Anel colorido ao redor da foto primeiro: a cruzinha +
-        // passa por cima da linha do anel, nunca a linha por cima
-        // da cruzinha.
-        applyPhotoRing(photoFrame, followers);
+        // Anel verde estilo Kwai ao redor da foto, por baixo da bolinha +.
+        kwaiPhotoRing(photoFrame);
         // Bolinha + para adicionar/trocar a foto do perfil, por cima
         // do anel (última a entrar e com elevação maior).
         TextView addPhoto = text("＋", "#FFFFFF", 22, true);
@@ -4504,34 +4605,46 @@ public class MainActivity extends Activity {
         }
         photoFrame.setOnClickListener(v -> chooseProfilePhoto());
         header.addView(photoFrame);
-        final String ownUid = myUid;
-        final String ownName = name;
-        header.addView(profileStatClickable(formatCount(followers), "Seguidores",
-                v -> showPeopleList(ownUid, ownName, true)));
-        header.addView(profileStatClickable(formatCount(following), "Seguindo",
-                v -> showPeopleList(ownUid, ownName, false)));
-        // Curtidas só aparecem dentro da Central do Criador.
+
+        // Nome + selo de verificado + @ + bio, à direita da foto.
+        LinearLayout idBox = new LinearLayout(this);
+        idBox.setOrientation(LinearLayout.VERTICAL);
+        idBox.setPadding(dp(14), 0, 0, 0);
+        idBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        nameRow.addView(text(name, "#FFFFFF", 22, true));
+        if (ProfileStore.isQualifiedUser(followers)) {
+            nameRow.addView(text(" ✓", "#2196F3", 22, true));
+        }
+        idBox.addView(nameRow);
+        TextView handleView = text(username, "#CFCFD8", 16, false);
+        handleView.setPadding(0, dp(2), 0, 0);
+        idBox.addView(handleView);
+        TextView bioView = text(bio.isEmpty() ? "Adicione uma biografia  ›" : bio,
+                bio.isEmpty() ? "#CFCFD8" : "#FFFFFF", 16, false);
+        bioView.setMaxLines(2);
+        bioView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bioView.setPadding(0, dp(6), 0, 0);
+        bioView.setOnClickListener(v -> showEditProfile());
+        idBox.addView(bioView);
+        header.addView(idBox);
         content.addView(header);
 
-        String nickname = prefs.getString("profile_nickname", "");
-        String age = prefs.getString("profile_age", "");
-        String identification = prefs.getString("profile_identification", "");
-        String details = identification.isEmpty()
-                ? username : identification + "  ·  " + username;
-        if (ProfileStore.isQualifiedUser(followers)) {
-            details += "  ·  ✓ Usuário qualificado";
-        }
-        if (!nickname.isEmpty()) details += "  ·  Apelido: " + nickname;
-        if (!age.isEmpty()) details += "  ·  " + age + " anos";
-        String birthDate = prefs.getString("profile_birth_date", "");
-        if (!birthDate.isEmpty()) details += "  ·  Nascimento: " + birthDate;
-        TextView detailView = text(details, "#CFCFD8", 16, false);
-        detailView.setPadding(0, dp(5), 0, 0);
-        content.addView(detailView);
-        TextView bioView = text(bio.isEmpty() ? "Adicione uma biografia e você poderá ganhar mais seguidores  ›" : bio, bio.isEmpty() ? "#CFCFD8" : "#FFFFFF", 17, false);
-        bioView.setPadding(0, dp(10), 0, dp(4));
-        bioView.setOnClickListener(v -> showEditProfile());
-        content.addView(bioView);
+        // Estatísticas em 3 colunas, com os números reais do usuário.
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        stats.setPadding(0, dp(10), 0, dp(4));
+        final String ownUid = myUid;
+        final String ownName = name;
+        stats.addView(profileStatClickable(formatCount(followers), "Seguidores",
+                v -> showPeopleList(ownUid, ownName, true)));
+        stats.addView(profileStatClickable(formatCount(following), "Seguindo",
+                v -> showPeopleList(ownUid, ownName, false)));
+        stats.addView(profileStat(formatCount(likes), "Curtidas"));
+        content.addView(stats);
 
         LinearLayout shortcuts = new LinearLayout(this);
         shortcuts.setOrientation(LinearLayout.HORIZONTAL);
@@ -4542,45 +4655,25 @@ public class MainActivity extends Activity {
         shortcuts.addView(profileShortcut("◷\nHistórico de\nvisualização", v -> show("history")));
         content.addView(shortcuts);
 
+        // Botões estilo Kwai: Editar perfil + Compartilhar perfil. A
+        // Loja virtual continua no atalho Shopping acima (mesmo destino).
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setPadding(0, dp(14), 0, dp(8));
-        Button edit = profileButton("Editar perfil");
+        Button edit = profileButton("✎ Editar perfil");
         edit.setOnClickListener(v -> showEditProfile());
         buttons.addView(edit);
-        // Loja virtual no lugar da atualização automática:
-        // carrinho vermelho e branco, cor do Via Láxia.
-        Button store = new Button(this);
-        store.setText("🛒 Loja virtual");
-        store.setAllCaps(false);
-        store.setTextSize(17);
-        store.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        store.setTextColor(Color.WHITE);
-        GradientDrawable cartBg = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{Color.parseColor("#FF2E2E"),
-                        Color.parseColor("#FFFFFF"),
-                        Color.parseColor("#FF2E2E")});
-        cartBg.setCornerRadius(dp(16));
-        store.setBackground(cartBg);
-        LinearLayout.LayoutParams storeParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        storeParams.setMargins(dp(8), 0, 0, 0);
-        store.setLayoutParams(storeParams);
-        store.setOnClickListener(v -> show("mv_shop"));
-        buttons.addView(store);
+        Button share = profileButton("➦ Compartilhar perfil");
+        share.setOnClickListener(v -> shareProfile(name, username, bio));
+        buttons.addView(share);
         content.addView(buttons);
-        // Sem quadrado verde, cadeado, coração nem fitinha vermelha
-        // no perfil: direto os vídeos publicados. A informação de
-        // nenhum vídeo fica enquanto não publicar; publicou, ela
-        // some e entra a grade de vídeos.
-        profileTab = "videos";
+
+        // Abas estilo Kwai: Publicações / Privado / Curtidos / Salvos.
+        // A aba actual mantém-se ao redesenhar (não volta a "videos").
+        content.addView(kwaiTabsRow(() -> showProfile()));
         List<VideoStore.VideoItem> shown = profileVideos(mine);
         if (shown.isEmpty()) {
-            addText("Nenhum vídeo publicado nesta conta ainda. Vídeos de "
-                    + "outra conta ficam guardados nela e voltam quando você "
-                    + "entrar nela de novo. Toque no + para publicar.",
-                    "#CFCFD8", 16);
+            addText(profileEmptyMessage(), "#CFCFD8", 16);
         } else {
             addProfileGrid(shown);
         }
@@ -4793,19 +4886,69 @@ public class MainActivity extends Activity {
         return button;
     }
 
-    private TextView profileTabButton(String icon, String tab) {
+    private LinearLayout profileTabButton(String label, String tab) {
+        return profileTabButton(label, tab, () -> showProfile());
+    }
+
+    private LinearLayout profileTabButton(String label, String tab, Runnable refresh) {
         boolean selected = tab.equals(profileTab);
-        TextView view = text(icon, selected ? "#FFFFFF" : "#8E8E99", 30, true);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView view = text(label, selected ? "#FFFFFF" : "#8E8E99", 16, selected);
         view.setGravity(Gravity.CENTER);
-        view.setPadding(0, dp(8), 0, dp(8));
-        view.setBackgroundColor(selected ? Color.rgb(85, 107, 47) : Color.TRANSPARENT);
-        view.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        view.setOnClickListener(v -> {
+        view.setPadding(0, dp(10), 0, dp(8));
+        box.addView(view);
+        View underline = new View(this);
+        underline.setBackgroundColor(selected ? Color.parseColor("#FF5722") : Color.TRANSPARENT);
+        underline.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
+        box.addView(underline);
+        box.setOnClickListener(v -> {
             profileTab = tab;
             content.removeAllViews();
-            showProfile();
+            refresh.run();
         });
-        return view;
+        return box;
+    }
+
+    // Linha de abas estilo Kwai: Publicações / Privado / Curtidos / Salvos.
+    private LinearLayout kwaiTabsRow(Runnable refresh) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(12), 0, dp(2));
+        row.addView(profileTabButton("▦ Publicações", "videos", refresh));
+        row.addView(profileTabButton("🔒 Privado", "private", refresh));
+        row.addView(profileTabButton("♡ Curtidos", "liked", refresh));
+        row.addView(profileTabButton("🔖 Salvos", "saved", refresh));
+        return row;
+    }
+
+    private String profileEmptyMessage() {
+        if ("private".equals(profileTab)) return "Nenhum vídeo privado ou rascunho.";
+        if ("liked".equals(profileTab)) return "Você ainda não curtiu nenhum vídeo.";
+        if ("saved".equals(profileTab)) return "Nenhum vídeo salvo ainda.";
+        return "Nenhum vídeo publicado nesta conta ainda. Vídeos de "
+                + "outra conta ficam guardados nela e voltam quando você "
+                + "entrar nela de novo. Toque no + para publicar.";
+    }
+
+    // Vídeos do perfil de outra pessoa na aba actual.
+    private List<VideoStore.VideoItem> remoteProfileVideos() {
+        List<VideoStore.VideoItem> result = new ArrayList<>();
+        if ("videos".equals(profileTab)) {
+            result.addAll(selectedRemoteVideos);
+        } else if ("liked".equals(profileTab)) {
+            for (VideoStore.VideoItem video : selectedRemoteVideos) {
+                if (VideoStore.isLiked(this, video.id)) result.add(video);
+            }
+        } else if ("saved".equals(profileTab)) {
+            for (VideoStore.VideoItem video : selectedRemoteVideos) {
+                if (VideoStore.isSaved(this, video.id)) result.add(video);
+            }
+        }
+        return result;
     }
 
     private List<VideoStore.VideoItem> profileVideos(List<VideoStore.VideoItem> mine) {
@@ -5113,41 +5256,62 @@ public class MainActivity extends Activity {
         top.addView(remoteDots);
         content.addView(top);
 
+        // Cabeçalho estilo Kwai: foto com anel verde + nome/selo/@/bio.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(0, dp(10), 0, dp(6));
         header.addView(genericAvatarView(profile.displayName, "", dp(118), 48,
                 Presence.isOnline(profile.online, profile.lastSeenAt),
-                profile.followerCount));
-        header.addView(profileStatClickable(
+                profile.followerCount, true));
+        LinearLayout idBox = new LinearLayout(this);
+        idBox.setOrientation(LinearLayout.VERTICAL);
+        idBox.setPadding(dp(14), 0, 0, 0);
+        idBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        nameRow.addView(text(profile.displayName, "#FFFFFF", 22, true));
+        if (ProfileStore.isQualifiedUser(profile.followerCount)) {
+            nameRow.addView(text(" ✓", "#2196F3", 22, true));
+        }
+        idBox.addView(nameRow);
+        TextView usernameView = text((profile.identification.isEmpty()
+                        ? "" : profile.identification + "  ·  ")
+                        + "@" + profile.username + (mine ? "  ·  sua conta" : ""),
+                "#CFCFD8", 16, false);
+        usernameView.setPadding(0, dp(2), 0, 0);
+        idBox.addView(usernameView);
+        if (!profile.bio.isEmpty()) {
+            TextView bioView = text(profile.bio, "#FFFFFF", 16, false);
+            bioView.setMaxLines(2);
+            bioView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            bioView.setPadding(0, dp(6), 0, 0);
+            idBox.addView(bioView);
+        }
+        header.addView(idBox);
+        content.addView(header);
+
+        // Estatísticas em 3 colunas, com os números reais da pessoa.
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        stats.setPadding(0, dp(10), 0, dp(4));
+        stats.addView(profileStatClickable(
                 formatCount((int) Math.min(Integer.MAX_VALUE, profile.followerCount)),
                 "Seguidores",
                 v -> showPeopleList(profile.uid, profile.displayName, true)));
-        header.addView(profileStatClickable(
+        stats.addView(profileStatClickable(
                 formatCount((int) Math.min(Integer.MAX_VALUE, profile.followingCount)),
                 "Seguindo",
                 v -> showPeopleList(profile.uid, profile.displayName, false)));
-        // Curtidas só na Central do Criador.
-        content.addView(header);
-        addText("Toque em Seguidores ou Seguindo para ver as pessoas e seguir também.",
-                "#8E8E99", 14);
+        stats.addView(profileStat(
+                formatCount((int) Math.min(Integer.MAX_VALUE, profile.likeCount)),
+                "Curtidas"));
+        content.addView(stats);
+
         if (Presence.isOnline(profile.online, profile.lastSeenAt)) {
             addText("🔵 Online agora", "#4FC3F7", 15);
-        }
-
-        TextView usernameView = text((profile.identification.isEmpty()
-                        ? "" : profile.identification + "  ·  ")
-                        + "@" + profile.username + (mine ? "  ·  sua conta" : "")
-                        + (ProfileStore.isQualifiedUser(profile.followerCount)
-                                ? "  ·  ✓ Usuário qualificado" : ""),
-                "#CFCFD8", 16, false);
-        usernameView.setPadding(0, dp(5), 0, 0);
-        content.addView(usernameView);
-        if (!profile.bio.isEmpty()) {
-            TextView bioView = text(profile.bio, "#FFFFFF", 17, false);
-            bioView.setPadding(0, dp(10), 0, dp(4));
-            content.addView(bioView);
         }
         StringBuilder socials = new StringBuilder();
         if (!profile.instagram.isEmpty()) socials.append("Instagram: @").append(profile.instagram).append("\n");
@@ -5155,8 +5319,6 @@ public class MainActivity extends Activity {
         if (!profile.facebook.isEmpty()) socials.append("Facebook: ").append(profile.facebook).append("\n");
         if (!profile.youtube.isEmpty()) socials.append("YouTube: ").append(profile.youtube);
         if (socials.length() > 0) addText(socials.toString().trim(), "#CFCFD8", 15);
-        addText("Perfil público real do Via Láxia. Só o dono pode editar os dados deste perfil; "
-                + "você pode seguir, comentar, compartilhar e encaminhar.", "#8E8E99", 14);
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
@@ -5178,7 +5340,7 @@ public class MainActivity extends Activity {
                                         profile.followerCount + (nowFollowing ? 1 : -1));
                                 Toast.makeText(MainActivity.this, nowFollowing
                                         ? "Você está seguindo " + profile.displayName
-                                                + ". Ela recebe o aviso quase na mesma hora."
+                                        + ". Ela recebe o aviso quase na mesma hora."
                                         : "Você deixou de seguir " + profile.displayName + ".",
                                         Toast.LENGTH_SHORT).show();
                                 content.removeAllViews();
@@ -5203,19 +5365,26 @@ public class MainActivity extends Activity {
             });
             buttons.addView(message);
         }
-        Button shareButton = profileButton("Compartilhar");
+        Button shareButton = profileButton("Compartilhar perfil");
         shareButton.setOnClickListener(v -> shareProfile(
                 profile.displayName, "@" + profile.username, profile.bio));
         buttons.addView(shareButton);
         content.addView(buttons);
 
-        TextView videosTitle = text("▦ Vídeos públicos", "#FFFFFF", 19, true);
-        videosTitle.setPadding(0, dp(14), 0, dp(6));
-        content.addView(videosTitle);
-        if (!selectedRemoteVideosMessage.isEmpty()) {
-            addText(selectedRemoteVideosMessage, "#CFCFD8", 16);
+        // Abas estilo Kwai (Privado só o dono vê).
+        content.addView(kwaiTabsRow(() -> showRemoteProfile()));
+        if ("private".equals(profileTab)) {
+            addText("Só o dono vê os vídeos privados.", "#CFCFD8", 16);
+        } else {
+            List<VideoStore.VideoItem> shown = remoteProfileVideos();
+            if (shown.isEmpty()) {
+                addText(selectedRemoteVideosMessage.isEmpty()
+                        ? "Nenhum vídeo nesta aba ainda."
+                        : selectedRemoteVideosMessage, "#CFCFD8", 16);
+            } else {
+                addProfileGrid(shown);
+            }
         }
-        if (!selectedRemoteVideos.isEmpty()) addProfileGrid(selectedRemoteVideos);
     }
 
     private void openPublicProfile(String ownerName, String returnSection) {
@@ -5265,6 +5434,19 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    // Anel verde estilo Kwai ao redor da foto do perfil.
+    private void kwaiPhotoRing(FrameLayout frame) {
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(Color.TRANSPARENT);
+        ring.setStroke(dp(5), Color.parseColor("#00E676"));
+        View ringView = new View(this);
+        ringView.setBackground(ring);
+        frame.addView(ringView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
     private FrameLayout genericAvatarView(String name, String photoUri, int size,
                                           int initialSize) {
         return genericAvatarView(name, photoUri, size, initialSize, false);
@@ -5273,6 +5455,16 @@ public class MainActivity extends Activity {
     private FrameLayout genericAvatarView(String name, String photoUri, int size,
                                           int initialSize, boolean online) {
         return genericAvatarView(name, photoUri, size, initialSize, online, -1);
+    }
+
+    // Avatar com anel verde estilo Kwai (perfis de outras pessoas).
+    private FrameLayout genericAvatarView(String name, String photoUri, int size,
+                                          int initialSize, boolean online,
+                                          long followers, boolean greenRing) {
+        FrameLayout frame = genericAvatarView(name, photoUri, size, initialSize, online,
+                greenRing ? -1 : followers);
+        if (greenRing) kwaiPhotoRing(frame);
+        return frame;
     }
 
     private FrameLayout genericAvatarView(String name, String photoUri, int size,
