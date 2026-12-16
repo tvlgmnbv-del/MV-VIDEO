@@ -4664,7 +4664,12 @@ public class MainActivity extends Activity {
         edit.setOnClickListener(v -> showEditProfile());
         buttons.addView(edit);
         Button share = profileButton("➦ Compartilhar perfil");
-        share.setOnClickListener(v -> shareProfile(name, username, bio));
+        // "username" é reatribuído acima, por isso não pode ir direto
+        // para dentro do clique: usam-se cópias finais dele e dos outros.
+        final String shareName = name;
+        final String shareUsername = username;
+        final String shareBio = bio;
+        share.setOnClickListener(v -> shareProfile(shareName, shareUsername, shareBio));
         buttons.addView(share);
         content.addView(buttons);
 
