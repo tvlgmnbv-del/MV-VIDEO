@@ -250,68 +250,82 @@ final class RemoteVideos {
         });
     }
 
-    // Aprovados em ordem aleatória de verdade: começa num ponto
-    // sorteado do randomOrder gravado na semeadura e limita a 30
-    // documentos — resposta leve e rápida do Firebase, feed misturado
-    // por autor, sem baixar a coleção inteira. Sem o índice composto,
-    // cai para a consulta simples com o mesmo limite.
+    // 0.47.24: a consulta antiga (visibility+status+orderBy
+    // randomOrder) exige índice composto que NÃO existe no projeto:
+    // o Firestore recusava, a reserva simples devolvia só os
+    // primeiros documentos (locais e webm, todos filtrados) e o
+    // feed ficava vazio ("Nenhum vídeo encontrado"). Agora a busca
+    // ordena SÓ por randomOrder (índice simples automático, sem
+    // índice composto) a partir de um ponto sorteado e filtra
+    // público/aprovado/tocável no aparelho.
     private static void fetchApprovedFast(
             java.util.function.Consumer<List<VideoStore.VideoItem>> done) {
         double start = Math.random();
+        fetchByRandomOrder(start, videos -> {
+            if (videos.size() >= 8) {
+                done.accept(videos);
+                return;
+            }
+            // Perto do fim da faixa sorteada: completa do início.
+            fetchByRandomOrder(0.0, wrap -> {
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (VideoStore.VideoItem v : videos) seen.add(v.id);
+                for (VideoStore.VideoItem v : wrap) {
+                    if (seen.add(v.id)) videos.add(v);
+                }
+                if (!videos.isEmpty()) {
+                    done.accept(videos);
+                    return;
+                }
+                // Última reserva: aprovados em lote grande (passa dos
+                // webm do início da coleção) e embaralha.
+                FirebaseBackend.videosCollection()
+                        .whereEqualTo("status", "approved")
+                        .limit(400)
+                        .get()
+                        .addOnSuccessListener(snapshot -> {
+                            List<VideoStore.VideoItem> all =
+                                    new ArrayList<>();
+                            for (DocumentSnapshot doc
+                                    : snapshot.getDocuments()) {
+                                if (!"public".equals(
+                                        text(doc, "visibility"))) continue;
+                                VideoStore.VideoItem video =
+                                        fromDocument(doc);
+                                if (video != null) all.add(video);
+                            }
+                            java.util.Collections.shuffle(all);
+                            done.accept(all.size() > 60
+                                    ? new ArrayList<>(all.subList(0, 60))
+                                    : all);
+                        })
+                        .addOnFailureListener(
+                                e -> done.accept(new ArrayList<>()));
+            });
+        });
+    }
+
+    private static void fetchByRandomOrder(double start,
+            java.util.function.Consumer<List<VideoStore.VideoItem>> done) {
         FirebaseBackend.videosCollection()
-                .whereEqualTo("visibility", "public")
-                .whereEqualTo("status", "approved")
                 .orderBy("randomOrder")
                 .startAt(start)
-                .limit(40)
+                .limit(60)
                 .get()
                 .addOnSuccessListener(snapshot -> {
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
                     for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                        if (!"public".equals(text(doc, "visibility"))
+                                || !"approved".equals(
+                                        text(doc, "status"))) {
+                            continue;
+                        }
                         VideoStore.VideoItem video = fromDocument(doc);
                         if (video != null) videos.add(video);
                     }
-                    if (videos.size() >= 8) {
-                        done.accept(videos);
-                        return;
-                    }
-                    // Perto do fim da faixa sorteada: completa do início.
-                    FirebaseBackend.videosCollection()
-                            .whereEqualTo("visibility", "public")
-                            .whereEqualTo("status", "approved")
-                            .orderBy("randomOrder")
-                            .startAt(0.0)
-                            .limit(40)
-                            .get()
-                            .addOnSuccessListener(wrap -> {
-                                java.util.Set<String> seen =
-                                        new java.util.HashSet<>();
-                                for (VideoStore.VideoItem v : videos) seen.add(v.id);
-                                for (DocumentSnapshot doc : wrap.getDocuments()) {
-                                    VideoStore.VideoItem video = fromDocument(doc);
-                                    if (video != null && seen.add(video.id)) {
-                                        videos.add(video);
-                                    }
-                                }
-                                done.accept(videos);
-                            })
-                            .addOnFailureListener(e -> done.accept(videos));
+                    done.accept(videos);
                 })
-                .addOnFailureListener(e -> FirebaseBackend.videosCollection()
-                        .whereEqualTo("visibility", "public")
-                        .whereEqualTo("status", "approved")
-                        .limit(20)
-                        .get()
-                        .addOnSuccessListener(snapshot -> {
-                            List<VideoStore.VideoItem> videos = new ArrayList<>();
-                            for (DocumentSnapshot doc : snapshot.getDocuments()) {
-                                VideoStore.VideoItem video = fromDocument(doc);
-                                if (video != null) videos.add(video);
-                            }
-                            java.util.Collections.shuffle(videos);
-                            done.accept(videos);
-                        })
-                        .addOnFailureListener(e2 -> done.accept(new ArrayList<>())));
+                .addOnFailureListener(e -> done.accept(new ArrayList<>()));
     }
 
     private static void fetchDuePendingList(String ownerUid,
@@ -626,6 +640,69 @@ final class RemoteVideos {
                 }
             } catch (Exception ignored) { }
         }
+        // 0.47.24: compartimento privado embutido no APK
+        // (assets/feed_catalog.json, gerado do Firestore): o feed
+        // nasce dele e toca de imediato na primeira abertura,
+        // mesmo se o Firebase falhar ou demorar. O usuário não
+        // acessa a pasta; vê os vídeos pela tela, com os perfis,
+        // curtir/descurtir e baixar normalmente. A busca no
+        // Firebase corre atrás e mistura/atualiza.
+        for (VideoStore.VideoItem v : loadEmbeddedCatalog(context)) {
+            if (seen.add(v.id)) result.add(v);
+        }
+        return result;
+    }
+
+    private static List<VideoStore.VideoItem> embeddedCatalog;
+
+    private static List<VideoStore.VideoItem> loadEmbeddedCatalog(
+            Context context) {
+        if (embeddedCatalog != null) return embeddedCatalog;
+        List<VideoStore.VideoItem> result = new ArrayList<>();
+        try {
+            java.io.InputStream in = context.getAssets()
+                    .open("feed_catalog.json");
+            java.io.ByteArrayOutputStream bytes =
+                    new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[16384];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                bytes.write(buffer, 0, read);
+            }
+            in.close();
+            org.json.JSONArray array =
+                    new org.json.JSONArray(bytes.toString("UTF-8"));
+            for (int i = 0; i < array.length(); i++) {
+                org.json.JSONObject o = array.optJSONObject(i);
+                if (o == null) continue;
+                String id = o.optString("id", "");
+                String uri = o.optString("uri", "");
+                if (id.isEmpty() || !isPlayableFeedUri(uri)) continue;
+                VideoStore.VideoItem v = new VideoStore.VideoItem(
+                        id, uri,
+                        o.optString("title", "Vídeo"),
+                        o.optString("caption", ""), false, 0L,
+                        o.optString("ownerName", "Criador Via Láxia"),
+                        "", false,
+                        o.optBoolean("allowDownload", false),
+                        o.optBoolean("aiContent", false),
+                        o.optInt("baseLikes", 0),
+                        o.optInt("baseComments", 0),
+                        o.optInt("baseShares", 0));
+                v.ownerId = o.optString("ownerId", "");
+                v.ownerUsername = o.optString("ownerUsername", "");
+                v.thumbnailUrl = o.optString("thumbnailUrl", "");
+                String category = o.optString("category", "");
+                if (!category.isEmpty()) {
+                    v.category = displayCategory(category);
+                }
+                v.durationSeconds = o.optLong("durationSeconds", -1L);
+                v.remote = true;
+                v.status = "approved";
+                result.add(v);
+            }
+        } catch (Exception ignored) { }
+        embeddedCatalog = result;
         return result;
     }
 
