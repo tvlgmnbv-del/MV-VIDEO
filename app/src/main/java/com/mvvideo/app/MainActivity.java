@@ -370,25 +370,34 @@ public class MainActivity extends Activity {
         watchConnectivity();
         // Baixou, abriu, já vê os vídeos: sem login no início. A
         // identidade segura é criada por trás, sem travar a entrada.
+        // 0.47.17: agilidade máxima ao entrar — o último feed fica
+        // guardado no aparelho e o primeiro vídeo já aparece e toca
+        // na hora, sem esperar o Firebase e sem tela escura. A busca
+        // nova corre em paralelo e só acrescenta vídeos ao feed.
+        remoteVideos = RemoteVideos.loadFeedCache(this);
         show("home");
         ensureIdentityInBackground();
-        autoSyncProfile(false);
         refreshRemoteVideos();
-        RemoteVideos.registerPendingLocal(this);
-        startFollowersListener();
-        startUnreadListener();
-        startLikesListener();
-        startCommentsListener();
-        startNewVideosListener();
-        Presence.heartbeat();
-        scheduleVideoRelease();
-        schedulePeriodicRefresh();
+        // O resto (sincronização, ouvintes, presença) espera o
+        // primeiro vídeo começar, para não competir com ele.
+        handler.postDelayed(() -> {
+            autoSyncProfile(false);
+            RemoteVideos.registerPendingLocal(this);
+            startFollowersListener();
+            startUnreadListener();
+            startLikesListener();
+            startCommentsListener();
+            startNewVideosListener();
+            Presence.heartbeat();
+            scheduleVideoRelease();
+            schedulePeriodicRefresh();
+        }, 2500);
         // Ao entrar, confere em silêncio se há versão nova: havendo,
         // aparece a bolinha vermelha em cima da setinha de atualizar
         // no perfil. Só abre o download sozinho se a pessoa ativou
         // a chavinha de atualização automática.
         handler.postDelayed(this::showUpdatedNoticeIfNeeded, 900);
-        handler.postDelayed(() -> checkForUpdate(true), 1500);
+        handler.postDelayed(() -> checkForUpdate(true), 4000);
         scheduleHourlyViaLaxia();
     }
 
@@ -640,7 +649,26 @@ public class MainActivity extends Activity {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
                 remoteVideos = videos;
                 remoteVideosError = "";
-                if ("home".equals(section)) renderFeed();
+                RemoteVideos.saveFeedCache(MainActivity.this, videos);
+                if (!"home".equals(section)) return;
+                if (feedItems.isEmpty() || showingSearchResults) {
+                    renderFeed();
+                    return;
+                }
+                // 0.47.17: já tem vídeo tocando (cache local): não
+                // reconstrói o feed nem reinicia o vídeo da tela;
+                // só acrescenta os novos no fim da fila.
+                java.util.Set<String> present = new HashSet<>();
+                for (VideoStore.VideoItem v : feedItems) present.add(v.id);
+                for (VideoStore.VideoItem v : videos) {
+                    if (v.durationSeconds > 60) continue;
+                    if (present.add(v.id)) {
+                        feedItems.add(v);
+                        seenFeedIds.add(v.id);
+                    }
+                }
+                feedTotal = feedItems.size();
+                preloadNextYoutubeVideos();
             }
             @Override public void onError(String message) {
                 remoteVideosError = message == null ? "" : message;
@@ -2670,7 +2698,10 @@ public class MainActivity extends Activity {
                 : "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
         ImageView thumb = new ImageView(this);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        thumb.setBackgroundColor(Color.BLACK);
+        // Nunca tela preta: fundo colorido do vídeo enquanto a
+        // miniatura chega.
+        thumb.setBackgroundColor(video.coverColor != 0
+                ? video.coverColor : 0xFF263238);
         page.addView(thumb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -2681,14 +2712,35 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             try {
-                java.net.HttpURLConnection conn =
-                        (java.net.HttpURLConnection)
-                                new java.net.URL(thumbUrl).openConnection();
-                conn.setConnectTimeout(4000);
-                conn.setReadTimeout(4000);
-                Bitmap bitmap = android.graphics.BitmapFactory.decodeStream(
-                        conn.getInputStream());
-                conn.disconnect();
+                // 0.47.17: miniatura guardada no aparelho — ao abrir
+                // de novo ela aparece na hora, sem baixar de novo.
+                java.io.File thumbFile = new java.io.File(
+                        new java.io.File(getCacheDir(), "thumbs"),
+                        Math.abs(thumbUrl.hashCode()) + ".jpg");
+                Bitmap bitmap = null;
+                if (thumbFile.isFile() && thumbFile.length() > 0) {
+                    bitmap = android.graphics.BitmapFactory
+                            .decodeFile(thumbFile.getAbsolutePath());
+                }
+                if (bitmap == null) {
+                    java.net.HttpURLConnection conn =
+                            (java.net.HttpURLConnection)
+                                    new java.net.URL(thumbUrl).openConnection();
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(4000);
+                    bitmap = android.graphics.BitmapFactory.decodeStream(
+                            conn.getInputStream());
+                    conn.disconnect();
+                    if (bitmap != null) {
+                        try {
+                            thumbFile.getParentFile().mkdirs();
+                            java.io.FileOutputStream out =
+                                    new java.io.FileOutputStream(thumbFile);
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out);
+                            out.close();
+                        } catch (Exception ignored) { }
+                    }
+                }
                 if (bitmap == null) return;
                 synchronized (thumbCache) {
                     thumbCache.put(thumbUrl, bitmap);
@@ -2697,7 +2749,8 @@ public class MainActivity extends Activity {
                                 thumbCache.keySet().iterator().next());
                     }
                 }
-                runOnUiThread(() -> thumb.setImageBitmap(bitmap));
+                final Bitmap shown = bitmap;
+                runOnUiThread(() -> thumb.setImageBitmap(shown));
             } catch (Exception ignored) {
             }
         }).start();

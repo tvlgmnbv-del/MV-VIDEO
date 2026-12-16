@@ -263,7 +263,7 @@ final class RemoteVideos {
                 .whereEqualTo("status", "approved")
                 .orderBy("randomOrder")
                 .startAt(start)
-                .limit(30)
+                .limit(20)
                 .get()
                 .addOnSuccessListener(snapshot -> {
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
@@ -271,7 +271,7 @@ final class RemoteVideos {
                         VideoStore.VideoItem video = fromDocument(doc);
                         if (video != null) videos.add(video);
                     }
-                    if (videos.size() >= 10) {
+                    if (videos.size() >= 8) {
                         done.accept(videos);
                         return;
                     }
@@ -281,7 +281,7 @@ final class RemoteVideos {
                             .whereEqualTo("status", "approved")
                             .orderBy("randomOrder")
                             .startAt(0.0)
-                            .limit(30)
+                            .limit(20)
                             .get()
                             .addOnSuccessListener(wrap -> {
                                 java.util.Set<String> seen =
@@ -300,7 +300,7 @@ final class RemoteVideos {
                 .addOnFailureListener(e -> FirebaseBackend.videosCollection()
                         .whereEqualTo("visibility", "public")
                         .whereEqualTo("status", "approved")
-                        .limit(30)
+                        .limit(20)
                         .get()
                         .addOnSuccessListener(snapshot -> {
                             List<VideoStore.VideoItem> videos = new ArrayList<>();
@@ -322,7 +322,7 @@ final class RemoteVideos {
         if (ownerUid != null && !ownerUid.isEmpty()) {
             query = query.whereEqualTo("ownerUid", ownerUid);
         }
-        query.limit(30).get()
+        query.limit(10).get()
                 .addOnSuccessListener(snapshot -> {
                     long now = System.currentTimeMillis();
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
@@ -403,6 +403,90 @@ final class RemoteVideos {
         }
         releaseDueRemote(ownerUid);
         fetchApprovedQuery(ownerUid, callback);
+    }
+
+
+    // 0.47.17: cache local do último feed. Ao abrir, o aplicativo
+    // mostra e toca estes vídeos na hora, sem esperar o Firebase;
+    // a busca nova corre em paralelo e só acrescenta vídeos.
+    static void saveFeedCache(Context context,
+                              List<VideoStore.VideoItem> videos) {
+        if (context == null || videos == null || videos.isEmpty()) return;
+        new Thread(() -> {
+            try {
+                org.json.JSONArray array = new org.json.JSONArray();
+                int count = 0;
+                for (VideoStore.VideoItem v : videos) {
+                    if (count >= 30) break;
+                    if (v == null || v.id == null || v.uri == null
+                            || v.uri.isEmpty()) continue;
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("id", v.id); o.put("uri", v.uri);
+                    o.put("title", v.title == null ? "" : v.title);
+                    o.put("caption", v.caption == null ? "" : v.caption);
+                    o.put("createdAt", v.createdAt);
+                    o.put("ownerName", v.ownerName == null ? "" : v.ownerName);
+                    o.put("ownerId", v.ownerId == null ? "" : v.ownerId);
+                    o.put("ownerUsername",
+                            v.ownerUsername == null ? "" : v.ownerUsername);
+                    o.put("thumbnailUrl",
+                            v.thumbnailUrl == null ? "" : v.thumbnailUrl);
+                    o.put("category", v.category == null ? "" : v.category);
+                    o.put("durationSeconds", v.durationSeconds);
+                    o.put("allowDownload", v.allowDownload);
+                    o.put("aiContent", v.aiContent);
+                    o.put("baseLikes", v.baseLikes);
+                    o.put("baseComments", v.baseComments);
+                    o.put("baseShares", v.baseShares);
+                    o.put("coverColor", v.coverColor);
+                    array.put(o); count++;
+                }
+                if (count > 0) {
+                    VideoStore.prefs(context).edit()
+                            .putString("feed_cache_v1", array.toString())
+                            .apply();
+                }
+            } catch (Exception ignored) { }
+        }).start();
+    }
+
+    static List<VideoStore.VideoItem> loadFeedCache(Context context) {
+        List<VideoStore.VideoItem> result = new ArrayList<>();
+        if (context == null) return result;
+        try {
+            String raw = VideoStore.prefs(context)
+                    .getString("feed_cache_v1", "[]");
+            org.json.JSONArray array = new org.json.JSONArray(raw);
+            for (int i = 0; i < array.length(); i++) {
+                org.json.JSONObject o = array.optJSONObject(i);
+                if (o == null) continue;
+                String uri = o.optString("uri", "");
+                if (uri.isEmpty()) continue;
+                VideoStore.VideoItem v = new VideoStore.VideoItem(
+                        o.optString("id", ""), uri,
+                        o.optString("title", "Vídeo"),
+                        o.optString("caption", ""), false,
+                        o.optLong("createdAt", 0L),
+                        o.optString("ownerName", "Criador Via Láxia"), "",
+                        false, o.optBoolean("allowDownload", false),
+                        o.optBoolean("aiContent", false),
+                        o.optInt("baseLikes", 0),
+                        o.optInt("baseComments", 0),
+                        o.optInt("baseShares", 0));
+                v.ownerId = o.optString("ownerId", v.ownerId);
+                v.ownerUsername = o.optString("ownerUsername", "");
+                v.thumbnailUrl = o.optString("thumbnailUrl", "");
+                String category = o.optString("category", "");
+                if (!category.isEmpty()) v.category = category;
+                v.durationSeconds = o.optLong("durationSeconds", -1L);
+                int cover = o.optInt("coverColor", 0);
+                if (cover != 0) v.coverColor = cover;
+                v.remote = true;
+                v.status = "approved";
+                result.add(v);
+            }
+        } catch (Exception ignored) { }
+        return result;
     }
 
     private static VideoStore.VideoItem fromDocument(DocumentSnapshot doc) {
