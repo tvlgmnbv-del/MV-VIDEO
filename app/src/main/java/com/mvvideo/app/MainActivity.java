@@ -76,6 +76,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.LinkedHashMap;
@@ -84,7 +85,9 @@ import java.util.Map;
 import java.util.Locale;
 import java.util.Random;
 
+import com.google.firebase.firestore.FieldValue;
 import com.google.firebase.firestore.ListenerRegistration;
+import com.google.firebase.firestore.SetOptions;
 
 public class MainActivity extends Activity {
     private static final int REQ_PHOTO = 41;
@@ -112,6 +115,7 @@ public class MainActivity extends Activity {
     private DiamondBilling diamondBilling;
     private boolean diamondBillingStarted;
     private ListenerRegistration diamondWalletListener;
+    private ListenerRegistration supportChatListener;
 
     private FrameLayout feedContainer;
     private FrameLayout currentFeedPage;
@@ -658,6 +662,7 @@ public class MainActivity extends Activity {
         if (splashBlinkAnimator != null) splashBlinkAnimator.cancel();
         if (diamondBilling != null) diamondBilling.end();
         if (diamondWalletListener != null) diamondWalletListener.remove();
+        if (supportChatListener != null) supportChatListener.remove();
         handler.removeCallbacksAndMessages(null);
         try {
             ConnectivityManager manager =
@@ -944,6 +949,7 @@ public class MainActivity extends Activity {
         else if ("music".equals(next)) showMusic();
         else if ("game".equals(next)) showGame();
         else if ("messages".equals(next)) showMessages();
+        else if ("support".equals(next)) showSupportScreen();
         else if ("player".equals(next)) showLocalPlayer();
         else showProfile();
     }
@@ -3076,70 +3082,187 @@ public class MainActivity extends Activity {
     }
 
     // Cantinho perto do perfil: sem ícone de baixar áudio/música.
-    // No lugar, uma mulher simulando linguagem labial e Libras,
-    // com a legenda escrita do vídeo, para pessoas surdas.
+    // No lugar, o Suporte ao cliente (0.47.6): robozinho pequeno de fone
+    // com carinha, com o texto "suporte ao cliente" embaixo. Quem toca
+    // manda uma mensagem que cai na central do Marco, pelo Firebase —
+    // nunca para o assistente (Muse).
     private View audioDiscButton(VideoStore.VideoItem video) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setPadding(dp(4), dp(6), dp(4), dp(6));
-        TextView woman = new TextView(this);
-        woman.setText("👩\u200d🦰🤟");
-        woman.setTextSize(20);
-        woman.setGravity(Gravity.CENTER);
+        TextView robot = new TextView(this);
+        robot.setText("🤖🎧");
+        robot.setTextSize(18);
+        robot.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(Color.argb(200, 20, 20, 30));
         circle.setStroke(dp(2), Color.parseColor("#FFD700"));
-        woman.setBackground(circle);
-        woman.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
-        box.addView(woman);
-        TextView label = text("Libras", "#FFFFFF", 11, true);
+        robot.setBackground(circle);
+        robot.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        box.addView(robot);
+        TextView label = text("suporte ao\ncliente", "#FFFFFF", 11, true);
         label.setGravity(Gravity.CENTER);
         box.addView(label);
-        box.setOnClickListener(v -> showLibrasWoman(video));
+        box.setOnClickListener(v -> show("support"));
         return box;
     }
 
-    private void showLibrasWoman(VideoStore.VideoItem video) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);
-        box.setPadding(dp(20), dp(16), dp(20), dp(8));
-        TextView woman = new TextView(this);
-        woman.setGravity(Gravity.CENTER);
-        woman.setTextSize(72);
-        box.addView(woman);
-        String caption = displayTitle(video);
-        if (video.caption != null && !video.caption.trim().isEmpty()) {
-            caption += "\n" + video.caption.trim();
+    // Suporte ao cliente (0.47.6): tela de conversa ligada à central do
+    // Marco pelo Firebase (coleções support_chats + support_sessions, no
+    // mesmo projeto mv-video-d3ed0). A mensagem cai direto na central e o
+    // Marco responde por lá. Nada vai para o Muse.
+    private void showSupportScreen() {
+        addLightHeader("💬 Suporte ao cliente", "home");
+        LinearLayout intro = lightCard();
+        TextView robot = text("🤖🎧", "#111111", 40, true);
+        robot.setGravity(Gravity.CENTER);
+        intro.addView(robot);
+        intro.addView(text("Olá! Eu sou o suporte do Via Láxia. Escreva sua "
+                + "dúvida ou o erro que apareceu e o Marco responde para você por aqui.",
+                "#333333", 16, false));
+        content.addView(intro);
+        if (!AccountSync.isSignedIn()) {
+            creatorCard("💎 Entre na sua conta",
+                    "Entre na sua conta para mandar mensagem ao suporte e ver as respostas.");
+            Button login = button("Entrar na minha conta", true);
+            login.setOnClickListener(v -> show("account_login"));
+            content.addView(login);
+            return;
         }
-        TextView captionView = text(caption, "#111111", 19, true);
-        captionView.setGravity(Gravity.CENTER);
-        box.addView(captionView);
-        TextView note = text("Mulher simulando linguagem labial e Libras, "
-                + "com o texto do vídeo escrito para leitura.",
-                "#555555", 14, false);
-        note.setGravity(Gravity.CENTER);
-        box.addView(note);
-        String[] frames = {"👩\u200d🦰👄🤟", "👩\u200d🦰👐👄",
-                "👩\u200d🦰🤟👐", "👩\u200d🦰👄👐"};
-        int[] frame = {0};
-        Runnable animate = new Runnable() {
-            @Override public void run() {
-                woman.setText(frames[frame[0] % frames.length]);
-                frame[0]++;
-                handler.postDelayed(this, 450);
+        final String myUid = AccountSync.currentUid();
+        final LinearLayout chatBox = lightCard();
+        content.addView(chatBox);
+        if (supportChatListener != null) supportChatListener.remove();
+        supportChatListener = FirebaseBackend.firestore()
+                .collection("support_chats").document(myUid).collection("messages")
+                .orderBy("createdAt").limit(50)
+                .addSnapshotListener((snap, err) -> {
+                    if (snap == null) return;
+                    chatBox.removeAllViews();
+                    if (snap.isEmpty()) {
+                        chatBox.addView(text("Nenhuma mensagem ainda. Escreva abaixo. 🙂",
+                                "#666666", 15, false));
+                        return;
+                    }
+                    for (com.google.firebase.firestore.DocumentSnapshot doc : snap.getDocuments()) {
+                        String from = String.valueOf(doc.get("from"));
+                        String textMsg = String.valueOf(doc.get("text"));
+                        boolean mine = "user".equals(from);
+                        chatBox.addView(text((mine ? "Você: " : "Marco (suporte): ") + textMsg,
+                                mine ? "#0D47A1" : "#111111", 16, !mine));
+                    }
+                });
+        final EditText messageInput = input("Escreva sua mensagem aqui…", "");
+        messageInput.setSingleLine(false);
+        messageInput.setMinLines(3);
+        content.addView(messageInput);
+        Button send = button("Enviar para o suporte", true);
+        send.setOnClickListener(v -> {
+            String message = messageInput.getText().toString().trim();
+            if (message.isEmpty()) {
+                Toast.makeText(this, "Escreva sua mensagem primeiro.",
+                        Toast.LENGTH_SHORT).show();
+                return;
             }
-        };
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("🤟 Libras e linguagem labial")
-                .setView(box)
-                .setPositiveButton("Fechar", null)
-                .create();
-        dialog.setOnDismissListener(d -> handler.removeCallbacks(animate));
-        dialog.show();
-        handler.post(animate);
+            messageInput.setText("");
+            sendSupportChatMessage(myUid, message);
+        });
+        content.addView(send);
+
+        creatorCard("🖥️ Ajuda com a tela",
+                "Se o Marco precisar ver sua tela para ajudar (ex.: erro de "
+                + "login), toque em pedir ajuda. Você confirma na hora — e "
+                + "pode parar quando quiser. A autorização só vale dentro do "
+                + "Via Láxia, só nesta sessão.");
+        Button help = button("Pedir ajuda com a tela", false);
+        help.setOnClickListener(v -> requestScreenHelp(myUid));
+        content.addView(help);
+        Button stop = button("Parar ajuda com a tela", false);
+        stop.setOnClickListener(v -> endScreenHelp(myUid));
+        content.addView(stop);
+    }
+
+    private void sendSupportChatMessage(String uid, String message) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        Map<String, Object> chat = new HashMap<>();
+        chat.put("uid", uid);
+        chat.put("userName", prefs.getString("profile_name", ""));
+        chat.put("userEmail", prefs.getString("profile_email", ""));
+        chat.put("lastMessage", message);
+        chat.put("status", "open");
+        chat.put("updatedAt", FieldValue.serverTimestamp());
+        Map<String, Object> msg = new HashMap<>();
+        msg.put("from", "user");
+        msg.put("senderName", prefs.getString("profile_name", ""));
+        msg.put("text", message);
+        msg.put("createdAt", FieldValue.serverTimestamp());
+        FirebaseBackend.firestore().collection("support_chats").document(uid)
+                .set(chat, SetOptions.merge())
+                .addOnSuccessListener(ignored -> FirebaseBackend.firestore()
+                        .collection("support_chats").document(uid)
+                        .collection("messages").add(msg)
+                        .addOnSuccessListener(ref -> Toast.makeText(this,
+                                "Mensagem enviada ao suporte! O Marco vai responder "
+                                        + "para você por aqui.",
+                                Toast.LENGTH_LONG).show())
+                        .addOnFailureListener(e -> Toast.makeText(this,
+                                "Não consegui enviar sua mensagem agora. Verifique a "
+                                        + "internet e tente de novo.",
+                                Toast.LENGTH_LONG).show()))
+                .addOnFailureListener(e -> Toast.makeText(this,
+                        "Não consegui enviar sua mensagem agora. Verifique a "
+                                + "internet e tente de novo.",
+                        Toast.LENGTH_LONG).show());
+    }
+
+    // Pedido de ajuda com a tela: cria support_sessions/{uid} para a
+    // central ver. O usuário confirma ("Sim, pode ver a minha tela") e
+    // pode parar quando quiser. A transmissão de vídeo da tela
+    // (MediaProjection) ainda não está ligada nesta versão: a central
+    // mostra "aguardando" e o Marco orienta pelo chat.
+    private void requestScreenHelp(String uid) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        Map<String, Object> session = new HashMap<>();
+        session.put("uid", uid);
+        session.put("userName", prefs.getString("profile_name", ""));
+        session.put("status", "requested");
+        session.put("consent", "no");
+        session.put("streamUrl", "");
+        session.put("createdAt", FieldValue.serverTimestamp());
+        FirebaseBackend.firestore().collection("support_sessions").document(uid)
+                .set(session, SetOptions.merge())
+                .addOnSuccessListener(ignored -> new AlertDialog.Builder(this)
+                        .setTitle("🖥️ Ajuda com a tela")
+                        .setMessage("Pedido enviado ao suporte! Quando o Marco "
+                                + "pedir para ver sua tela, confirme aqui.\n\n"
+                                + "Nesta versão a imagem da tela ainda não é "
+                                + "transmitida: o Marco te orienta pelo chat "
+                                + "enquanto isso.")
+                        .setPositiveButton("Sim, pode ver a minha tela", (d, w) ->
+                                FirebaseBackend.firestore()
+                                        .collection("support_sessions").document(uid)
+                                        .update("consent", "yes", "status", "sharing")
+                                        .addOnSuccessListener(x -> Toast.makeText(this,
+                                                "Você permitiu a ajuda com a tela. "
+                                                        + "Pode parar quando quiser.",
+                                                Toast.LENGTH_LONG).show()))
+                        .setNegativeButton("Agora não", null)
+                        .show())
+                .addOnFailureListener(e -> Toast.makeText(this,
+                        "Não consegui pedir ajuda agora. Tente de novo.",
+                        Toast.LENGTH_LONG).show());
+    }
+
+    private void endScreenHelp(String uid) {
+        FirebaseBackend.firestore().collection("support_sessions").document(uid)
+                .update("consent", "no", "status", "ended")
+                .addOnSuccessListener(ignored -> Toast.makeText(this,
+                        "Ajuda com a tela parada.", Toast.LENGTH_SHORT).show())
+                .addOnFailureListener(e -> Toast.makeText(this,
+                        "Não consegui parar agora. Tente de novo.",
+                        Toast.LENGTH_SHORT).show());
     }
 
     private void downloadAudioOnly(VideoStore.VideoItem video) {
@@ -7408,7 +7531,7 @@ public class MainActivity extends Activity {
                 || "qr".equals(value) || "earn_money".equals(value) || "creator".equals(value)
                 || "boost".equals(value) || "mv_shop".equals(value) || "mv_credit".equals(value)
                 || "request_publications".equals(value) || "favorite_materials".equals(value)
-                || "settings".equals(value) || isSettingsSubpage(value);
+                || "settings".equals(value) || "support".equals(value) || isSettingsSubpage(value);
     }
 
     private boolean isProfileMenuPage(String value) {

@@ -21,7 +21,10 @@ const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 const logger = require("firebase-functions/logger");
 
-initializeApp();
+// Já inicializado por functions/index.js quando este arquivo é
+// carregado por require("./central"); sem o try o deploy cai com
+// "The default Firebase app already exists" (duplicate-app).
+try { initializeApp(); } catch (e) { /* app já inicializado */ }
 const db = getFirestore();
 const REGION = "southamerica-east1";
 const FAST = { region: REGION, memory: "1GiB", cpu: 2, concurrency: 80, maxInstances: 20, timeoutSeconds: 60 };

@@ -317,8 +317,13 @@ exports.getDiamondWallet = onCall(FAST, async (request) => {
   };
 });
 
+
 // 10) Saúde da máquina: responde rápido se está tudo ligado.
 exports.health = onRequest({ ...WARM, cors: true }, async (req, res) => {
   await db.doc("config/appUpdate").get();
   res.json({ ok: true, app: "Via Láxia", functions: "potencia-integral", time: new Date().toISOString() });
 });
+
+// Central do Marco (0.47.6): as funções de notificação da central
+// (usuário entrou/saiu, mensagem de suporte) moram em functions/central.js.
+Object.assign(exports, require("./central"));

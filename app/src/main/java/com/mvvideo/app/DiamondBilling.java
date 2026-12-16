@@ -2,7 +2,6 @@ package com.mvvideo.app;
 
 import android.app.Activity;
 
-import com.android.billingclient.api.AcknowledgePurchaseParams;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
 import com.android.billingclient.api.BillingFlowParams;
@@ -173,15 +172,6 @@ final class DiamondBilling {
                 .setPurchaseToken(purchaseToken).build();
         client.consumeAsync(params, (billingResult, token) -> {
             if (onDone != null) onDone.run();
-        });
-    }
-
-    /** Confirma a compra no Play sem consumir (não usado para consumíveis). */
-    void acknowledge(String purchaseToken) {
-        if (client == null || !connected || purchaseToken == null) return;
-        AcknowledgePurchaseParams params = AcknowledgePurchaseParams.newBuilder()
-                .setPurchaseToken(purchaseToken).build();
-        client.acknowledgePurchaseAsync(params, billingResult -> {
         });
     }
 

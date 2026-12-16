@@ -2,6 +2,7 @@ package com.mvvideo.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
@@ -17,12 +18,17 @@ import android.view.Surface;
 import android.view.TextureView;
 import android.app.AlertDialog;
 import android.widget.Button;
+import android.widget.PopupMenu;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.google.firebase.firestore.FieldValue;
+
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
 public class LiveActivity extends Activity {
     private static final int REQ_LIVE_PERMISSION = 61;
@@ -32,6 +38,13 @@ public class LiveActivity extends Activity {
     private TextView viewers;
     private TextView followersView;
     private Button toggle;
+    // 0.47.6 — Controles da live: encerrar, pausar/retomar, convidar e
+    // engrenagem de moderação (expulsar, bloquear, cancelar comentário).
+    private Button endButton;
+    private Button pauseButton;
+    private Button inviteButton;
+    private boolean paused;
+    private boolean commentsCancelled;
     private int followers;
     private int likes;
     private int reportsAgainst;
@@ -74,6 +87,7 @@ public class LiveActivity extends Activity {
         });
         findViewById(R.id.live_close).setOnClickListener(v -> finish());
         setupLiveCommentsAndGifts();
+        setupLiveControls();
         toggle.setOnClickListener(v -> {
             if (live) stopLive();
             else startLive();
@@ -120,6 +134,11 @@ public class LiveActivity extends Activity {
                     Toast.LENGTH_LONG).show();
         });
         send.setOnClickListener(v -> {
+            if (commentsCancelled) {
+                Toast.makeText(this, "Comentários cancelados nesta live.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
             if (!following[0]) {
                 Toast.makeText(this, "Só comenta quem segue quem está "
                         + "transmitindo. Toque em Seguir para comentar.",
@@ -150,6 +169,242 @@ public class LiveActivity extends Activity {
                                 + "diamantes.")
                         .setPositiveButton("Entendi", null)
                         .show());
+    }
+
+    // ---- Controles da live (0.47.6) ----
+    private void setupLiveControls() {
+        endButton = findViewById(R.id.live_end);
+        pauseButton = findViewById(R.id.live_pause);
+        inviteButton = findViewById(R.id.live_invite);
+        findViewById(R.id.live_settings).setOnClickListener(v -> showLiveSettingsMenu(v));
+        endButton.setOnClickListener(v -> endLive());
+        pauseButton.setOnClickListener(v -> {
+            if (paused) resumeLive();
+            else pauseLive();
+        });
+        inviteButton.setOnClickListener(v -> inviteToLive());
+        updateLiveControls();
+    }
+
+    private void updateLiveControls() {
+        if (endButton == null) return;
+        boolean active = live || paused;
+        endButton.setEnabled(active);
+        endButton.setAlpha(active ? 1f : 0.5f);
+        pauseButton.setEnabled(active);
+        pauseButton.setAlpha(active ? 1f : 0.5f);
+        pauseButton.setText(paused ? "▶ Retomar Live" : "⏸ Pausar Live");
+    }
+
+    private void endLive() {
+        if (!live && !paused) {
+            Toast.makeText(this, "A live ainda não começou.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Encerrar Live")
+                .setMessage("Tem certeza que quer encerrar a live agora?")
+                .setPositiveButton("Encerrar", (dialog, which) -> {
+                    stopLive();
+                    Toast.makeText(this, "Live encerrada.",
+                            Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("Continuar", null)
+                .show();
+    }
+
+    // Pausar de verdade: fecha a câmera e o microfone, ninguém vê nem
+    // ouve nada, e a live continua pausada até retomar.
+    private void pauseLive() {
+        if (!live || paused) return;
+        paused = true;
+        closeCamera();
+        status.setText("⏸ Live pausada — ninguém está vendo ou ouvindo você agora. Toque em Retomar Live para voltar.");
+        viewers.setText("Live pausada");
+        updateLiveControls();
+        Toast.makeText(this, "Live pausada.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void resumeLive() {
+        if (!live || !paused) return;
+        paused = false;
+        status.setText("Retomando a live…");
+        updateLiveControls();
+        openCameraWhenReady();
+    }
+
+    private void openCameraWhenReady() {
+        if (preview.isAvailable()) {
+            openCamera();
+            return;
+        }
+        preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCamera(); }
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { return true; }
+            @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+        });
+        status.setText("Preparando câmera da live...");
+    }
+
+    // Convidar: compartilha o convite da live por WhatsApp, mensagem ou
+    // qualquer aplicativo. Quando o servidor de live ligar, o convidado
+    // entra direto pelo link.
+    private void inviteToLive() {
+        String name = VideoStore.prefs(this).getString("profile_name", "Alguém");
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TEXT,
+                "🔴 " + name + " está ao vivo no Via Láxia! Vem assistir: vialaxia://live");
+        try {
+            startActivity(Intent.createChooser(intent, "Convidar para a live"));
+        } catch (Exception e) {
+            Toast.makeText(this, "Não encontrei aplicativo para enviar o convite.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // Engrenagem: Expulsar, Bloquear e Cancelar Comentário.
+    private void showLiveSettingsMenu(android.view.View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("🚫 Expulsar da Live");
+        menu.getMenu().add("⛔ Bloquear na Live");
+        menu.getMenu().add(commentsCancelled
+                ? "💬 Reativar comentários" : "🔇 Cancelar Comentário");
+        menu.setOnMenuItemClickListener(item -> {
+            String title = String.valueOf(item.getTitle());
+            if (title.contains("Expulsar")) expelFromLive();
+            else if (title.contains("Bloquear")) blockFromLive();
+            else if (commentsCancelled) reactivateLiveComments();
+            else cancelLiveComments();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void askTargetUsername(String title, UsernameResolved callback) {
+        EditText input = new EditText(this);
+        input.setHint("@ de quem você quer moderar");
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(input)
+                .setPositiveButton("Confirmar", (dialog, which) ->
+                        resolveLiveUsername(input.getText().toString(), callback))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    interface UsernameResolved {
+        void onResolved(String uid, String username);
+        void onError(String message);
+    }
+
+    private void resolveLiveUsername(String raw, UsernameResolved callback) {
+        String normalized = ProfileStore.normalizeUsername(raw);
+        if (normalized.isEmpty()) {
+            callback.onError("Escreva o @ da pessoa.");
+            return;
+        }
+        String myUsername = ProfileStore.normalizeUsername(
+                VideoStore.prefs(this).getString("profile_username", ""));
+        if (normalized.equals(myUsername)) {
+            callback.onError("Você não pode moderar a si mesmo.");
+            return;
+        }
+        FirebaseBackend.usernameDocument(normalized).get()
+                .addOnSuccessListener(doc -> {
+                    if (!doc.exists() || doc.getString("uid") == null) {
+                        callback.onError("Não achei esse @ no Via Láxia.");
+                    } else {
+                        callback.onResolved(doc.getString("uid"), normalized);
+                    }
+                })
+                .addOnFailureListener(e -> callback.onError(
+                        "Não consegui achar esse @ agora. Verifique a internet."));
+    }
+
+    // Expulsar: tira a pessoa desta live (registro local desta live;
+    // com o servidor de live ligado, a expulsão vale para todos).
+    private void expelFromLive() {
+        askTargetUsername("Expulsar da Live", new UsernameResolved() {
+            @Override public void onResolved(String uid, String username) {
+                String list = VideoStore.prefs(LiveActivity.this)
+                        .getString("live_expulsed_list", "");
+                if (!list.contains("@" + username + ";")) {
+                    VideoStore.prefs(LiveActivity.this).edit()
+                            .putString("live_expulsed_list",
+                                    list + "@" + username + ";").apply();
+                }
+                VideoStore.addNotification(LiveActivity.this,
+                        "🚫 @" + username + " foi expulso da sua live.");
+                Toast.makeText(LiveActivity.this,
+                        "@" + username + " foi expulso da live.",
+                        Toast.LENGTH_LONG).show();
+            }
+
+            @Override public void onError(String message) {
+                Toast.makeText(LiveActivity.this, message,
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    // Bloquear de verdade: usa o bloqueio do Via Láxia — a pessoa
+    // bloqueada não vê mais suas lives nem seus vídeos.
+    private void blockFromLive() {
+        askTargetUsername("Bloquear na Live", new UsernameResolved() {
+            @Override public void onResolved(String uid, String username) {
+                if (!AccountSync.isSignedIn()) {
+                    Toast.makeText(LiveActivity.this,
+                            "Entre na sua conta para bloquear alguém.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Map<String, Object> data = new HashMap<>();
+                data.put("ownerUid", AccountSync.currentUid());
+                data.put("targetUid", uid);
+                data.put("createdAt", FieldValue.serverTimestamp());
+                FirebaseBackend.blockedCollection(AccountSync.currentUid())
+                        .document(uid).set(data)
+                        .addOnSuccessListener(ignored -> Toast.makeText(
+                                LiveActivity.this,
+                                "@" + username + " bloqueado na live. Ele não vê "
+                                        + "mais suas lives nem seus vídeos.",
+                                Toast.LENGTH_LONG).show())
+                        .addOnFailureListener(e -> Toast.makeText(
+                                LiveActivity.this,
+                                "Não consegui bloquear agora. Verifique a internet.",
+                                Toast.LENGTH_LONG).show());
+            }
+
+            @Override public void onError(String message) {
+                Toast.makeText(LiveActivity.this, message,
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void cancelLiveComments() {
+        commentsCancelled = true;
+        TextView comments = findViewById(R.id.live_comments);
+        comments.setText("💬 Comentários cancelados nesta live pelo dono.");
+        EditText input = findViewById(R.id.live_comment_input);
+        input.setEnabled(false);
+        findViewById(R.id.live_comment_send).setEnabled(false);
+        Toast.makeText(this, "Comentários cancelados nesta live.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private void reactivateLiveComments() {
+        commentsCancelled = false;
+        TextView comments = findViewById(R.id.live_comments);
+        comments.setText("💬 Comentários liberados de novo nesta live!");
+        EditText input = findViewById(R.id.live_comment_input);
+        input.setEnabled(true);
+        findViewById(R.id.live_comment_send).setEnabled(true);
+        Toast.makeText(this, "Comentários liberados de novo.",
+                Toast.LENGTH_LONG).show();
     }
 
     private void updateLiveGate(boolean fromServer) {
@@ -284,7 +539,9 @@ public class LiveActivity extends Activity {
                                 session.setRepeatingRequest(builder.build(), null, handler);
                                 runOnUiThread(() -> {
                                     live = true;
+                                    paused = false;
                                     toggle.setText("Encerrar live");
+                                    updateLiveControls();
                                     status.setText("Você está em live local de teste. Mantenha a roupa: expor o corpo de forma inadequada encerra a live e gera advertência. Servidor ainda não ligado.");
                                     viewers.setText("0 assistindo neste teste");
                                     VideoStore.addNotification(LiveActivity.this, "Você fez uma live local de teste no Via Láxia.");
@@ -308,7 +565,15 @@ public class LiveActivity extends Activity {
 
     private void stopLive() {
         live = false;
+        paused = false;
+        commentsCancelled = false;
+        EditText commentInput = findViewById(R.id.live_comment_input);
+        if (commentInput != null) commentInput.setEnabled(true);
+        if (findViewById(R.id.live_comment_send) != null) {
+            findViewById(R.id.live_comment_send).setEnabled(true);
+        }
         toggle.setText("Começar live local");
+        updateLiveControls();
         status.setText("Live encerrada. Quando ligar o servidor, outras pessoas poderão assistir.");
         viewers.setText("0 assistindo neste teste");
         closeCamera();
@@ -346,7 +611,7 @@ public class LiveActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (live) stopLive();
+        if (live && !paused) stopLive();
         else closeCamera();
     }
 }

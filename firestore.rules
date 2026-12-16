@@ -482,6 +482,64 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
+    function isSupportAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/supportAdmins/$(request.auth.uid));
+    }
+    match /supportAdmins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    // Suporte ao cliente 0.47.6 (central do Marco): as mensagens vivem
+    // em support_chats/{uid}/messages, os pedidos de ajuda com a tela em
+    // support_sessions/{uid} e os eventos em admin_events. Só o suporte
+    // lê tudo: quem tem documento em supportAdmins/{uid} (criado pelo
+    // Marco no console). O usuário só escreve a própria conversa e o
+    // próprio pedido de ajuda, e lê as respostas do Marco nela.
+    match /admin_events/{eventId} {
+      allow read: if isSupportAdmin();
+      allow write: if false;
+    }
+    match /admin_devices/{deviceId} {
+      allow read, write: if isSupportAdmin();
+    }
+    match /support_chats/{chatId} {
+      allow read: if signedIn()
+        && (isSupportAdmin() || request.auth.uid == resource.data.uid);
+      allow create: if signedIn()
+        && request.auth.uid == request.resource.data.uid
+        && request.resource.data.keys().hasOnly(
+            ['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt'])
+        && request.resource.data.status == 'open';
+      allow update: if signedIn()
+        && (isSupportAdmin() || request.auth.uid == resource.data.uid);
+      allow delete: if false;
+      match /messages/{msgId} {
+        allow read: if signedIn()
+          && (isSupportAdmin()
+              || request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.uid);
+        allow create: if signedIn()
+          && (isSupportAdmin()
+              || (request.resource.data.from == 'user'
+                  && request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.uid))
+          && request.resource.data.keys().hasOnly(['from', 'senderName', 'text', 'createdAt'])
+          && request.resource.data.from in ['user', 'admin']
+          && validRequiredText(request.resource.data.text, 4000);
+        allow update, delete: if false;
+      }
+    }
+    match /support_sessions/{sessionId} {
+      allow read: if signedIn()
+        && (isSupportAdmin() || request.auth.uid == resource.data.uid);
+      allow create, update: if signedIn()
+        && (isSupportAdmin() || request.auth.uid == request.resource.data.uid)
+        && request.resource.data.keys().hasOnly(
+            ['uid', 'userName', 'status', 'consent', 'streamUrl', 'createdAt'])
+        && request.resource.data.status in ['requested', 'sharing', 'ended']
+        && request.resource.data.consent in ['yes', 'no'];
+      allow delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
