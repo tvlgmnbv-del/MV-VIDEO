@@ -221,7 +221,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-        showSplash2027();
+        // Sem foto/tela de abertura: clicou no ícone, já vai direto
+        // para os vídeos. Só o pisca-pisca da borda continua.
+        ChristmasBorderLightsView.install(this);
         applySafeAreasAndResponsiveLayout();
         feedContainer = findViewById(R.id.feed_container);
         contentScroll = findViewById(R.id.content_scroll);
@@ -330,8 +332,6 @@ public class MainActivity extends Activity {
     // Shopping, Seguindo, Seguidores, lupa) abaixo do relógio.
     // Em tela grande o conteúdo centraliza com largura máxima legível;
     // em tela pequena os textos da barra inferior encolhem sozinhos.
-// Tela de abertura: foto inteira de 2027 (mulher com presente),
-    // em tela cheia, no lugar da tela marrom. Some sozinha rapidinho.
 // Nome no topo, perto da câmera: "Marco Lopes, desenvolvedor da
     // Via Láxia" passando só para um lado (da direita para a esquerda,
     // sem ir e voltar), dourado ouro brilhante com uma camada fina de
@@ -390,88 +390,6 @@ public class MainActivity extends Activity {
             ((LinearLayout) overlay).addView(marquee, 0, params);
             topNameMarquee = marquee;
         } catch (Exception ignored) { }
-    }
-
-    private void showSplash2027() {
-        try {
-            int res = getResources().getIdentifier(
-                    "splash_2027", "drawable", getPackageName());
-            if (res == 0) return;
-            FrameLayout splashBox = new FrameLayout(this);
-            splashBox.setBackgroundColor(Color.BLACK);
-            splashBox.setClickable(true);
-            ImageView splash = new ImageView(this);
-            splash.setImageResource(res);
-            splash.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            splash.setBackgroundColor(Color.BLACK);
-            splashBox.addView(splash, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-
-            // Frase junto da mulher na abertura, com o nome
-            // Marco Lopes brilhando em várias luzes coloridas.
-            final TextView phrase = new TextView(this);
-            phrase.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
-            phrase.setTypeface(Typeface.DEFAULT_BOLD);
-            phrase.setGravity(Gravity.CENTER);
-            phrase.setTextColor(Color.WHITE);
-            phrase.setShadowLayer(18f, 0f, 0f, 0xFFFFD60A);
-            phrase.setPadding(dp(20), dp(10), dp(20), dp(10));
-            phrase.setBackgroundColor(0x66000000);
-            FrameLayout.LayoutParams phraseParams = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            phraseParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            phraseParams.bottomMargin = dp(56);
-            phraseParams.leftMargin = dp(16);
-            phraseParams.rightMargin = dp(16);
-            splashBox.addView(phrase, phraseParams);
-
-            final int[] lightColors = {
-                    0xFF2E9BFF, 0xFFFF3B30, 0xFF8B5CFF,
-                    0xFFFF5CA8, 0xFFFFD60A, 0xFFB03AFF
-            };
-            final String fullPhrase = "Marco Lopes pensou em você.";
-            final int[] lightPhase = {0};
-            final Handler lightHandler = new Handler(Looper.getMainLooper());
-            final Runnable lightTick = new Runnable() {
-                @Override
-                public void run() {
-                    if (phrase.getParent() == null) return;
-                    android.text.SpannableString styled =
-                            new android.text.SpannableString(fullPhrase);
-                    // Só o nome brilha, letra a letra, nas cores das luzinhas.
-                    String name = "Marco Lopes";
-                    for (int i = 0; i < name.length(); i++) {
-                        int color = lightColors[
-                                (i + lightPhase[0]) % lightColors.length];
-                        styled.setSpan(new android.text.style.ForegroundColorSpan(color),
-                                i, i + 1,
-                                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    }
-                    phrase.setText(styled);
-                    phrase.setShadowLayer(18f, 0f, 0f,
-                            lightColors[lightPhase[0] % lightColors.length]);
-                    lightPhase[0]++;
-                    lightHandler.postDelayed(this, 280);
-                }
-            };
-            lightTick.run();
-
-            ViewGroup root = findViewById(android.R.id.content);
-            root.addView(splashBox, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-            splashBox.bringToFront();
-            // O pisca-pisca da borda fica por cima também na abertura.
-            ChristmasBorderLightsView.install(this);
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                lightHandler.removeCallbacks(lightTick);
-                splashBox.animate().alpha(0f).setDuration(250)
-                        .withEndAction(() -> root.removeView(splashBox)).start();
-            }, 2800);
-        } catch (Exception ignored) {
-        }
     }
 
     private void applySafeAreasAndResponsiveLayout() {

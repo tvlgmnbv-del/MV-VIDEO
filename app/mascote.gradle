@@ -6,5 +6,4 @@ def mascoteDir = file('src/main/res/drawable-nodpi')
 mascoteDir.mkdirs()
 new File(mascoteDir, 'mascote_atualizacao.jpg').bytes = mascoteBytes
 
-def splashBytes = file('mascote-src/splash_2027.b64.txt').text.decodeBase64()
-new File(mascoteDir, 'splash_2027.jpg').bytes = splashBytes
+// Sem foto de abertura: o aplicativo abre direto nos vídeos.
