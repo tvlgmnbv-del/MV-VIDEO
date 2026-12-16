@@ -235,6 +235,7 @@ public class MainActivity extends Activity {
     private List<VideoStore.VideoItem> remoteVideos = new ArrayList<>();
     private String ownVideosFetchUid = "";
     private long remoteVideosFetchedAt = 0;
+    private String remoteVideosError = "";
     private String pendingProfileUsername = "";
     private boolean ownProfileSyncTried = false;
     private boolean profileSyncInFlight = false;
@@ -644,18 +645,25 @@ public class MainActivity extends Activity {
     // exemplos locais. Sem regras publicadas/sem internet, fica só local
     // e a tela de Adicionar amigos avisa com clareza.
     private void refreshRemoteVideos() {
-        if (!AccountSync.isSignedIn()) return;
+        if (!AccountSync.isSignedIn()) {
+            // 0.47.9: sem identidade ainda, o feed ficava vazio para sempre
+            // nesta abertura (a busca nem tentava). Cria a identidade
+            // anônima e busca assim que ela ficar pronta.
+            ensureIdentityInBackground();
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - remoteVideosFetchedAt < 5_000) return;
         remoteVideosFetchedAt = now;
         RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
                 remoteVideos = videos;
+                remoteVideosError = "";
                 if ("home".equals(section)) renderFeed();
             }
             @Override public void onError(String message) {
-                // Feed continua com exemplos/locais; aviso honesto fica em
-                // Adicionar amigos e no perfil da pessoa.
+                remoteVideosError = message == null ? "" : message;
+                if ("home".equals(section) && feedItems.isEmpty()) renderFeed();
             }
         });
     }
@@ -2373,7 +2381,10 @@ public class MainActivity extends Activity {
             String title = "following".equals(feedTab) ? "Seguindo" : "Nenhum vídeo encontrado";
             String message = "following".equals(feedTab)
                     ? "Você ainda não segue ninguém neste teste.\n\nVolte para Para você e toque em Seguir na bolinha do dono do vídeo."
-                    : "Tente outra pesquisa, outra categoria ou toque no + para publicar um vídeo.";
+                    : (!remoteVideosError.isEmpty()
+                            ? remoteVideosError
+                            : "Ainda não há vídeos publicados para mostrar aqui. "
+                                    + "Toque no + para publicar um vídeo.");
             showSimpleFeedMessage(title, message);
             return;
         }
@@ -3267,8 +3278,7 @@ public class MainActivity extends Activity {
                         Toast.LENGTH_SHORT).show();
                 return;
             }
-            messageInput.setText("");
-            sendSupportChatMessage(myUid, message);
+            sendSupportChatMessage(myUid, message, messageInput);
         });
         sendRow.addView(sendArrow);
         content.addView(sendRow);
@@ -3291,7 +3301,8 @@ public class MainActivity extends Activity {
         content.addView(stop);
     }
 
-    private void sendSupportChatMessage(String uid, String message) {
+    private void sendSupportChatMessage(String uid, String message,
+                                        EditText messageInput) {
         SharedPreferences prefs = VideoStore.prefs(this);
         String senderName = prefs.getString("profile_name", "");
         if (senderName == null || senderName.trim().isEmpty()) senderName = "Usuário do Via Láxia";
@@ -3307,23 +3318,49 @@ public class MainActivity extends Activity {
         msg.put("senderName", senderName);
         msg.put("text", message);
         msg.put("createdAt", FieldValue.serverTimestamp());
-        FirebaseBackend.firestore().collection("support_chats").document(uid)
-                .set(chat, SetOptions.merge())
-                .addOnSuccessListener(ignored -> FirebaseBackend.firestore()
-                        .collection("support_chats").document(uid)
-                        .collection("messages").add(msg)
-                        .addOnSuccessListener(ref -> Toast.makeText(this,
-                                "Mensagem enviada ao suporte! O Marco vai responder "
-                                        + "para você por aqui.",
-                                Toast.LENGTH_LONG).show())
-                        .addOnFailureListener(e -> Toast.makeText(this,
-                                "Não consegui enviar sua mensagem agora. Verifique a "
-                                        + "internet e tente de novo.",
-                                Toast.LENGTH_LONG).show()))
+        // 0.47.9: conversa + mensagem no mesmo lote. Antes eram duas
+        // gravações separadas e qualquer recusa (ex.: documento antigo da
+        // conversa sem o campo uid) derrubava o envio com a mensagem
+        // genérica de "verifique a internet", mesmo com internet boa.
+        com.google.firebase.firestore.DocumentReference chatRef =
+                FirebaseBackend.firestore().collection("support_chats").document(uid);
+        com.google.firebase.firestore.WriteBatch batch =
+                FirebaseBackend.firestore().batch();
+        batch.set(chatRef, chat, SetOptions.merge());
+        batch.set(chatRef.collection("messages").document(), msg);
+        batch.commit()
+                .addOnSuccessListener(ignored -> {
+                    messageInput.setText("");
+                    Toast.makeText(this,
+                            "Mensagem enviada ao suporte! O Marco vai responder "
+                                    + "para você por aqui.",
+                            Toast.LENGTH_LONG).show();
+                })
                 .addOnFailureListener(e -> Toast.makeText(this,
-                        "Não consegui enviar sua mensagem agora. Verifique a "
-                                + "internet e tente de novo.",
-                        Toast.LENGTH_LONG).show());
+                        supportSendError(e), Toast.LENGTH_LONG).show());
+    }
+
+    // Motivo real, em linguagem simples: recusa de regra NÃO é internet.
+    private String supportSendError(Exception e) {
+        if (e instanceof com.google.firebase.firestore.FirebaseFirestoreException) {
+            com.google.firebase.firestore.FirebaseFirestoreException.Code code =
+                    ((com.google.firebase.firestore.FirebaseFirestoreException) e).getCode();
+            if (code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                return "O Firebase recusou a mensagem (permissão da conversa). "
+                        + "Sua mensagem ficou escrita aqui; toque em enviar de novo "
+                        + "depois de atualizar o aplicativo.";
+            }
+            if (code == com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAUTHENTICATED) {
+                return "Sua identidade do suporte expirou. Feche e abra o suporte "
+                        + "pelo fone e envie de novo; sua mensagem ficou escrita aqui.";
+            }
+            if (code == com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAVAILABLE) {
+                return "Sem conexão com o Firebase agora. Verifique a internet e "
+                        + "envie de novo; sua mensagem ficou escrita aqui.";
+            }
+        }
+        return "Não consegui enviar sua mensagem agora. Sua mensagem ficou "
+                + "escrita aqui; tente de novo em instantes.";
     }
 
     // Pedido de ajuda com a tela: cria support_sessions/{uid} para a

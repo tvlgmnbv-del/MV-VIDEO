@@ -254,8 +254,8 @@ final class RemoteVideos {
                     java.util.Set<String> seen = new java.util.HashSet<>();
                     for (VideoStore.VideoItem v : videos) seen.add(v.id);
                     for (DocumentSnapshot doc : snapshot.getDocuments()) {
-                        com.google.firebase.Timestamp ts = doc.getTimestamp("createdAt");
-                        if (ts == null || now - ts.toDate().getTime() < 61_000L) continue;
+                        long created = createdAtMillis(doc);
+                        if (created <= 0 || now - created < 61_000L) continue;
                         VideoStore.VideoItem video = fromDocument(doc);
                         if (video != null && seen.add(video.id)) {
                             video.status = "approved";
@@ -289,9 +289,7 @@ final class RemoteVideos {
         if (ownerName.isEmpty()) ownerName = "Criador Via Láxia";
         String playbackUrl = text(doc, "playbackUrl");
         if (!playbackUrl.startsWith("https://")) playbackUrl = "";
-        long createdAt = 0;
-        com.google.firebase.Timestamp timestamp = doc.getTimestamp("createdAt");
-        if (timestamp != null) createdAt = timestamp.toDate().getTime();
+        long createdAt = createdAtMillis(doc);
         VideoStore.VideoItem video = new VideoStore.VideoItem(
                 doc.getId(), playbackUrl,
                 text(doc, "title").isEmpty() || "Vídeo sem título".equals(text(doc, "title"))
@@ -323,6 +321,19 @@ final class RemoteVideos {
         Long coverColor = doc.getLong("coverColor");
         if (coverColor != null && coverColor != 0) video.coverColor = coverColor.intValue();
         return video;
+    }
+
+    // createdAt pode vir como Timestamp (servidor) ou número (milissegundos,
+    // vídeos antigos/semeados): os dois contam para liberar o pendente.
+    private static long createdAtMillis(DocumentSnapshot doc) {
+        try {
+            com.google.firebase.Timestamp ts = doc.getTimestamp("createdAt");
+            if (ts != null) return ts.toDate().getTime();
+        } catch (Exception ignored) {
+        }
+        Long millis = null;
+        try { millis = doc.getLong("createdAt"); } catch (Exception ignored) {}
+        return millis == null ? 0 : millis;
     }
 
     private static String text(DocumentSnapshot doc, String field) {

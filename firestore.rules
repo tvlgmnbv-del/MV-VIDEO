@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Regras fechadas do MV Vídeo. 0.47.8: sincronização de perfil não pode
+// Regras fechadas do MV Vídeo. 0.47.9: suporte grava pela própria conversa (support_chats/{uid} do dono, mesmo se o documento antigo estiver sem o campo uid) e feed público aprovado continua legível para conta logada/anônima. 0.47.8: sincronização de perfil não pode
 // cair por dado antigo (reserva de @ órfã, campo do servidor nulo/omitido,
 // leitura de documento que ainda não existe) — ver unchangedOrOmitted e
 // o reparo de reserva em usernames. Segurança mantida: ninguém grava no
@@ -560,40 +560,56 @@ service cloud.firestore {
     match /admin_devices/{deviceId} {
       allow read, write: if isSupportAdmin();
     }
+    // 0.47.9: a conversa do usuário é support_chats/{uid dele}. A regra
+    // confere o CAMINHO (chatId == uid logado), não só o campo uid gravado
+    // dentro do documento: documento antigo sem esse campo (ou criado por
+    // outra identidade do mesmo aparelho) recusava toda mensagem nova com
+    // PERMISSION_DENIED, e o app culpava a internet. Caminho próprio =
+    // só o dono grava/lê a própria conversa; admin continua lendo tudo.
     match /support_chats/{chatId} {
       allow read: if signedIn()
-        && (isSupportAdmin() || resource == null
+        && (isSupportAdmin() || chatId == request.auth.uid
+            || resource == null
             || request.auth.uid == resource.data.get('uid', ''));
       allow create: if signedIn()
+        && chatId == request.auth.uid
         && request.auth.uid == request.resource.data.uid
         && request.resource.data.keys().hasOnly(
             ['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt'])
         && request.resource.data.status == 'open';
       allow update: if signedIn()
-        && (isSupportAdmin() || request.auth.uid == resource.data.get('uid', ''));
+        && (isSupportAdmin()
+            || (chatId == request.auth.uid
+                && request.resource.data.get('uid', '') == request.auth.uid
+                && request.resource.data.diff(resource.data).affectedKeys()
+                    .hasOnly(['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt'])));
       allow delete: if false;
       match /messages/{msgId} {
         allow read: if signedIn()
-          && (isSupportAdmin()
-              || request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.get('uid', ''));
+          && (isSupportAdmin() || chatId == request.auth.uid);
         allow create: if signedIn()
-          && (isSupportAdmin()
-              || (request.resource.data.from == 'user'
-                  && request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.get('uid', '')))
+          && ((isSupportAdmin() && request.resource.data.from == 'admin')
+              || (chatId == request.auth.uid
+                  && request.resource.data.from == 'user'))
           && request.resource.data.keys().hasOnly(['from', 'senderName', 'text', 'createdAt'])
-          && request.resource.data.from in ['user', 'admin']
           && validRequiredText(request.resource.data.text, 4000);
         allow update, delete: if false;
       }
     }
     match /support_sessions/{sessionId} {
       allow read: if signedIn()
-        && (isSupportAdmin() || resource == null
+        && (isSupportAdmin() || sessionId == request.auth.uid
+            || resource == null
             || request.auth.uid == resource.data.get('uid', ''));
       allow create, update: if signedIn()
-        && (isSupportAdmin() || request.auth.uid == request.resource.data.uid)
-        && request.resource.data.keys().hasOnly(
-            ['uid', 'userName', 'status', 'consent', 'streamUrl', 'createdAt'])
+        && (isSupportAdmin()
+            || (sessionId == request.auth.uid
+                && request.auth.uid == request.resource.data.uid))
+        && (resource == null
+            ? request.resource.data.keys().hasOnly(
+                ['uid', 'userName', 'status', 'consent', 'streamUrl', 'createdAt'])
+            : request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['uid', 'userName', 'status', 'consent', 'streamUrl', 'createdAt']))
         && request.resource.data.status in ['requested', 'sharing', 'ended']
         && request.resource.data.consent in ['yes', 'no'];
       allow delete: if false;
