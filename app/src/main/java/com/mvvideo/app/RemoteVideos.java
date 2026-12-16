@@ -214,7 +214,130 @@ final class RemoteVideos {
             return;
         }
         releaseDueRemote(null);
-        fetchApprovedQuery(null, callback);
+        // 0.47.12: feed rápido (meta: resultado em até 5 s). Aprovados
+        // e em-análise-vencidos buscam em paralelo, não um depois do
+        // outro; o resultado sai assim que os aprovados chegam e os
+        // vencidos só entram se chegarem antes/junto.
+        final List<VideoStore.VideoItem> approved = new ArrayList<>();
+        final List<VideoStore.VideoItem> due = new ArrayList<>();
+        final boolean[] done = {false, false};
+        final boolean[] delivered = {false};
+        Runnable deliver = () -> {
+            if (delivered[0]) return;
+            delivered[0] = true;
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            List<VideoStore.VideoItem> all = new ArrayList<>();
+            for (VideoStore.VideoItem v : approved) if (seen.add(v.id)) all.add(v);
+            for (VideoStore.VideoItem v : due) if (seen.add(v.id)) all.add(v);
+            if (all.isEmpty()) {
+                callback.onError("Ainda não consegui buscar os vídeos do "
+                        + "servidor. Confira a internet e tente de novo.");
+            } else {
+                callback.onResult(all);
+            }
+        };
+        fetchApprovedFast(videos -> {
+            approved.addAll(videos);
+            done[0] = true;
+            // Aprovados na mão: entrega já, sem esperar os vencidos.
+            // Se vier vazio, espera os vencidos antes de desistir.
+            if (!approved.isEmpty() || done[1]) deliver.run();
+        });
+        fetchDuePendingList(null, videos -> {
+            due.addAll(videos);
+            done[1] = true;
+            if (done[0]) deliver.run();
+        });
+    }
+
+    // Aprovados em ordem aleatória de verdade: começa num ponto
+    // sorteado do randomOrder gravado na semeadura e limita a 30
+    // documentos — resposta leve e rápida do Firebase, feed misturado
+    // por autor, sem baixar a coleção inteira. Sem o índice composto,
+    // cai para a consulta simples com o mesmo limite.
+    private static void fetchApprovedFast(
+            java.util.function.Consumer<List<VideoStore.VideoItem>> done) {
+        double start = Math.random();
+        FirebaseBackend.videosCollection()
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("status", "approved")
+                .orderBy("randomOrder")
+                .startAt(start)
+                .limit(30)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    List<VideoStore.VideoItem> videos = new ArrayList<>();
+                    for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                        VideoStore.VideoItem video = fromDocument(doc);
+                        if (video != null) videos.add(video);
+                    }
+                    if (videos.size() >= 10) {
+                        done.accept(videos);
+                        return;
+                    }
+                    // Perto do fim da faixa sorteada: completa do início.
+                    FirebaseBackend.videosCollection()
+                            .whereEqualTo("visibility", "public")
+                            .whereEqualTo("status", "approved")
+                            .orderBy("randomOrder")
+                            .startAt(0.0)
+                            .limit(30)
+                            .get()
+                            .addOnSuccessListener(wrap -> {
+                                java.util.Set<String> seen =
+                                        new java.util.HashSet<>();
+                                for (VideoStore.VideoItem v : videos) seen.add(v.id);
+                                for (DocumentSnapshot doc : wrap.getDocuments()) {
+                                    VideoStore.VideoItem video = fromDocument(doc);
+                                    if (video != null && seen.add(video.id)) {
+                                        videos.add(video);
+                                    }
+                                }
+                                done.accept(videos);
+                            })
+                            .addOnFailureListener(e -> done.accept(videos));
+                })
+                .addOnFailureListener(e -> FirebaseBackend.videosCollection()
+                        .whereEqualTo("visibility", "public")
+                        .whereEqualTo("status", "approved")
+                        .limit(30)
+                        .get()
+                        .addOnSuccessListener(snapshot -> {
+                            List<VideoStore.VideoItem> videos = new ArrayList<>();
+                            for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                                VideoStore.VideoItem video = fromDocument(doc);
+                                if (video != null) videos.add(video);
+                            }
+                            java.util.Collections.shuffle(videos);
+                            done.accept(videos);
+                        })
+                        .addOnFailureListener(e2 -> done.accept(new ArrayList<>())));
+    }
+
+    private static void fetchDuePendingList(String ownerUid,
+            java.util.function.Consumer<List<VideoStore.VideoItem>> done) {
+        com.google.firebase.firestore.Query query = FirebaseBackend.videosCollection()
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("status", "pending_review");
+        if (ownerUid != null && !ownerUid.isEmpty()) {
+            query = query.whereEqualTo("ownerUid", ownerUid);
+        }
+        query.limit(30).get()
+                .addOnSuccessListener(snapshot -> {
+                    long now = System.currentTimeMillis();
+                    List<VideoStore.VideoItem> videos = new ArrayList<>();
+                    for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                        long created = createdAtMillis(doc);
+                        if (created <= 0 || now - created < 61_000L) continue;
+                        VideoStore.VideoItem video = fromDocument(doc);
+                        if (video != null) {
+                            video.status = "approved";
+                            videos.add(video);
+                        }
+                    }
+                    done.accept(videos);
+                })
+                .addOnFailureListener(e -> done.accept(new ArrayList<>()));
     }
 
     private static void fetchApprovedQuery(String ownerUid, FetchCallback callback) {
@@ -321,6 +444,7 @@ final class RemoteVideos {
         video.ownerUsername = ProfileStore.normalizeUsername(text(doc, "ownerUsername"));
         Long durationSeconds = doc.getLong("durationSeconds");
         if (durationSeconds != null) video.durationSeconds = durationSeconds;
+        video.thumbnailUrl = text(doc, "thumbnailUrl");
         video.remote = true;
         video.filePending = playbackUrl.isEmpty();
         video.status = text(doc, "status");

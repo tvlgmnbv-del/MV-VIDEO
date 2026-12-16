@@ -45,6 +45,7 @@ final class VideoStore {
         String coverIcon;
         int coverColor;
         long durationSeconds = -1;
+        String thumbnailUrl = "";
 
         VideoItem(String uri, String title, String caption, boolean draft, long createdAt) {
             this.id = "local_" + createdAt + "_" + Math.abs((uri + title).hashCode());

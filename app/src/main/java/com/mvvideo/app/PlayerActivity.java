@@ -36,13 +36,15 @@ public class PlayerActivity extends Activity {
         if (uri.startsWith("https://www.youtube.com/embed/")) {
             android.webkit.WebView webView = new android.webkit.WebView(this);
             webView.getSettings().setJavaScriptEnabled(true);
+            webView.getSettings().setDomStorageEnabled(true);
+            webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
             webView.setWebChromeClient(new android.webkit.WebChromeClient());
-            webView.loadDataWithBaseURL("https://www.youtube.com",
-                    "<html><body style='margin:0;background:#000'>"
-                    + "<iframe width='100%' height='100%' src='" + uri
-                    + "?autoplay=1&rel=0' frameborder='0' "
-                    + "allow='autoplay; fullscreen' allowfullscreen></iframe>"
-                    + "</body></html>", "text/html", "utf-8", null);
+            // 0.47.12: embed direto na WebView. O iframe montado com
+            // loadDataWithBaseURL era recusado pelo YouTube e mostrava
+            // "vídeo não disponível" mesmo com incorporação liberada.
+            String sep = uri.contains("?") ? "&" : "?";
+            webView.loadUrl(uri + sep
+                    + "autoplay=1&playsinline=1&rel=0&modestbranding=1");
             setContentView(webView);
             return;
         }

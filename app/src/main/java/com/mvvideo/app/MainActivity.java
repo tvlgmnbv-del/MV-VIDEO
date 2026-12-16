@@ -69,6 +69,8 @@ import android.widget.Toast;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.WebResourceRequest;
 import android.widget.VideoView;
 
 import java.io.File;
@@ -178,6 +180,17 @@ public class MainActivity extends Activity {
     private String profileFeedReturn = "profile";
     private VideoView currentVideoView;
     private WebView currentYoutubeWebView;
+    // 0.47.12: pool do tocador — até 5 reproduções prontas num só
+    // tocador (a da tela + até 4 próximas pré-carregadas), para a
+    // troca ser instantânea. Um vídeo toca por vez: os pré-carregados
+    // ficam pausados, sem som, e o pool nunca passa de 5 WebViews
+    // para não travar o aparelho nem gastar dados à toa.
+    private static final int YOUTUBE_POOL_MAX = 5;
+    private final java.util.LinkedHashMap<String, WebView> youtubePool =
+            new java.util.LinkedHashMap<>();
+    private String currentYoutubeId = "";
+    private static final java.util.Map<String, Bitmap> thumbCache =
+            new java.util.LinkedHashMap<>();
     private List<VideoStore.VideoItem> searchResults = new ArrayList<>();
     private boolean showingSearchResults = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -608,7 +621,10 @@ public class MainActivity extends Activity {
             return;
         }
         long now = System.currentTimeMillis();
-        if (now - remoteVideosFetchedAt < 5_000) return;
+        // Cache leve: com vídeos já na mão, não refaz a busca a cada
+        // abertura de tela; 30 s basta e o feed responde na hora.
+        if (now - remoteVideosFetchedAt
+                < (remoteVideos.isEmpty() ? 5_000 : 30_000)) return;
         remoteVideosFetchedAt = now;
         RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
@@ -2402,21 +2418,178 @@ public class MainActivity extends Activity {
         return uri != null && uri.startsWith("https://www.youtube.com/embed/");
     }
 
-    private void addYoutubeEmbedView(FrameLayout page, String embedUrl) {
+    private String youtubeEmbedId(String embedUrl) {
+        if (embedUrl == null) return "";
+        int at = embedUrl.indexOf("/embed/");
+        if (at < 0) return "";
+        String id = embedUrl.substring(at + 7);
+        int cut = id.length();
+        for (char sep : new char[]{'?', '&', '#', '/'}) {
+            int i = id.indexOf(sep);
+            if (i >= 0 && i < cut) cut = i;
+        }
+        return id.substring(0, cut).trim();
+    }
+
+    private String youtubePlayerUrl(String videoId, boolean autoplay) {
+        // Toca em loop como os curtos do feed, sem vídeos relacionados
+        // de outros canais no fim e com controles mínimos.
+        return "https://www.youtube.com/embed/" + videoId
+                + "?autoplay=" + (autoplay ? "1" : "0")
+                + "&playsinline=1&rel=0&modestbranding=1&controls=0"
+                + "&loop=1&playlist=" + videoId + "&fs=0";
+    }
+
+    private WebView createYoutubeWebView() {
         WebView webView = new WebView(this);
-        currentYoutubeWebView = webView;
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        // Sem isto o autoplay do embed fica esperando um toque que
+        // nunca vem no feed e o vídeo parece indisponível.
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        webView.setBackgroundColor(Color.BLACK);
         webView.setWebChromeClient(new WebChromeClient());
-        webView.loadDataWithBaseURL("https://www.youtube.com",
-                "<html><body style='margin:0;background:#000'>"
-                + "<iframe width='100%' height='100%' src='" + embedUrl
-                + "?autoplay=1&rel=0' frameborder='0' "
-                + "allow='autoplay; fullscreen' allowfullscreen></iframe>"
-                + "</body></html>", "text/html", "utf-8", null);
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view,
+                    WebResourceRequest request) {
+                String host = request.getUrl() == null ? ""
+                        : String.valueOf(request.getUrl().getHost());
+                // Só o player fica dentro do app; qualquer outro
+                // destino não abre por cima do feed.
+                return !(host.endsWith("youtube.com")
+                        || host.endsWith("youtube-nocookie.com")
+                        || host.endsWith("googlevideo.com")
+                        || host.endsWith("ytimg.com")
+                        || host.endsWith("gstatic.com")
+                        || host.endsWith("google.com"));
+            }
+        });
+        return webView;
+    }
+
+    // Pega a WebView do pool (pré-carregada) ou cria uma nova,
+    // respeitando o teto de 5. Quem sai do pool é destruído.
+    private WebView obtainYoutubeWebView(String videoId, boolean autoplay) {
+        WebView webView = youtubePool.remove(videoId);
+        if (webView == null) webView = createYoutubeWebView();
+        if (webView.getParent() instanceof ViewGroup) {
+            ((ViewGroup) webView.getParent()).removeView(webView);
+        }
+        youtubePool.put(videoId, webView);
+        while (youtubePool.size() > YOUTUBE_POOL_MAX) {
+            String eldest = youtubePool.keySet().iterator().next();
+            if (eldest.equals(videoId)
+                    || eldest.equals(currentYoutubeId)) break;
+            destroyYoutubeWebView(youtubePool.remove(eldest));
+        }
+        webView.onResume();
+        webView.loadUrl(youtubePlayerUrl(videoId, autoplay));
+        return webView;
+    }
+
+    private void destroyYoutubeWebView(WebView webView) {
+        if (webView == null) return;
+        try {
+            if (webView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) webView.getParent()).removeView(webView);
+            }
+            webView.stopLoading();
+            webView.loadUrl("about:blank");
+            webView.onPause();
+            webView.destroy();
+        } catch (Exception ignored) {
+        }
+    }
+
+    // Pré-carrega as próximas reproduções do feed (pausadas, sem som)
+    // depois que a da tela já começou, para não competir com ela.
+    private void preloadNextYoutubeVideos() {
+        handler.postDelayed(() -> {
+            if (!"home".equals(section)) return;
+            int loaded = 0;
+            for (int i = feedIndex + 1;
+                    i < feedItems.size() && loaded < YOUTUBE_POOL_MAX - 1;
+                    i++) {
+                VideoStore.VideoItem next = feedItems.get(i);
+                if (!isYoutubeEmbed(next.uri)) continue;
+                String id = youtubeEmbedId(next.uri);
+                if (id.isEmpty() || youtubePool.containsKey(id)) {
+                    loaded++;
+                    continue;
+                }
+                if (youtubePool.size() >= YOUTUBE_POOL_MAX) break;
+                WebView preloaded = createYoutubeWebView();
+                preloaded.loadUrl(youtubePlayerUrl(id, false));
+                youtubePool.put(id, preloaded);
+                loaded++;
+            }
+        }, 900);
+    }
+
+    // Miniatura imediata atrás do player: o usuário vê o vídeo em
+    // menos de 5 s enquanto o player termina de carregar por cima.
+    private void addThumbnailBehind(FrameLayout page,
+            VideoStore.VideoItem video, String videoId) {
+        String thumbUrl = video.thumbnailUrl != null
+                && video.thumbnailUrl.startsWith("https://")
+                ? video.thumbnailUrl
+                : "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumb.setBackgroundColor(Color.BLACK);
+        page.addView(thumb, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        Bitmap cached = thumbCache.get(thumbUrl);
+        if (cached != null) {
+            thumb.setImageBitmap(cached);
+            return;
+        }
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection conn =
+                        (java.net.HttpURLConnection)
+                                new java.net.URL(thumbUrl).openConnection();
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(4000);
+                Bitmap bitmap = android.graphics.BitmapFactory.decodeStream(
+                        conn.getInputStream());
+                conn.disconnect();
+                if (bitmap == null) return;
+                synchronized (thumbCache) {
+                    thumbCache.put(thumbUrl, bitmap);
+                    while (thumbCache.size() > 30) {
+                        thumbCache.remove(
+                                thumbCache.keySet().iterator().next());
+                    }
+                }
+                runOnUiThread(() -> thumb.setImageBitmap(bitmap));
+            } catch (Exception ignored) {
+            }
+        }).start();
+    }
+
+    private void addYoutubeEmbedView(FrameLayout page,
+            VideoStore.VideoItem video) {
+        String videoId = youtubeEmbedId(video.uri);
+        addThumbnailBehind(page, video, videoId);
+        // 0.47.12 — causa do "vídeo não disponível": o embed ia dentro
+        // de um iframe montado com loadDataWithBaseURL, sem identidade
+        // de quem incorpora; o YouTube recusa esse embed (erro de
+        // configuração/indisponível) mesmo com o vídeo liberado para
+        // incorporação. Carregando a página do embed direto na
+        // WebView, o player oficial toca dentro do app.
+        currentYoutubeId = videoId;
+        WebView webView = obtainYoutubeWebView(videoId, true);
+        currentYoutubeWebView = webView;
         page.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        preloadNextYoutubeVideos();
     }
 
     private void renderFeedItem(VideoStore.VideoItem video) {
@@ -2431,7 +2604,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         if (isYoutubeEmbed(video.uri)) {
-            addYoutubeEmbedView(page, video.uri);
+            addYoutubeEmbedView(page, video);
         } else if (video.uri != null && !video.uri.isEmpty()) {
             VideoView videoView = new VideoView(this);
             currentVideoView = videoView;
@@ -3561,11 +3734,20 @@ public class MainActivity extends Activity {
         }
         if (currentYoutubeWebView != null) {
             try {
+                // Pausa de verdade (sem som fora da tela) e guarda a
+                // WebView no pool para a volta/troca ser instantânea.
+                currentYoutubeWebView.evaluateJavascript(
+                        "var v=document.querySelector('video');"
+                        + "if(v){v.pause();}", null);
                 currentYoutubeWebView.onPause();
-                currentYoutubeWebView.loadUrl("about:blank");
+                if (currentYoutubeWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) currentYoutubeWebView.getParent())
+                            .removeView(currentYoutubeWebView);
+                }
             } catch (Exception ignored) {
             }
             currentYoutubeWebView = null;
+            currentYoutubeId = "";
         }
     }
 
