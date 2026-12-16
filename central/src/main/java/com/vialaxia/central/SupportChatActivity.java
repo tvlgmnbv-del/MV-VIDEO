@@ -10,6 +10,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.google.firebase.firestore.DocumentSnapshot;
 import com.google.firebase.firestore.FieldValue;
@@ -120,21 +121,47 @@ public class SupportChatActivity extends Activity {
         root.addView(connectors);
 
         send.setOnClickListener(v -> {
-            String text = input.getText().toString().trim();
-            if (text.isEmpty() || !CentralApp.isFirebaseReady()) return;
-            Map<String, Object> m = new HashMap<>();
-            m.put("from", "admin");
-            m.put("senderName", "Marco (suporte)");
-            m.put("text", text);
-            m.put("createdAt", FieldValue.serverTimestamp());
-            FirebaseFirestore db = FirebaseFirestore.getInstance();
-            db.collection("support_chats").document(chatId)
-                    .collection("messages").add(m);
-            db.collection("support_chats").document(chatId).update(
-                    "lastMessage", text,
-                    "updatedAt", FieldValue.serverTimestamp(),
-                    "status", "open");
-            input.setText("");
+            try {
+                String text = input.getText().toString().trim();
+                if (text.isEmpty()) return;
+                if (!CentralApp.isFirebaseReady() || chatId == null) {
+                    Toast.makeText(this, "Firebase não configurado — resposta não enviada.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Map<String, Object> m = new HashMap<>();
+                m.put("from", "admin");
+                m.put("senderName", "Marco (suporte)");
+                m.put("text", text);
+                m.put("createdAt", FieldValue.serverTimestamp());
+                FirebaseFirestore db = FirebaseFirestore.getInstance();
+                com.google.firebase.firestore.DocumentReference chatRef =
+                        db.collection("support_chats").document(chatId);
+                com.google.firebase.firestore.WriteBatch batch = db.batch();
+                batch.set(chatRef.collection("messages").document(), m);
+                Map<String, Object> upd = new HashMap<>();
+                upd.put("lastMessage", text);
+                upd.put("updatedAt", FieldValue.serverTimestamp());
+                upd.put("status", "open");
+                batch.update(chatRef, upd);
+                send.setEnabled(false);
+                batch.commit()
+                        .addOnSuccessListener(r -> {
+                            send.setEnabled(true);
+                            input.setText("");
+                        })
+                        .addOnFailureListener(e -> {
+                            send.setEnabled(true);
+                            header.setText("Resposta NÃO enviada: " + e.getMessage()
+                                    + "\nSe for permissão, falta supportAdmins/{seu UID} no Firebase.");
+                            Toast.makeText(this, "Resposta não enviada: " + e.getMessage(),
+                                    Toast.LENGTH_LONG).show();
+                        });
+            } catch (Throwable t) {
+                send.setEnabled(true);
+                Toast.makeText(this, "Erro ao responder: " + t.getMessage(),
+                        Toast.LENGTH_LONG).show();
+            }
         });
 
         setContentView(root);
@@ -142,7 +169,13 @@ public class SupportChatActivity extends Activity {
             header.setText("Firebase não configurado.");
             return;
         }
-        FirebaseFirestore db = FirebaseFirestore.getInstance();
+        FirebaseFirestore db;
+        try {
+            db = FirebaseFirestore.getInstance();
+        } catch (Throwable t) {
+            header.setText("Erro ao ligar no Firebase: " + t.getMessage());
+            return;
+        }
         db.collection("support_chats").document(chatId).get()
                 .addOnSuccessListener(d -> {
                     userName = str(d, "userName");
@@ -155,7 +188,12 @@ public class SupportChatActivity extends Activity {
         reg = db.collection("support_chats").document(chatId)
                 .collection("messages").orderBy("createdAt", Query.Direction.ASCENDING)
                 .addSnapshotListener((snap, err) -> {
-                    if (err != null || snap == null) return;
+                    if (err != null) {
+                        header.setText("O Firebase recusou ler esta conversa: "
+                                + err.getMessage());
+                        return;
+                    }
+                    if (snap == null) return;
                     lines.clear();
                     for (DocumentSnapshot d : snap.getDocuments()) {
                         lines.add(("admin".equals(str(d, "from")) ? "Você: " : str(d, "senderName") + ": ")

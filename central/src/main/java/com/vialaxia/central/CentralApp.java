@@ -26,6 +26,15 @@ public class CentralApp extends Application {
     public static final String ADMIN_TOPIC = "central_admin";
 
     private static boolean firebaseReady = false;
+    private static String initError = "";
+
+    public static String initError() { return initError; }
+
+    public static String lastCrash(android.content.Context ctx) {
+        try {
+            return prefs(ctx).getString("last_crash", "");
+        } catch (Throwable t) { return ""; }
+    }
 
     public static boolean isFirebaseReady() {
         return firebaseReady;
@@ -34,11 +43,24 @@ public class CentralApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Nunca fechar sozinha sem deixar rastro: registra o erro fatal
+        // para a tela principal mostrar na próxima abertura.
+        final Thread.UncaughtExceptionHandler previous =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            try {
+                prefs(this).edit().putString("last_crash",
+                        error.getClass().getSimpleName() + ": "
+                                + String.valueOf(error.getMessage())).commit();
+            } catch (Throwable ignored) { }
+            if (previous != null) previous.uncaughtException(thread, error);
+        });
         String apiKey = BuildConfig.CENTRAL_FIREBASE_API_KEY;
         String appId = BuildConfig.CENTRAL_FIREBASE_APP_ID;
         String projectId = BuildConfig.CENTRAL_FIREBASE_PROJECT_ID;
         if (apiKey == null || apiKey.isEmpty() || appId == null || appId.isEmpty()) {
             Log.w(TAG, "Firebase da central não configurado: falta CENTRAL_FIREBASE_API_KEY / CENTRAL_FIREBASE_APP_ID.");
+            initError = "Falta a configuração pública do Firebase nesta compilação.";
             firebaseReady = false;
             return;
         }
@@ -50,10 +72,13 @@ public class CentralApp extends Application {
                     .setStorageBucket(projectId + ".firebasestorage.app")
                     .setGcmSenderId("819591083381")
                     .build();
-            FirebaseApp.initializeApp(this, options);
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this, options);
+            }
             firebaseReady = true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.e(TAG, "Falha ao inicializar o Firebase da central", e);
+            initError = "Falha ao inicializar o Firebase: " + e.getMessage();
             firebaseReady = false;
         }
     }

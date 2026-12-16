@@ -10,8 +10,8 @@ android {
         applicationId = "com.vialaxia.central"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.0.2"
         // Firebase da central: valores vindos de variáveis de ambiente na
         // hora de compilar. SEM valor por omissão e SEM chave no código.
         // Sem eles a central abre mostrando a tela de configuração
