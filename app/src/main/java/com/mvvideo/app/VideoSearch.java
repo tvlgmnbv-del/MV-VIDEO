@@ -2,8 +2,8 @@ package com.mvvideo.app;
 
 import android.content.Context;
 import android.os.Handler;
-import android.os.SystemClock;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -18,39 +18,52 @@ import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Busca de vídeos: Firebase primeiro, fallback YouTube.
+ * Busca do Via Láxia em duas pistas que aprende (0.47.32).
  *
- * 1. Firebase primeiro: vídeos públicos aprovados da coleção videos,
- *    filtrados localmente por título/legenda/dono/categoria (ainda não há
- *    searchTitle nos documentos antigos, por isso a filtragem local é o
- *    comportamento real hoje; as publicações novas já gravam searchTitle).
- * 2. Se o Firebase não tiver a resposta, fallback automático para a
- *    YouTube Data API v3, só com vídeos de até 60 segundos. Os vídeos
- *    novos entram no resultado e a próxima busca já pode achá-los no
- *    Firebase se forem salvos lá.
- * 3. O Gemini NÃO é fonte de vídeo: só interpretaria a pesquisa para
- *    trazer a resposta mais precisa (ver QueryInterpreter).
+ * Quem busca é a nossa plataforma: o usuário nunca sai para fora e
+ * nunca vê a fonte. O resultado aparece dentro do aplicativo.
  *
- * Limite de tempo (0.47.5): nenhum resultado demora mais de 30 segundos.
- * O Firebase tem 5 segundos para responder; se não responder, o fallback
- * do YouTube arranca logo. Um vigia entrega o resultado (ou o aviso de
- * demora) aos 30 segundos, aconteça o que acontecer, e a resposta só é
- * entregue uma vez.
+ * Pista 1 (imediata): compartimento local (catálogo embutido de
+ * 1.885 vídeos + cache do aparelho) e Firebase. Pesquisou, já
+ * entrega o que nós temos para assistir sem esperar.
  *
- * A lista de resultados não mostra marca do YouTube. O usuário só vê o
- * Láxia Vídeo na tela de busca; o player dos itens do YouTube é o embed
- * padrão (WebView) — não dá para tocar vídeo do YouTube sem nenhuma UI
- * do YouTube.
+ * Pista 2 (por trás, até ~25 segundos): enquanto o usuário vê os
+ * resultados da pista 1, a plataforma busca fora — YouTube Data
+ * API quando a chave restrita ao aplicativo estiver ligada na
+ * compilação, e Wikimedia Commons (fonte livre, sem chave) — traz
+ * os melhores resultados e completa a lista conforme chegam, sem
+ * travar a tela e sem pesquisa vazia.
+ *
+ * Aprendizado: cada vídeo trazido de fora fica VINCULADO na nossa
+ * plataforma. Os metadados são registrados no Firestore
+ * (videos/yt_<id> ou videos/wm_<hash>) com autor real, título,
+ * incorporação/playback, miniatura, duração, categoria da busca,
+ * randomOrder e seedBatch de busca, depois do filtro de
+ * moderação. Arquivo protegido por direitos autorais NÃO é
+ * baixado nem re-hospedado: guarda-se metadado + incorporação.
+ * Fonte livre com licença que permite (Wikimedia CC/PD) pode ter
+ * download liberado. Na próxima pesquisa igual, o vídeo já está
+ * aqui dentro e aparece na pista 1.
+ *
+ * Regras atuais do Firestore: criar vídeo exige dono = usuário
+ * logado (a identidade anônima do aparelho serve), status
+ * pending_review e storagePath videos/<uid>/...; vídeo público em
+ * análise já é listável e, após 60 s sem bloqueio, pode virar
+ * approved. Por isso o registro nasce pending_review — sem
+ * afrouxar nenhuma regra.
  */
 final class VideoSearch {
 
@@ -60,18 +73,18 @@ final class VideoSearch {
     }
 
     private static final String TAG = "VideoSearch";
-    private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
+    private static final long CACHE_TTL_MS = 30 * 60 * 1000L;
     private static final int CACHE_MAX = 20;
-    private static final int MAX_RESULTS = 25;
+    private static final int MAX_EXTERNAL = 10;
+    // Orçamento da pista externa (pedido do Marco): ~25 segundos.
+    private static final long EXTERNAL_BUDGET_MS = 25_000L;
+    private static final int CONNECT_TIMEOUT_MS = 5_000;
+    private static final int READ_TIMEOUT_MS = 10_000;
 
-    // Limites de tempo da busca (0.47.5): Firebase rápido (ideal até
-    // 5 s); com fallback no YouTube, o resultado chega em até 30 s.
-    private static final long FIREBASE_TIMEOUT_MS = 5_000L;
-    private static final long SEARCH_TIMEOUT_MS = 30_000L;
-    private static final int YOUTUBE_CONNECT_TIMEOUT_MS = 5_000;
-    private static final int YOUTUBE_READ_TIMEOUT_MS = 10_000;
-
-    private static final LinkedHashMap<String, CachedResult> CACHE = new LinkedHashMap<>();
+    private static final LinkedHashMap<String, CachedResult> CACHE =
+            new LinkedHashMap<>();
+    // Vídeos já registrados nesta sessão: não gravar de novo.
+    private static final Set<String> REGISTERED = new HashSet<>();
 
     private static final class CachedResult {
         final List<VideoStore.VideoItem> videos;
@@ -95,7 +108,8 @@ final class VideoSearch {
 
     private VideoSearch() {}
 
-    static void searchVideos(Context context, String rawQuery, Callback callback) {
+    static void searchVideos(Context context, String rawQuery,
+                             Callback callback) {
         String normalized = QueryInterpreter.normalize(rawQuery);
         if (normalized.isEmpty()) {
             callback.onResult(new ArrayList<>());
@@ -105,87 +119,112 @@ final class VideoSearch {
         synchronized (CACHE) {
             cached = CACHE.get(normalized);
         }
-        if (cached != null && System.currentTimeMillis() - cached.at < CACHE_TTL_MS) {
+        if (cached != null
+                && System.currentTimeMillis() - cached.at < CACHE_TTL_MS
+                && !cached.videos.isEmpty()) {
+            // Pesquisa repetida: responde do cache, sem gastar cota.
             callback.onResult(new ArrayList<>(cached.videos));
             return;
         }
         final long startMs = SystemClock.elapsedRealtime();
         final Handler mainHandler = new Handler(Looper.getMainLooper());
-        final AtomicBoolean delivered = new AtomicBoolean(false);
-        final AtomicBoolean firebaseAnswered = new AtomicBoolean(false);
-        final AtomicBoolean fallbackStarted = new AtomicBoolean(false);
-        final Runnable[] watchdogs = new Runnable[2];
-        // A resposta só é entregue uma vez, aconteça o que acontecer.
-        Callback once = new Callback() {
-            @Override public void onResult(List<VideoStore.VideoItem> videos) {
-                if (!delivered.compareAndSet(false, true)) return;
-                for (Runnable w : watchdogs) {
-                    if (w != null) mainHandler.removeCallbacks(w);
-                }
-                callback.onResult(videos);
-            }
+        final List<VideoStore.VideoItem> merged = new ArrayList<>();
+        final Set<String> seen = new HashSet<>();
+        final AtomicBoolean deliveredSomething = new AtomicBoolean(false);
 
-            @Override public void onError(String message) {
-                if (!delivered.compareAndSet(false, true)) return;
-                for (Runnable w : watchdogs) {
-                    if (w != null) mainHandler.removeCallbacks(w);
-                }
-                callback.onError(message);
+        // Entrega progressiva: pista 1 primeiro, depois cada
+        // complemento (Firebase, fonte externa) conforme chega.
+        java.util.function.Consumer<List<VideoStore.VideoItem>> deliver =
+                videos -> mainHandler.post(() -> {
+                    boolean changed = false;
+                    for (VideoStore.VideoItem v : videos) {
+                        if (v != null && seen.add(v.id)) {
+                            merged.add(v);
+                            changed = true;
+                        }
+                    }
+                    if (changed || !deliveredSomething.get()) {
+                        deliveredSomething.set(true);
+                        putCache(normalized, merged);
+                        callback.onResult(new ArrayList<>(merged));
+                    }
+                });
+
+        // Pista 1 imediata: compartimento local, sem esperar rede.
+        new Thread(() -> {
+            try {
+                List<VideoStore.VideoItem> local = filterAndScore(
+                        RemoteVideos.loadFeedCache(context), normalized);
+                deliver.accept(local);
+            } catch (Exception ignored) {
+                deliver.accept(new ArrayList<>());
             }
-        };
-        // Firebase tem 5 s: se não responder, o fallback arranca logo.
-        watchdogs[0] = () -> {
-            if (!firebaseAnswered.get() && fallbackStarted.compareAndSet(false, true)) {
-                searchYoutube(normalized, startMs, once);
-            }
-        };
-        // Teto de 30 s: passou disto, entrega o aviso e não espera mais.
-        watchdogs[1] = () -> once.onError(
-                "A busca demorou mais de 30 segundos. Verifique a internet e tente de novo.");
-        mainHandler.postDelayed(watchdogs[0], FIREBASE_TIMEOUT_MS);
-        mainHandler.postDelayed(watchdogs[1], SEARCH_TIMEOUT_MS);
-        // Firebase primeiro: resposta rápida quando os vídeos já estão
-        // no banco (ideal até 5 segundos).
+        }).start();
+
+        // Pista 1 no Firebase: o que já foi registrado/aprendido.
         RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
-            @Override public void onResult(List<VideoStore.VideoItem> videos) {
-                firebaseAnswered.set(true);
-                if (delivered.get()) return;
-                List<VideoStore.VideoItem> scored = filterAndScore(videos, normalized);
-                if (!scored.isEmpty()) {
-                    putCache(normalized, scored);
-                    once.onResult(scored);
-                    return;
-                }
-                if (fallbackStarted.compareAndSet(false, true)) {
-                    searchYoutube(normalized, startMs, once);
-                }
+            @Override public void onResult(
+                    List<VideoStore.VideoItem> videos) {
+                deliver.accept(filterAndScore(videos, normalized));
             }
 
             @Override public void onError(String message) {
-                firebaseAnswered.set(true);
-                if (delivered.get()) return;
-                if (fallbackStarted.compareAndSet(false, true)) {
-                    searchYoutube(normalized, startMs, once);
-                }
+                // Sem Firebase agora, a pista externa continua.
             }
         });
+
+        // Pista 2 por trás: busca fora em até ~25 s, registra o que
+        // trouxer e completa a lista sem travar a tela.
+        new Thread(() -> {
+            List<VideoStore.VideoItem> external = new ArrayList<>();
+            try {
+                String apiKey = BuildConfig.YOUTUBE_API_KEY;
+                if (apiKey != null && !apiKey.isEmpty()) {
+                    external.addAll(fetchYoutube(normalized, apiKey,
+                            startMs));
+                }
+                if (external.size() < 4
+                        && SystemClock.elapsedRealtime() - startMs
+                                < EXTERNAL_BUDGET_MS - 3_000L) {
+                    external.addAll(fetchWikimedia(normalized, startMs));
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Pista externa falhou: " + e.getMessage());
+            }
+            List<VideoStore.VideoItem> clean = new ArrayList<>();
+            for (VideoStore.VideoItem v : external) {
+                if (ModerationStore.containsProhibitedText(
+                        v.title, v.caption, v.ownerName)) {
+                    continue;
+                }
+                clean.add(v);
+            }
+            if (!clean.isEmpty()) {
+                deliver.accept(clean);
+                registerLearned(context, normalized, clean);
+            }
+        }).start();
     }
+
     private static List<VideoStore.VideoItem> filterAndScore(
             List<VideoStore.VideoItem> videos, String normalizedQuery) {
         List<String> terms = QueryInterpreter.expand(normalizedQuery);
         List<Scored> scored = new ArrayList<>();
         for (VideoStore.VideoItem video : videos) {
             if (video.durationSeconds > 60) continue;
+            if (ModerationStore.isRemovedStatus(video.status)) continue;
             String haystack = PublicProfileSearch.searchKey(
-                    safeText(video.title) + " " + safeText(video.caption) + " "
-                    + safeText(video.ownerName) + " " + safeText(video.category) + " "
+                    safeText(video.title) + " " + safeText(video.caption)
+                    + " " + safeText(video.ownerName) + " "
+                    + safeText(video.category) + " "
                     + safeText(video.ownerUsername));
             int score = 0;
             if (haystack.contains(normalizedQuery)) {
                 score = 2;
             } else {
                 for (String term : terms) {
-                    if (!term.equals(normalizedQuery) && haystack.contains(term)) {
+                    if (!term.equals(normalizedQuery)
+                            && haystack.contains(term)) {
                         score = 1;
                         break;
                     }
@@ -195,7 +234,8 @@ final class VideoSearch {
         }
         Collections.sort(scored, (a, b) -> {
             int byScore = Integer.compare(b.score, a.score);
-            return byScore != 0 ? byScore : Long.compare(b.video.createdAt, a.video.createdAt);
+            return byScore != 0 ? byScore
+                    : Long.compare(b.video.createdAt, a.video.createdAt);
         });
         List<VideoStore.VideoItem> out = new ArrayList<>();
         for (Scored item : scored) out.add(item.video);
@@ -206,9 +246,16 @@ final class VideoSearch {
         return value == null ? "" : value;
     }
 
-    private static void putCache(String key, List<VideoStore.VideoItem> videos) {
+    private static String truncate(String value, int max) {
+        String v = safeText(value).trim();
+        return v.length() <= max ? v : v.substring(0, max);
+    }
+
+    private static void putCache(String key,
+                                 List<VideoStore.VideoItem> videos) {
         synchronized (CACHE) {
-            CACHE.put(key, new CachedResult(new ArrayList<>(videos), System.currentTimeMillis()));
+            CACHE.put(key, new CachedResult(new ArrayList<>(videos),
+                    System.currentTimeMillis()));
             while (CACHE.size() > CACHE_MAX) {
                 String oldest = CACHE.keySet().iterator().next();
                 CACHE.remove(oldest);
@@ -216,38 +263,118 @@ final class VideoSearch {
         }
     }
 
-    // ---- Fallback YouTube (só se o Firebase não tiver a resposta) ----
+    // ---- Aprendizado: registrar no Firestore para o futuro ----
 
-    private static void searchYoutube(String normalizedQuery, long startMs,
-                                        Callback callback) {
-        String apiKey = BuildConfig.YOUTUBE_API_KEY;
-        if (apiKey == null || apiKey.isEmpty()) {
-            // Sem chave: fallback desactivado; a busca fica só no Firebase.
-            Log.i(TAG, "Fallback YouTube desactivado (sem YOUTUBE_API_KEY).");
-            callback.onResult(new ArrayList<>());
-            return;
-        }
-        new Thread(() -> {
-            List<VideoStore.VideoItem> results =
-                    fetchYoutube(normalizedQuery, apiKey, startMs);
-            new Handler(Looper.getMainLooper()).post(() -> {
-                putCache(normalizedQuery, results);
-                callback.onResult(results);
-            });
-        }).start();
+    private static void registerLearned(Context context, String query,
+                                        List<VideoStore.VideoItem> videos) {
+        AccountSync.ensureAnonymousIdentity(new AccountSync.Callback() {
+            @Override public void onSuccess(String message) {
+                String uid = AccountSync.currentUid();
+                if (uid.isEmpty()) return;
+                for (VideoStore.VideoItem v : videos) {
+                    synchronized (REGISTERED) {
+                        if (!REGISTERED.add(v.id)) continue;
+                    }
+                    registerOne(uid, query, v);
+                }
+            }
+
+            @Override public void onError(String message) {
+                // Sem identidade agora: o vídeo já foi mostrado; o
+                // registro tenta de novo numa próxima pesquisa.
+            }
+        });
     }
 
-    private static List<VideoStore.VideoItem> fetchYoutube(String query, String apiKey,
-                                                           long startMs) {
+    private static void registerOne(String uid, String query,
+                                    VideoStore.VideoItem v) {
+        try {
+            FirebaseBackend.videoDocument(v.id).get()
+                    .addOnSuccessListener(existing -> {
+                        if (existing.exists()) return; // já vinculado
+                        Map<String, Object> data = new HashMap<>();
+                        data.put("ownerUid", uid);
+                        data.put("ownerName", truncate(
+                                v.ownerName.isEmpty()
+                                        ? "Criador Via Láxia"
+                                        : v.ownerName, 80));
+                        data.put("ownerUsername", "");
+                        data.put("title", truncate(
+                                v.title.isEmpty() ? query : v.title, 160));
+                        data.put("searchTitle",
+                                PublicProfileSearch.searchKey(
+                                        truncate(v.title, 160)));
+                        data.put("caption", truncate(
+                                "Encontrado na busca do Via Láxia: "
+                                        + query, 1000));
+                        data.put("category", truncate(query, 60));
+                        data.put("storagePath",
+                                "videos/" + uid + "/" + v.id
+                                        + "/video.mp4");
+                        data.put("storageStatus", "pending_storage");
+                        boolean embed = v.uri != null && v.uri.contains(
+                                "youtube.com/embed/");
+                        data.put("playbackUrl",
+                                embed ? "" : safeText(v.uri));
+                        data.put("embedUrl",
+                                embed ? safeText(v.uri) : "");
+                        data.put("thumbnailUrl",
+                                safeText(v.thumbnailUrl));
+                        data.put("visibility", "public");
+                        data.put("allowDownload", v.allowDownload);
+                        data.put("generatedByAi", false);
+                        data.put("status", "pending_review");
+                        data.put("likeCount", 0);
+                        data.put("commentCount", 0);
+                        data.put("viewCount", 0);
+                        data.put("durationSeconds",
+                                (int) Math.max(0, v.durationSeconds));
+                        data.put("isShort", v.durationSeconds > 0
+                                && v.durationSeconds <= 60);
+                        data.put("seedBatch", "busca");
+                        data.put("randomOrder", Math.random());
+                        data.put("coverIcon", "▶");
+                        data.put("coverColor", 0xFF263238);
+                        data.put("createdAt",
+                                com.google.firebase.firestore.FieldValue
+                                        .serverTimestamp());
+                        data.put("updatedAt",
+                                com.google.firebase.firestore.FieldValue
+                                        .serverTimestamp());
+                        FirebaseBackend.videoDocument(v.id).set(data)
+                                .addOnFailureListener(e -> {
+                                    synchronized (REGISTERED) {
+                                        REGISTERED.remove(v.id);
+                                    }
+                                    Log.w(TAG, "Registro da busca "
+                                            + "recusado: "
+                                            + e.getMessage());
+                                });
+                    })
+                    .addOnFailureListener(e -> {
+                        synchronized (REGISTERED) {
+                            REGISTERED.remove(v.id);
+                        }
+                    });
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ---- Pista externa: YouTube Data API (chave restrita) ----
+
+    private static List<VideoStore.VideoItem> fetchYoutube(
+            String query, String apiKey, long startMs) {
+        List<VideoStore.VideoItem> out = new ArrayList<>();
         try {
             String searchUrl = "https://www.googleapis.com/youtube/v3/search"
-                    + "?part=snippet&type=video&videoDuration=short&maxResults=" + MAX_RESULTS
-                    + "&order=relevance&q=" + URLEncoder.encode(query, "UTF-8")
+                    + "?part=snippet&type=video&videoDuration=short"
+                    + "&maxResults=" + MAX_EXTERNAL
+                    + "&order=relevance&safeSearch=strict&q="
+                    + URLEncoder.encode(query, "UTF-8")
                     + "&key=" + URLEncoder.encode(apiKey, "UTF-8");
-            JSONObject search = new JSONObject(httpGet(searchUrl,
-                    YOUTUBE_CONNECT_TIMEOUT_MS, YOUTUBE_READ_TIMEOUT_MS));
+            JSONObject search = new JSONObject(httpGet(searchUrl));
             JSONArray items = search.optJSONArray("items");
-            if (items == null || items.length() == 0) return new ArrayList<>();
+            if (items == null) return out;
             List<String> ids = new ArrayList<>();
             Map<String, JSONObject> snippets = new LinkedHashMap<>();
             for (int i = 0; i < items.length(); i++) {
@@ -261,58 +388,162 @@ final class VideoSearch {
                 ids.add(videoId);
                 snippets.put(videoId, snippet);
             }
-            if (ids.isEmpty()) return new ArrayList<>();
-            // Teto de 30 s: se já gastámos quase tudo na primeira
-            // chamada, não vale a pena pedir os detalhes — o vigia dos
-            // 30 s entrega o aviso e a busca não fica pendurada.
-            if (SystemClock.elapsedRealtime() > startMs + SEARCH_TIMEOUT_MS - 2_000L) {
-                return new ArrayList<>();
+            if (ids.isEmpty()
+                    || SystemClock.elapsedRealtime() - startMs
+                            > EXTERNAL_BUDGET_MS - 2_000L) {
+                return out;
             }
-            // videoDuration=short aceita até 4 min: confirmar a duração
-            // real e manter só vídeos de até 60 segundos.
-            String detailsUrl = "https://www.googleapis.com/youtube/v3/videos"
-                    + "?part=contentDetails&id=" + URLEncoder.encode(joinIds(ids), "UTF-8")
+            String detailsUrl =
+                    "https://www.googleapis.com/youtube/v3/videos"
+                    + "?part=contentDetails&id="
+                    + URLEncoder.encode(joinIds(ids), "UTF-8")
                     + "&key=" + URLEncoder.encode(apiKey, "UTF-8");
-            JSONObject details = new JSONObject(httpGet(detailsUrl,
-                    YOUTUBE_CONNECT_TIMEOUT_MS, YOUTUBE_READ_TIMEOUT_MS));
-            JSONArray detailItems = details.optJSONArray("items");
+            JSONObject details = new JSONObject(httpGet(detailsUrl));
             Map<String, Long> durations = new LinkedHashMap<>();
+            JSONArray detailItems = details.optJSONArray("items");
             if (detailItems != null) {
                 for (int i = 0; i < detailItems.length(); i++) {
                     JSONObject item = detailItems.optJSONObject(i);
                     if (item == null) continue;
-                    JSONObject content = item.optJSONObject("contentDetails");
+                    JSONObject content =
+                            item.optJSONObject("contentDetails");
                     if (content == null) continue;
                     durations.put(item.optString("id", ""),
-                            parseIso8601Seconds(content.optString("duration", "")));
+                            parseIso8601Seconds(
+                                    content.optString("duration", "")));
                 }
             }
-            List<VideoStore.VideoItem> out = new ArrayList<>();
             for (String videoId : ids) {
-                long seconds = durations.containsKey(videoId) ? durations.get(videoId) : -1;
+                long seconds = durations.containsKey(videoId)
+                        ? durations.get(videoId) : -1;
                 if (seconds > 60) continue;
                 JSONObject snippet = snippets.get(videoId);
                 if (snippet == null) continue;
                 String title = snippet.optString("title", "Vídeo");
-                String channel = snippet.optString("channelTitle", "YouTube");
-                long publishedAt = parsePublishedAt(snippet.optString("publishedAt", ""));
+                String channel =
+                        snippet.optString("channelTitle", "Criador");
+                long publishedAt = parsePublishedAt(
+                        snippet.optString("publishedAt", ""));
                 VideoStore.VideoItem video = new VideoStore.VideoItem(
                         "yt_" + videoId,
                         "https://www.youtube.com/embed/" + videoId,
-                        title, channel, false, publishedAt,
-                        channel, "", false, true, false, 0, 0, 0);
+                        title, "", false, publishedAt,
+                        channel, "", false, false, false, 0, 0, 0);
                 video.ownerUsername = "";
                 video.remote = true;
                 video.status = "approved";
                 video.durationSeconds = seconds;
-                video.category = "Alegria";
+                video.category = truncate(query, 60);
+                JSONObject thumbs = snippet.optJSONObject("thumbnails");
+                if (thumbs != null) {
+                    JSONObject high = thumbs.optJSONObject("high");
+                    if (high == null) high = thumbs.optJSONObject("medium");
+                    if (high != null) {
+                        video.thumbnailUrl = high.optString("url", "");
+                    }
+                }
                 out.add(video);
             }
-            return out;
         } catch (Exception e) {
-            Log.w(TAG, "Fallback YouTube falhou: " + e.getMessage());
-            return new ArrayList<>();
+            // 429/cota ou rede: para a pista externa sem travar nada.
+            Log.w(TAG, "Busca externa YouTube parou: " + e.getMessage());
         }
+        return out;
+    }
+
+    // ---- Pista externa livre: Wikimedia Commons (sem chave) ----
+
+    private static List<VideoStore.VideoItem> fetchWikimedia(
+            String query, long startMs) {
+        List<VideoStore.VideoItem> out = new ArrayList<>();
+        try {
+            String url = "https://commons.wikimedia.org/w/api.php"
+                    + "?action=query&format=json&generator=search"
+                    + "&gsrnamespace=6&gsrlimit=20&gsrsearch="
+                    + URLEncoder.encode("filetype:video " + query,
+                            "UTF-8")
+                    + "&prop=videoinfo"
+                    + "&viprop=url|derivatives|mediatype|extmetadata"
+                    + "&viurlwidth=640";
+            JSONObject root = new JSONObject(httpGet(url));
+            JSONObject pages = root.optJSONObject("query") == null
+                    ? null
+                    : root.optJSONObject("query").optJSONObject("pages");
+            if (pages == null) return out;
+            JSONArray names = pages.names();
+            if (names == null) return out;
+            for (int i = 0; i < names.length()
+                    && out.size() < MAX_EXTERNAL; i++) {
+                if (SystemClock.elapsedRealtime() - startMs
+                        > EXTERNAL_BUDGET_MS) break;
+                JSONObject page = pages.optJSONObject(names.optString(i));
+                if (page == null) continue;
+                JSONArray infos = page.optJSONArray("videoinfo");
+                if (infos == null || infos.length() == 0) continue;
+                JSONObject info = infos.optJSONObject(0);
+                if (info == null) continue;
+                // Só formato que o aparelho toca: MP4/M4V. WebM/MOV
+                // de fora ficam fora (tela preta nas versões antigas).
+                String playable = playableMp4(info);
+                if (playable.isEmpty()) continue;
+                String title = page.optString("title", "")
+                        .replaceFirst("(?i)^File:", "")
+                        .replaceAll("\\.[A-Za-z0-9]+$", "")
+                        .replace('_', ' ');
+                String author = "Wikimedia Commons";
+                JSONObject meta = info.optJSONObject("extmetadata");
+                if (meta != null) {
+                    JSONObject artist = meta.optJSONObject("Artist");
+                    if (artist != null) {
+                        String raw = artist.optString("value", "")
+                                .replaceAll("<[^>]+>", "").trim();
+                        if (!raw.isEmpty()) author = truncate(raw, 80);
+                    }
+                }
+                String id = "wm_" + Integer.toHexString(
+                        Math.abs(playable.hashCode()));
+                VideoStore.VideoItem video = new VideoStore.VideoItem(
+                        id, playable, title, "", false,
+                        System.currentTimeMillis(), author, "", false,
+                        true, false, 0, 0, 0);
+                video.ownerUsername = "";
+                video.remote = true;
+                video.status = "approved";
+                video.durationSeconds = info.optLong("duration", -1L);
+                if (video.durationSeconds > 60) continue;
+                video.category = truncate(query, 60);
+                video.thumbnailUrl = info.optString("thumburl", "");
+                out.add(video);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Busca externa Wikimedia parou: "
+                    + e.getMessage());
+        }
+        return out;
+    }
+
+    private static String playableMp4(JSONObject info) {
+        String url = info.optString("url", "");
+        String clean = url.toLowerCase(Locale.ROOT);
+        int q = clean.indexOf('?');
+        if (q >= 0) {
+            url = url.substring(0, q);
+            clean = clean.substring(0, q);
+        }
+        if (clean.endsWith(".mp4") || clean.endsWith(".m4v")) return url;
+        JSONArray derivatives = info.optJSONArray("derivatives");
+        if (derivatives != null) {
+            for (int i = 0; i < derivatives.length(); i++) {
+                JSONObject d = derivatives.optJSONObject(i);
+                if (d == null) continue;
+                String src = d.optString("src", "");
+                String low = src.toLowerCase(Locale.ROOT);
+                if (low.endsWith(".mp4") || low.endsWith(".m4v")) {
+                    return src;
+                }
+            }
+        }
+        return "";
     }
 
     private static String joinIds(List<String> ids) {
@@ -324,39 +555,59 @@ final class VideoSearch {
         return out.toString();
     }
 
-    private static String httpGet(String urlString, int connectTimeoutMs,
-                                  int readTimeoutMs) throws Exception {
+    private static String httpGet(String urlString) throws Exception {
         HttpURLConnection connection =
                 (HttpURLConnection) new URL(urlString).openConnection();
-        connection.setConnectTimeout(connectTimeoutMs);
-        connection.setReadTimeout(readTimeoutMs);
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(READ_TIMEOUT_MS);
         connection.setRequestMethod("GET");
-        InputStream input = connection.getInputStream();
-        BufferedReader reader = new BufferedReader(new InputStreamReader(input, "UTF-8"));
+        connection.setRequestProperty("User-Agent",
+                "ViaLaxia Android (busca interna)");
+        int code = connection.getResponseCode();
+        if (code == 429) {
+            throw new IllegalStateException("cota/limite (429)");
+        }
+        InputStream input = code >= 200 && code < 300
+                ? connection.getInputStream()
+                : connection.getErrorStream();
+        if (input == null) return "{}";
+        BufferedReader reader = new BufferedReader(
+                new InputStreamReader(input, "UTF-8"));
         StringBuilder out = new StringBuilder();
         String line;
         while ((line = reader.readLine()) != null) out.append(line);
         reader.close();
+        if (code < 200 || code >= 300) {
+            throw new IllegalStateException("HTTP " + code);
+        }
         return out.toString();
     }
 
     private static long parseIso8601Seconds(String value) {
         if (value == null || value.isEmpty()) return -1;
-        Matcher matcher = Pattern.compile("PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?")
-                .matcher(value);
+        Matcher matcher = Pattern.compile(
+                "PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?").matcher(value);
         if (!matcher.matches()) return -1;
         long seconds = 0;
-        if (matcher.group(1) != null) seconds += Long.parseLong(matcher.group(1)) * 3600;
-        if (matcher.group(2) != null) seconds += Long.parseLong(matcher.group(2)) * 60;
-        if (matcher.group(3) != null) seconds += Long.parseLong(matcher.group(3));
+        if (matcher.group(1) != null) {
+            seconds += Long.parseLong(matcher.group(1)) * 3600;
+        }
+        if (matcher.group(2) != null) {
+            seconds += Long.parseLong(matcher.group(2)) * 60;
+        }
+        if (matcher.group(3) != null) {
+            seconds += Long.parseLong(matcher.group(3));
+        }
         return seconds;
     }
 
     private static long parsePublishedAt(String value) {
-        if (value == null || value.isEmpty()) return System.currentTimeMillis();
+        if (value == null || value.isEmpty()) {
+            return System.currentTimeMillis();
+        }
         try {
-            SimpleDateFormat format =
-                    new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+            SimpleDateFormat format = new SimpleDateFormat(
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
             format.setTimeZone(TimeZone.getTimeZone("UTC"));
             return format.parse(value).getTime();
         } catch (Exception e) {

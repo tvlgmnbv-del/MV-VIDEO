@@ -1647,12 +1647,31 @@ public class MainActivity extends Activity {
             finish.run();
             return;
         }
+        // 0.47.32: busca em duas pistas — o resultado pode chegar
+        // mais de uma vez (local imediato, depois Firebase e fonte
+        // externa completando). A primeira entrega abre a tela; as
+        // seguintes só completam a lista, sem interromper quem já
+        // está assistindo e sem mexer em mais nada.
+        final boolean[] searchOpened = {false};
         VideoSearch.searchVideos(this, typed, new VideoSearch.Callback() {
             @Override public void onResult(
                     java.util.List<VideoStore.VideoItem> videos) {
-                searchResults = new ArrayList<>(videos);
+                if (!searchOpened[0]) {
+                    searchOpened[0] = true;
+                    searchResults = new ArrayList<>(videos);
+                    showingSearchResults = true;
+                    finish.run();
+                    return;
+                }
+                if (!typed.equals(searchQuery)) return;
+                java.util.Set<String> have = new java.util.HashSet<>();
+                for (VideoStore.VideoItem v : searchResults) {
+                    have.add(v.id);
+                }
+                for (VideoStore.VideoItem v : videos) {
+                    if (have.add(v.id)) searchResults.add(v);
+                }
                 showingSearchResults = true;
-                finish.run();
             }
             @Override public void onError(String message) {
                 showingSearchResults = false;
