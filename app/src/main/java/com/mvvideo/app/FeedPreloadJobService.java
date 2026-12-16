@@ -26,14 +26,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * o feed usa esse cache na hora, sem travar esperando o Firebase.
  *
  * Respeita bateria e rede: só roda com rede e bateria não baixa, de
- * poucas em poucas horas; em rede medida (dados móveis) baixa poucas
- * miniaturas, no Wi-Fi baixa a leva inteira. NÃO baixa centenas de
+ * 2 em 2 horas (0.47.31; janela flexível de 30 min para o Android
+ * agrupar com outras tarefas e economizar bateria); em rede medida
+ * (dados móveis) baixa poucas miniaturas, no Wi-Fi a leva inteira.
+ * É o máximo real sem processo infinito que o sistema mata.
+ * NÃO baixa centenas de
  * vídeos inteiros — só informações e miniaturas leves; os próximos
  * vídeos tocam pela pré-carga que já existe dentro do feed.
  */
 public class FeedPreloadJobService extends JobService {
     private static final int JOB_ID = 47020;
-    private static final long PERIOD_MS = 4L * 60L * 60L * 1000L;
+    private static final long PERIOD_MS = 2L * 60L * 60L * 1000L;
+    private static final long FLEX_MS = 30L * 60L * 1000L;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile boolean stopped;
 
@@ -43,12 +47,15 @@ public class FeedPreloadJobService extends JobService {
             JobScheduler scheduler = (JobScheduler) context
                     .getSystemService(Context.JOB_SCHEDULER_SERVICE);
             if (scheduler == null) return;
-            if (scheduler.getPendingJob(JOB_ID) != null) return;
+            // Reagenda sempre (mesmo ID substitui): garante que
+            // o período novo vale mesmo se uma versão anterior
+            // deixou uma tarefa antiga pendente.
             JobInfo job = new JobInfo.Builder(JOB_ID,
                     new ComponentName(context, FeedPreloadJobService.class))
-                    .setPeriodic(PERIOD_MS)
+                    .setPeriodic(PERIOD_MS, FLEX_MS)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setRequiresBatteryNotLow(true)
+                    .setRequiresStorageNotLow(true)
                     .setPersisted(true)
                     .build();
             scheduler.schedule(job);
@@ -109,7 +116,7 @@ public class FeedPreloadJobService extends JobService {
     // lugar/nome que o feed já usa: ao abrir, aparecem na hora atrás
     // do player, sem tela escura nem espera.
     private void downloadThumbnails(List<VideoStore.VideoItem> videos) {
-        int limit = isMetered() ? 10 : 30;
+        int limit = isMetered() ? 12 : 40;
         File dir = new File(getCacheDir(), "thumbs");
         int done = 0;
         for (VideoStore.VideoItem video : videos) {

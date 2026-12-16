@@ -412,6 +412,17 @@ public class PostVideoActivity extends Activity {
             if (title.trim().isEmpty()) title = "Meu perfil";
         }
         String caption = CleanText.clean(captionInput.getText().toString().trim());
+        // 0.47.31 (moderação): nudez, sem camisa ou sexualização
+        // de menor não publica. Tema sexual com vestimenta
+        // adequada, sem partes íntimas, pode publicar.
+        if (!draft && ModerationStore.containsProhibitedText(
+                title, caption)) {
+            Toast.makeText(this, "Este vídeo viola as regras do "
+                    + "Via Láxia (nudez, sem camisa ou sexualização "
+                    + "de menor) e não pode ser publicado.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         String effects = effectSummary();
         if (!"nenhum".equals(effects)) {
             caption = (caption.isEmpty() ? "" : caption + "\n")

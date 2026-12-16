@@ -189,6 +189,11 @@ public class MainActivity extends Activity {
     private final java.util.LinkedHashMap<String, WebView> youtubePool =
             new java.util.LinkedHashMap<>();
     private String currentYoutubeId = "";
+    // 0.47.31 (velocidade): player reserva já aquecido na
+    // abertura — a primeira WebView do Android é a mais lenta de
+    // criar; aquecendo em paralelo com a leitura do catálogo, o
+    // primeiro vídeo só carrega e toca (~0,5 s em rede boa).
+    private WebView spareYoutubeWebView;
     // 0.47.13: recuperação automática do leitor — tentativa por
     // vídeo (0 = youtube.com, 1 = youtube-nocookie.com) e teto de
     // pulos seguidos para nunca travar numa tela de erro nem pular
@@ -400,7 +405,15 @@ public class MainActivity extends Activity {
         // NÃO pode rodar na tela principal. A tela abre na hora e
         // o catálogo chega por trás, sem travar toque nem swipe.
         show("home");
+        warmUpYoutubePlayer();
         loadFeedCacheInBackground();
+        // 0.47.31: agenda de verdade a tarefa em segundo plano
+        // que mantém catálogo e miniaturas quentes mesmo com o
+        // aplicativo fechado (JobScheduler do Android, com rede
+        // e bateria não baixa; nunca processo infinito). Atraso
+        // curto para não competir com o primeiro vídeo.
+        handler.postDelayed(
+                () -> FeedPreloadJobService.schedule(this), 6000);
         ensureIdentityInBackground();
         refreshRemoteVideos();
         // O resto (sincronização, ouvintes, presença) espera o
@@ -2370,6 +2383,13 @@ public class MainActivity extends Activity {
                 continue;
             }
             if (!video.own && VideoStore.isBlocked(this, video.ownerName)) continue;
+            // 0.47.31 (moderação): removido/bloqueado, denunciado
+            // por este usuário ou termo proibido no título/
+            // descrição nunca aparece no feed nem na busca.
+            if (ModerationStore.shouldHideVideo(this, video.id,
+                    video.status, video.title, video.caption)) {
+                continue;
+            }
             if (!"all".equals(categoryFilter) && !categoryFilter.equals(video.category)) continue;
             if ("following".equals(feedTab) && !video.own
                     && !VideoStore.isFollowing(this, video.ownerName)
@@ -2456,6 +2476,11 @@ public class MainActivity extends Activity {
         if (showingSearchResults) {
             filtered = new ArrayList<>();
             for (VideoStore.VideoItem v : searchResults) {
+                if (ModerationStore.shouldHideVideo(this, v.id,
+                        v.status, v.title, v.caption)) continue;
+                if (!v.own && VideoStore.isBlocked(this, v.ownerName)) {
+                    continue;
+                }
                 if (!v.remote
                         || RemoteVideos.isPlayableFeedUri(v.uri)) {
                     filtered.add(v);
@@ -2775,6 +2800,8 @@ public class MainActivity extends Activity {
                                 : value.replace("\"", "");
                         if ("ok".equals(state)) {
                             currentYoutubePlaying = true;
+                            // Tocando de verdade: para a vibração.
+                            stopEntryVibration();
                             consecutiveYoutubeSkips = 0;
                             consecutiveBrokenSkips = 0;
                             hideFeedThumb();
@@ -2794,7 +2821,7 @@ public class MainActivity extends Activity {
                         long deadline = isSlowNetwork() ? 7000 : 3600;
                         if (!"error".equals(state)
                                 && elapsed < deadline
-                                && ++youtubeLoadingChecks < 14) {
+                                && ++youtubeLoadingChecks < 18) {
                             // Ainda carregando dentro do prazo de
                             // ~4 s: confere de novo rapidinho.
                             watchYoutubePlayer(webView);
@@ -2825,7 +2852,10 @@ public class MainActivity extends Activity {
                             renderFeedItem(feedItems.get(feedIndex));
                         }
                     });
-        }, youtubeLoadingChecks == 0 ? 900 : 700);
+        }, youtubeLoadingChecks == 0 ? 450 : 500);
+        // 0.47.31: primeira conferência em ~0,45 s — detecta o
+        // vídeo tocando, tira a miniatura e manda tocar mais
+        // cedo; prazo total e pulos continuam os mesmos.
     }
 
     // 0.47.18: acabou um vídeo, já joga outro no lugar. Confere
@@ -2928,6 +2958,10 @@ public class MainActivity extends Activity {
         WebView webView = youtubePool.remove(videoId);
         boolean preloaded = webView != null
                 && videoId.equals(String.valueOf(webView.getTag()));
+        if (webView == null && spareYoutubeWebView != null) {
+            webView = spareYoutubeWebView;
+            spareYoutubeWebView = null;
+        }
         if (webView == null) webView = createYoutubeWebView();
         if (webView.getParent() instanceof ViewGroup) {
             ((ViewGroup) webView.getParent()).removeView(webView);
@@ -3000,7 +3034,70 @@ public class MainActivity extends Activity {
                 WebView preloaded = createYoutubeWebView();
                 loadYoutubePlayer(preloaded, preloadId, false);
                 youtubePool.put(preloadId, preloaded);
-            }, (slow ? 1500L : 600L) + slot * 900L);
+            }, (slow ? 1500L : 350L) + slot * 650L);
+            slot++;
+        }
+    }
+
+    // 0.47.31 (velocidade): aquece o motor do player em paralelo
+    // com a leitura do compartimento, para o primeiro vídeo da
+    // abertura não pagar o custo de criar a primeira WebView.
+    private void warmUpYoutubePlayer() {
+        try {
+            if (spareYoutubeWebView == null && youtubePool.isEmpty()) {
+                spareYoutubeWebView = createYoutubeWebView();
+                spareYoutubeWebView.loadUrl("about:blank");
+            }
+        } catch (Exception ignored) {
+            spareYoutubeWebView = null;
+        }
+    }
+
+    // 0.47.31 (perfil oficial rápido): pré-carrega um vídeo do
+    // perfil oficial (pausado, sem som) para o toque reproduzir
+    // em ~0,5-1 s em rede boa. Respeita o teto do pool: sai o
+    // player mais antigo que não é o da tela. No 3G a qualidade
+    // já nasce leve (360p) pela regra da 0.47.29.
+    private void preloadOfficialVideo(String videoId) {
+        if (videoId == null || videoId.isEmpty()
+                || youtubePool.containsKey(videoId)
+                || brokenYoutubeIds.contains(videoId)) return;
+        while (youtubePool.size() >= YOUTUBE_POOL_MAX) {
+            String eldest = null;
+            for (String key : youtubePool.keySet()) {
+                if (!key.equals(currentYoutubeId)) {
+                    eldest = key;
+                    break;
+                }
+            }
+            if (eldest == null) return;
+            destroyYoutubeWebView(youtubePool.remove(eldest));
+        }
+        WebView preloaded = spareYoutubeWebView != null
+                ? spareYoutubeWebView : createYoutubeWebView();
+        spareYoutubeWebView = null;
+        loadYoutubePlayer(preloaded, videoId, false);
+        youtubePool.put(videoId, preloaded);
+    }
+
+    // Pré-carga escalonada dos primeiros vídeos visíveis da
+    // grade oficial: um player por vez, com respiro (sem ANR e
+    // sem roubar a rede das miniaturas). No 3G, só o primeiro.
+    private void preloadOfficialVideos(int from) {
+        int count = isSlowNetwork() ? 1 : 4;
+        int slot = 0;
+        for (int i = from; i < officialVideos.size()
+                && slot < count; i++) {
+            VideoStore.VideoItem video = officialVideos.get(i);
+            if (!isYoutubeEmbed(video.uri)) continue;
+            String id = youtubeEmbedId(video.uri);
+            if (id.isEmpty() || youtubePool.containsKey(id)
+                    || brokenYoutubeIds.contains(id)) continue;
+            final String preloadId = id;
+            handler.postDelayed(() -> {
+                if (!"official_profile".equals(section)) return;
+                preloadOfficialVideo(preloadId);
+            }, 300L + slot * 650L);
             slot++;
         }
     }
@@ -3136,9 +3233,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    // 0.47.26 (nitidez): ao encaixar a miniatura na tela, usa
-    // filtragem de verdade na escala (sem serrilhado nem borrão
-    // extra). Custo zero: é o desenho normal do Android.
+    // 0.47.26 (nitidez) + 0.47.31 (natural e limpa): ao encaixar
+    // a miniatura na tela, usa filtragem de verdade na escala
+    // (sem serrilhado nem borrão extra) e NENHUM filtro de cor,
+    // contraste ou sharpen artificial — a imagem fica como o
+    // olho vê, na resolução certa da tela e da rede (0.47.29).
+    // Custo zero: é o desenho normal do Android.
     private void setSharpBitmap(ImageView image, Bitmap bitmap) {
         image.setImageBitmap(bitmap);
         if (image.getDrawable()
@@ -3240,8 +3340,8 @@ public class MainActivity extends Activity {
             if (entryVibrator == null || !entryVibrator.hasVibrator()) {
                 return;
             }
-            // Vibração forte e contínua, repetindo até o primeiro
-            // vídeo aparecer (renderFeedItem chama stopEntryVibration).
+            // Vibração forte repicando do toque no ícone até o
+            // primeiro vídeo começar a reproduzir de verdade.
             long[] pattern = {0, 700, 120, 700, 120, 700, 120};
             if (android.os.Build.VERSION.SDK_INT >= 26) {
                 int[] amplitudes = {0, 255, 0, 255, 0, 255, 0};
@@ -3265,13 +3365,24 @@ public class MainActivity extends Activity {
     }
 
     private void renderFeedItem(VideoStore.VideoItem video) {
-        // Primeiro vídeo apareceu: para a vibração de entrada.
-        stopEntryVibration();
+        // 0.47.31: a vibração forte de entrada só para quando o
+        // vídeo está TOCANDO de verdade (vigia do player ou
+        // primeiro frame do vídeo direto), não só ao aparecer a
+        // miniatura. Trava de segurança de 10 s continua valendo.
         // 0.47.23: item do servidor sem URL reproduzível nunca
         // é exibido — pula direto para o próximo.
         if (video.remote
                 && !RemoteVideos.isPlayableFeedUri(video.uri)) {
             handler.post(this::skipBrokenFeedVideo);
+            return;
+        }
+        // 0.47.31 (moderação): vídeo removido/bloqueado/
+        // denunciado nunca é exibido, venha de qualquer lista.
+        if (ModerationStore.shouldHideVideo(this, video.id,
+                video.status, video.title, video.caption)) {
+            handler.post(() -> {
+                if (!advanceFeed(1)) loadNextFeedPage();
+            });
             return;
         }
         // 0.47.27: já falhou nesta sessão? Nem mostra: pula
@@ -3350,6 +3461,7 @@ public class MainActivity extends Activity {
                     handler.postDelayed(() -> {
                         if (currentVideoView == videoView
                                 && videoView.isPlaying()) {
+                            stopEntryVibration();
                             hideFeedThumb();
                         }
                     }, 350);
@@ -3369,6 +3481,7 @@ public class MainActivity extends Activity {
                         .MEDIA_INFO_VIDEO_RENDERING_START
                         && currentVideoView == videoView) {
                     consecutiveBrokenSkips = 0;
+                    stopEntryVibration();
                     hideFeedThumb();
                 }
                 return false;
@@ -3654,15 +3767,21 @@ public class MainActivity extends Activity {
         }
 
         GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            // 0.47.18: sensibilidade boa — deslize curto já troca
-            // o vídeo, sem precisar arrastar a tela inteira. Para
-            // cima é outro vídeo; para baixo, o anterior.
+            // 0.47.31 (sensibilidade): passou o dedo levemente
+            // para cima, a tela já empurra o vídeo e vem o
+            // próximo; para baixo volta o anterior. Limiar bem
+            // pequeno (18dp) com dominância vertical, para não
+            // confundir com toque de pausar nem com movimento
+            // de lado. Comentários/grade têm rolagem própria e
+            // não passam por este gesto.
             private float scrollAcc;
+            private float scrollAccX;
             private boolean scrollDone;
 
             @Override
             public boolean onDown(MotionEvent e) {
                 scrollAcc = 0;
+                scrollAccX = 0;
                 scrollDone = false;
                 return true;
             }
@@ -3672,7 +3791,10 @@ public class MainActivity extends Activity {
                     float distanceX, float distanceY) {
                 if (scrollDone) return true;
                 scrollAcc += distanceY;
-                if (Math.abs(scrollAcc) < dp(48)) return true;
+                scrollAccX += distanceX;
+                if (Math.abs(scrollAcc) < dp(18)) return true;
+                if (Math.abs(scrollAcc)
+                        < Math.abs(scrollAccX) * 1.2f) return true;
                 scrollDone = true;
                 if (scrollAcc > 0) {
                     if (!advanceFeed(1)) {
@@ -3688,8 +3810,10 @@ public class MainActivity extends Activity {
             public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
                 if (scrollDone || e1 == null || e2 == null) return false;
                 float dy = e2.getY() - e1.getY();
-                if (Math.abs(dy) < dp(36)
-                        && Math.abs(velocityY) < 500) return false;
+                float dx = e2.getX() - e1.getX();
+                if (Math.abs(dy) < Math.abs(dx) * 1.2f) return false;
+                if (Math.abs(dy) < dp(14)
+                        && Math.abs(velocityY) < 250) return false;
                 if (dy < 0) {
                     if (!advanceFeed(1)) {
                         Toast.makeText(MainActivity.this, "Você viu todos os vídeos desta lista. Troque de categoria para ver mais.", Toast.LENGTH_SHORT).show();
@@ -4063,6 +4187,14 @@ public class MainActivity extends Activity {
         label.setShadowLayer(7, 0, 1, Color.BLACK);
         box.addView(label);
         box.setOnClickListener(v -> showComments(video));
+        // 0.47.31: segurar os três pontinhos denuncia o vídeo —
+        // ele some na hora para quem denunciou (moderação).
+        box.setOnLongClickListener(v -> {
+            if (!video.own) {
+                showReportDialog("video", video.ownerName, video);
+            }
+            return true;
+        });
         return box;
     }
 
@@ -6269,6 +6401,16 @@ public class MainActivity extends Activity {
                         if (v.uri == null || v.uri.isEmpty()) continue;
                         if (v.filePending) continue;
                         if (v.durationSeconds > 60) continue;
+                        // 0.47.31 (moderação): removido/bloqueado,
+                        // denunciado ou termo proibido fora do
+                        // perfil oficial também.
+                        if (ModerationStore.shouldHideVideo(
+                                MainActivity.this, v.id, v.status,
+                                v.title, v.caption)) continue;
+                        if (!v.own && VideoStore.isBlocked(
+                                MainActivity.this, v.ownerName)) {
+                            continue;
+                        }
                         officialVideos.add(v);
                     }
                     if ("official_profile".equals(section)) {
@@ -6404,6 +6546,9 @@ public class MainActivity extends Activity {
             }
         }
         officialShown = to;
+        // 0.47.31: os primeiros vídeos desta página já ficam
+        // pré-carregados para o toque tocar em ~0,5-1 s.
+        preloadOfficialVideos(from);
         if (officialShown < officialVideos.size()) {
             Button more = button("Mostrar mais vídeos ("
                     + officialShown + " de " + officialVideos.size()
@@ -6443,7 +6588,35 @@ public class MainActivity extends Activity {
                 setSharpBitmap(image, cached);
             } else {
                 new Thread(() -> {
-                    Bitmap bitmap = downloadBitmap(thumbUrl);
+                    // 0.47.31: miniatura da grade guardada no
+                    // aparelho — reabrir o perfil oficial mostra
+                    // as fotos na hora e a rede fica livre para
+                    // pré-carregar os vídeos.
+                    java.io.File gridFile = new java.io.File(
+                            new java.io.File(getCacheDir(), "thumbs"),
+                            Math.abs(thumbUrl.hashCode())
+                                    + "_grid.jpg");
+                    Bitmap bitmap = null;
+                    if (gridFile.isFile() && gridFile.length() > 0) {
+                        bitmap = android.graphics.BitmapFactory
+                                .decodeFile(
+                                        gridFile.getAbsolutePath());
+                    }
+                    if (bitmap == null) {
+                        bitmap = downloadBitmap(thumbUrl);
+                        if (bitmap != null) {
+                            try {
+                                gridFile.getParentFile().mkdirs();
+                                java.io.FileOutputStream out =
+                                        new java.io.FileOutputStream(
+                                                gridFile);
+                                bitmap.compress(
+                                        Bitmap.CompressFormat.JPEG,
+                                        92, out);
+                                out.close();
+                            } catch (Exception ignored) { }
+                        }
+                    }
                     if (bitmap == null) return;
                     synchronized (thumbCache) {
                         thumbCache.put(thumbUrl, bitmap);
@@ -6452,7 +6625,9 @@ public class MainActivity extends Activity {
                                     thumbCache.keySet().iterator().next());
                         }
                     }
-                    runOnUiThread(() -> setSharpBitmap(image, bitmap));
+                    final Bitmap shownBitmap = bitmap;
+                    runOnUiThread(
+                            () -> setSharpBitmap(image, shownBitmap));
                 }).start();
             }
         } else if (video.uri != null && !video.uri.isEmpty()) {
@@ -6479,6 +6654,17 @@ public class MainActivity extends Activity {
         // Tocar abre em tela cheia igual ao feed: curtir, comentar,
         // compartilhar, baixar e deslizar para o próximo oficial.
         // Voltar retorna ao perfil oficial. Sem edição nem apagar.
+        // 0.47.31: ao encostar o dedo, este vídeo já começa a
+        // pré-carregar — quando o toque completa, ele toca em
+        // ~0,5-1 s em rede boa (miniatura visível até lá).
+        frame.setOnTouchListener((v, event) -> {
+            if (event.getAction()
+                    == android.view.MotionEvent.ACTION_DOWN
+                    && isYoutubeEmbed(video.uri)) {
+                preloadOfficialVideo(youtubeEmbedId(video.uri));
+            }
+            return false;
+        });
         frame.setOnClickListener(v -> {
             VideoStore.addView(this, video);
             feedItems = new ArrayList<>(officialVideos);
@@ -7227,7 +7413,15 @@ public class MainActivity extends Activity {
     }
 
     private void showReportDialog(String targetType, String targetName) {
-        String[] reasons = {"Sem camisa mostrando o tórax", "Dança sexual ou conteúdo adulto", "Nudez ou conteúdo sexual", "Live com exposição do corpo", "Conteúdo impróprio", "Golpe ou spam", "Assédio ou ameaça",
+        showReportDialog(targetType, targetName, null);
+    }
+
+    // 0.47.31 (moderação): denunciar um vídeo esconde ele na
+    // hora para quem denunciou e marca para revisão/remoção;
+    // motivo proibido também bloqueia o autor neste aparelho.
+    private void showReportDialog(String targetType, String targetName,
+                                  VideoStore.VideoItem reportedVideo) {
+        String[] reasons = {"Sem camisa mostrando o tórax", "Nudez ou partes íntimas", "Sexualização de menor", "Live com exposição do corpo", "Conteúdo impróprio", "Golpe ou spam", "Assédio ou ameaça",
                 "Vídeo de outra pessoa", "Outro motivo"};
         new AlertDialog.Builder(this)
                 .setTitle("Denunciar " + targetName)
@@ -7238,7 +7432,7 @@ public class MainActivity extends Activity {
                     details.setMinLines(2);
                     new AlertDialog.Builder(this)
                             .setTitle(reasons[which])
-                            .setMessage("Conteúdo proibido (sem camisa mostrando o tórax, dança sexual ou conteúdo adulto) é removido e bloqueado imediatamente pela moderação, sem explicação, conforme a política. Ao enviar, os vídeos desta pessoa somem do seu feed na hora e a denúncia vai para a moderação.")
+                            .setMessage("Nudez, vídeo sem camisa mostrando o tórax ou qualquer sexualização de menor é removido e bloqueado imediatamente pela moderação. Tema sexual com vestimenta adequada, sem mostrar partes íntimas, é permitido. Ao enviar, o vídeo some do seu feed na hora e a denúncia vai para a moderação.")
                             .setView(details)
                             .setPositiveButton("Enviar denúncia", (d, w) -> {
                                 VideoStore.addReport(this, targetType, targetName,
@@ -7249,11 +7443,24 @@ public class MainActivity extends Activity {
                                         reasons[which], details.getText().toString());
                                 ModerationStore.recordReport(this, targetType, targetName, reasons[which]);
                                 String reason = reasons[which];
+                                // Regra final do Marco: tema sexual
+                                // com vestimenta adequada pode;
+                                // nudez, sem camisa/tórax, exposição
+                                // de partes íntimas e sexualização
+                                // de menor, nunca.
                                 boolean prohibited = reason.contains("tórax")
-                                        || reason.contains("sexual")
-                                        || reason.contains("adulto")
-                                        || reason.contains("exposição");
-                                if (prohibited && "profile".equals(targetType)) {
+                                        || reason.contains("exposição")
+                                        || reason.contains("Nudez")
+                                        || reason.contains("menor");
+                                if (reportedVideo != null) {
+                                    ModerationStore.hideReportedVideo(
+                                            this, reportedVideo.id);
+                                    feedItems.remove(reportedVideo);
+                                    officialVideos.remove(reportedVideo);
+                                    searchResults.remove(reportedVideo);
+                                }
+                                if (prohibited && ("profile".equals(targetType)
+                                        || reportedVideo != null)) {
                                     // Remoção imediata neste aparelho: vídeos da
                                     // pessoa somem do feed; a moderação remove e
                                     // pune no servidor pela denúncia enviada.
@@ -7261,6 +7468,12 @@ public class MainActivity extends Activity {
                                     Toast.makeText(this, "Conteúdo bloqueado e removido "
                                             + "do seu feed. Denúncia enviada para a "
                                             + "moderação remover e punir.",
+                                            Toast.LENGTH_LONG).show();
+                                    show("home");
+                                } else if (reportedVideo != null) {
+                                    Toast.makeText(this, "Vídeo escondido para você "
+                                            + "e denúncia enviada para a moderação "
+                                            + "revisar e remover.",
                                             Toast.LENGTH_LONG).show();
                                     show("home");
                                 } else {

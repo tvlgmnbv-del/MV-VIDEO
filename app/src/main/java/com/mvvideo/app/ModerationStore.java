@@ -154,9 +154,9 @@ final class ModerationStore {
                 "Advertência de moderação (" + total + " de " + MAX_WARNINGS_BEFORE_BAN + "): "
                         + reason + ". Persistir pode banir a conta.");
         String r = reason == null ? "" : reason.toLowerCase(Locale.ROOT);
-        if (r.contains("sexual") || r.contains("nudez") || r.contains("exposi")
+        if (r.contains("nudez") || r.contains("exposi")
                 || r.contains("sem camisa") || r.contains("torax")
-                || r.contains("tórax") || r.contains("adulto")) {
+                || r.contains("tórax") || r.contains("menor")) {
             suspendSevenDays(context, reason);
             requireCommitment(context);
         }
@@ -255,5 +255,93 @@ final class ModerationStore {
                 .putString("moderation_last_report",
                         targetType + ": " + targetName + " — " + reason)
                 .apply();
+    }
+
+    // 0.47.31 (moderação com autonomia): filtro de texto na
+    // publicação e na exibição. Honestidade: sem servidor de IA
+    // de imagem (Functions/Blaze adiados), detecção automática
+    // perfeita de imagem não existe — o que funciona de verdade
+    // é este filtro de termos + denúncia que esconde na hora +
+    // lista de bloqueio + status removido/bloqueado nunca exibido.
+    // Regra final do Marco: tema sexual com vestimenta
+    // adequada, sem mostrar partes íntimas, PODE. Proibido é
+    // nudez, vídeo sem camisa e qualquer sexualização de menor
+    // (proibição absoluta, remoção imediata).
+    private static final String[] PROHIBITED_TERMS = {
+            "nudez", "nudes", "pelada", "pelado", "sem roupa",
+            "sem camisa", "torax", "partes intimas",
+            "pornografia", "porno", "striptease", "strip tease",
+            "pedofilia", "abuso infantil", "sexualizacao de menor",
+            "menor sexualizada", "menor sexualizado",
+            "crianca sexualizada", "crianca sexualizado"
+    };
+
+    private static String normalizeText(String text) {
+        if (text == null) return "";
+        String lowered = text.toLowerCase(Locale.ROOT);
+        return java.text.Normalizer.normalize(lowered,
+                        java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "");
+    }
+
+    /** Título/descrição com termo proibido não publica nem aparece. */
+    static boolean containsProhibitedText(String... texts) {
+        StringBuilder joined = new StringBuilder();
+        if (texts != null) {
+            for (String text : texts) {
+                joined.append(' ').append(normalizeText(text));
+            }
+        }
+        String haystack = joined.toString();
+        for (String term : PROHIBITED_TERMS) {
+            if (haystack.contains(term)) return true;
+        }
+        return false;
+    }
+
+    /** Status de remoção/bloqueio da moderação: nunca exibir. */
+    static boolean isRemovedStatus(String status) {
+        if (status == null) return false;
+        String s = normalizeText(status);
+        return s.contains("removed") || s.contains("removido")
+                || s.contains("blocked") || s.contains("bloqueado")
+                || s.contains("banned") || s.contains("banido")
+                || s.contains("rejected") || s.contains("rejeitado")
+                || s.contains("hidden") || s.contains("oculto");
+    }
+
+    /** Denúncia esconde o vídeo na hora para quem denunciou. */
+    static void hideReportedVideo(Context context, String videoId) {
+        if (videoId == null || videoId.isEmpty()) return;
+        java.util.Set<String> hidden = new java.util.HashSet<>(
+                VideoStore.prefs(context).getStringSet(
+                        "moderation_hidden_videos",
+                        new java.util.HashSet<>()));
+        hidden.add(videoId);
+        VideoStore.prefs(context).edit()
+                .putStringSet("moderation_hidden_videos", hidden)
+                .apply();
+    }
+
+    static boolean isHiddenReportedVideo(Context context,
+                                         String videoId) {
+        if (videoId == null || videoId.isEmpty()) return false;
+        return VideoStore.prefs(context)
+                .getStringSet("moderation_hidden_videos",
+                        new java.util.HashSet<>())
+                .contains(videoId);
+    }
+
+    /**
+     * Vídeo que não pode aparecer no feed, no perfil oficial nem
+     * na busca: removido/bloqueado pela moderação, denunciado por
+     * este usuário, ou com termo proibido no título/descrição.
+     */
+    static boolean shouldHideVideo(Context context, String videoId,
+                                   String status, String title,
+                                   String caption) {
+        return isRemovedStatus(status)
+                || isHiddenReportedVideo(context, videoId)
+                || containsProhibitedText(title, caption);
     }
 }
