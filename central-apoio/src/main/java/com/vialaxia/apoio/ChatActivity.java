@@ -38,6 +38,7 @@ public class ChatActivity extends Activity {
             String n = getIntent().getStringExtra("userName");
             if (n != null && !n.isEmpty()) userName = n;
             build();
+            Ui.immersive(this);
             refresh();
         } catch (Throwable t) {
             ApoioApp.saveError(this, t);
@@ -53,7 +54,9 @@ public class ChatActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         Ui.bg(root);
         root.setPadding(0, 36, 0, 24);
-        Ui.insets(root);
+        // Folga extra bem visivel: barra de digitar totalmente acima
+        // dos comandos do celular, tambem com o teclado aberto.
+        Ui.insets(root, 96);
         setContentView(root);
 
         TextView titulo = Ui.label(this, userName, 24, Color.WHITE);
@@ -93,12 +96,23 @@ public class ChatActivity extends Activity {
             ViewGroup.LayoutParams.WRAP_CONTENT);
         ep.setMargins(16, 0, 0, 0);
         bottom.addView(enviar, ep);
-        root.addView(bottom);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.setMargins(0, 0, 0, Math.round(14
+            * getResources().getDisplayMetrics().density));
+        root.addView(bottom, bp);
     }
 
     @Override protected void onResume() {
         super.onResume();
+        Ui.immersive(this);
         if (ApoioApp.unlocked) refresh();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) Ui.immersive(this);
     }
 
     private void refresh() {
