@@ -1558,6 +1558,20 @@ public class MainActivity extends Activity {
     }
 
     private void runSearch(String typed) {
+        // 0.47.30: perfil oficial não fica escondido — buscar
+        // "Via Láxia" (com ou sem acento) ou @vialaxia.oficial
+        // abre direto a conta oficial, igual a um usuário comum.
+        String normalized = typed == null ? "" : typed.toLowerCase(Locale.ROOT)
+                .replace("á", "a").replace("à", "a").replace("ã", "a")
+                .replace("@", "").trim();
+        if (normalized.equals("via laxia") || normalized.equals("vialaxia")
+                || normalized.equals("vialaxia.oficial")
+                || normalized.equals("via laxia oficial")
+                || normalized.equals("conta oficial via laxia")) {
+            pauseCurrentVideo();
+            show("official_profile");
+            return;
+        }
         String linked = PublicProfileSearch.extractUsername(typed);
         boolean looksLikeProfile = typed.toLowerCase(Locale.ROOT)
                 .contains("vialaxia://") || typed.toLowerCase(Locale.ROOT)
@@ -6159,7 +6173,7 @@ public class MainActivity extends Activity {
     }
 
 
-    // ---- 0.47.28: Perfil oficial Via Láxia (somente leitura) ----
+    // ---- 0.47.28/0.47.30: Perfil oficial Via Láxia (somente leitura) ----
     // Vitrine oficial com os vídeos tocáveis do compartimento
     // embutido (1.885) + os que já estão no aparelho/Firebase.
     // Usuário entra, vê, toca, curte, comenta, baixa e
@@ -6187,36 +6201,46 @@ public class MainActivity extends Activity {
         top.addView(topName);
         content.addView(top);
 
+        // 0.47.30 (pedido do Marco): perfil igual ao de qualquer
+        // usuário — foto do aplicativo redonda no centro, nome
+        // logo abaixo, "Conta oficial" em seguida e @/bio
+        // centralizados, sem ficar escondido.
         LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, dp(10), 0, dp(6));
-        // Logo do app: quadrado vermelho "LÁXIA vídeos".
-        TextView logo = text("LÁXIA\nvídeos", "#000000", 20, true);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setGravity(Gravity.CENTER_HORIZONTAL);
+        header.setPadding(0, dp(14), 0, dp(6));
+        FrameLayout photoFrame = new FrameLayout(this);
+        photoFrame.setLayoutParams(new LinearLayout.LayoutParams(dp(132), dp(132)));
+        TextView logo = text("LÁXIA\nvídeos", "#000000", 24, true);
         logo.setGravity(Gravity.CENTER);
         GradientDrawable logoBg = new GradientDrawable();
+        logoBg.setShape(GradientDrawable.OVAL);
         logoBg.setColor(Color.rgb(230, 0, 0));
-        logoBg.setCornerRadius(dp(24));
         logo.setBackground(logoBg);
-        logo.setLayoutParams(new LinearLayout.LayoutParams(dp(118), dp(118)));
-        header.addView(logo);
-        LinearLayout idBox = new LinearLayout(this);
-        idBox.setOrientation(LinearLayout.VERTICAL);
-        idBox.setPadding(dp(14), 0, 0, 0);
-        idBox.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        idBox.addView(text("Via Láxia ✓", "#FFFFFF", 22, true));
-        TextView handle = text("@vialaxia.oficial · Perfil oficial",
-                "#CFCFD8", 16, false);
+        photoFrame.addView(logo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        kwaiPhotoRing(photoFrame);
+        header.addView(photoFrame);
+        TextView officialName = text("Via Láxia ✓", "#FFFFFF", 26, true);
+        officialName.setGravity(Gravity.CENTER);
+        officialName.setPadding(0, dp(12), 0, 0);
+        header.addView(officialName);
+        TextView officialLabel = text("Conta oficial", "#FFC800", 18, true);
+        officialLabel.setGravity(Gravity.CENTER);
+        officialLabel.setPadding(0, dp(2), 0, 0);
+        header.addView(officialLabel);
+        TextView handle = text("@vialaxia.oficial", "#CFCFD8", 16, false);
+        handle.setGravity(Gravity.CENTER);
         handle.setPadding(0, dp(2), 0, 0);
-        idBox.addView(handle);
+        header.addView(handle);
         TextView bio = text("Aqui você brilha e tem toda a atenção "
-                + "do mundo ✨ Toque num vídeo para assistir, curtir, "
-                + "comentar e baixar. Perfil somente leitura.",
+                + "do mundo ✨ Todos os vídeos publicados no aplicativo, "
+                + "para todo mundo assistir, curtir, comentar e baixar.",
                 "#FFFFFF", 16, false);
-        bio.setPadding(0, dp(6), 0, 0);
-        idBox.addView(bio);
-        header.addView(idBox);
+        bio.setGravity(Gravity.CENTER);
+        bio.setPadding(dp(18), dp(8), dp(18), 0);
+        header.addView(bio);
         content.addView(header);
 
         if (officialVideos.isEmpty() && !officialLoading) {
@@ -6280,7 +6304,77 @@ public class MainActivity extends Activity {
                 "Curtidas"));
         content.addView(stats);
 
-        addSectionTitle("Vídeos oficiais");
+        // Botões iguais aos de um perfil comum: Seguir (guardado
+        // no aparelho) e Compartilhar perfil. Sem Editar perfil:
+        // somente leitura, ninguém altera a conta oficial.
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(0, dp(14), 0, dp(8));
+        boolean followingOfficial = VideoStore.isFollowing(
+                this, "@vialaxia.oficial");
+        Button follow = profileButton(
+                followingOfficial ? "Seguindo" : "Seguir");
+        if (!followingOfficial) {
+            follow.setBackgroundResource(R.drawable.bg_button_red);
+        }
+        follow.setOnClickListener(v -> {
+            boolean next = !VideoStore.isFollowing(
+                    this, "@vialaxia.oficial");
+            VideoStore.setFollowing(this, "@vialaxia.oficial", next);
+            VideoStore.setFollowing(this, "Via Láxia", next);
+            Toast.makeText(this, next
+                    ? "Você está seguindo a conta oficial do Via Láxia ⭐"
+                    : "Você deixou de seguir a conta oficial.",
+                    Toast.LENGTH_SHORT).show();
+            content.removeAllViews();
+            showOfficialProfile();
+        });
+        buttons.addView(follow);
+        Button shareOfficial = profileButton("Compartilhar perfil");
+        shareOfficial.setOnClickListener(v -> shareProfile(
+                "Via Láxia", "@vialaxia.oficial",
+                "Conta oficial do Via Láxia — aqui você brilha e tem "
+                        + "toda a atenção do mundo ✨"));
+        buttons.addView(shareOfficial);
+        content.addView(buttons);
+
+        // Abas iguais às do perfil comum; na conta oficial tudo é
+        // público, então Publicações mostra todos os vídeos e as
+        // outras abas explicam sem esconder nada.
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(0, dp(12), 0, dp(2));
+        String[] tabLabels = {"▦ Publicações", "🔒 Privado",
+                "♡ Curtidos", "🔖 Salvos"};
+        for (int i = 0; i < tabLabels.length; i++) {
+            LinearLayout tabBox = new LinearLayout(this);
+            tabBox.setOrientation(LinearLayout.VERTICAL);
+            tabBox.setGravity(Gravity.CENTER);
+            tabBox.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            TextView tabLabel = text(tabLabels[i],
+                    i == 0 ? "#FFFFFF" : "#8E8E99", 16, i == 0);
+            tabLabel.setGravity(Gravity.CENTER);
+            tabLabel.setPadding(0, dp(10), 0, dp(8));
+            tabBox.addView(tabLabel);
+            View underline = new View(this);
+            underline.setBackgroundColor(i == 0
+                    ? Color.parseColor("#FF5722") : Color.TRANSPARENT);
+            underline.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
+            tabBox.addView(underline);
+            if (i > 0) {
+                final String label = tabLabels[i];
+                tabBox.setOnClickListener(v -> Toast.makeText(this,
+                        label + ": na conta oficial todos os vídeos são "
+                                + "públicos e ficam em Publicações ⭐",
+                        Toast.LENGTH_SHORT).show());
+            }
+            tabs.addView(tabBox);
+        }
+        content.addView(tabs);
+
+        addSectionTitle("Todos os vídeos publicados");
         officialShown = 0;
         appendOfficialPage();
     }
