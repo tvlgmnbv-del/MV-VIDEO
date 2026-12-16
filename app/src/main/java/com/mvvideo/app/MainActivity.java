@@ -182,17 +182,6 @@ public class MainActivity extends Activity {
     private boolean showingSearchResults = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
-    // Abertura 0.47.3: mensagem dourada piscando por 5 segundos antes
-    // dos vídeos. Só na abertura fria; ao recriar a tela, não mostra
-    // de novo. O feed só começa quando a mensagem some.
-    private View splashOverlay;
-    private TextView splashMessageView;
-    private ObjectAnimator splashBlinkAnimator;
-    private boolean splashActive = false;
-    private static final long SPLASH_DURATION_MS = 5000;
-    private final Runnable splashHideRunnable = new Runnable() {
-        @Override public void run() { hideOpeningSplash(); }
-    };
     private Runnable gameTicker;
     private int gameScore;
     private int gameSeconds;
@@ -278,10 +267,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-        // Abertura 0.47.3: mensagem dourada piscando por 5 segundos
-        // antes dos vídeos. Só na abertura fria; ao girar ou recriar
-        // a tela, não mostra de novo.
-        if (savedInstanceState == null) startOpeningSplash();
+        // Sem abertura (pedido do Marco): clicou no aplicativo,
+        // entrou e já começa a mostrar os vídeos direto.
         ChristmasBorderLightsView.install(this);
         applySafeAreasAndResponsiveLayout();
         feedContainer = findViewById(R.id.feed_container);
@@ -359,9 +346,7 @@ public class MainActivity extends Activity {
         watchConnectivity();
         // Baixou, abriu, já vê os vídeos: sem login no início. A
         // identidade segura é criada por trás, sem travar a entrada.
-        // Com a abertura 0.47.3, o feed só aparece quando a mensagem
-        // dourada some, depois de 5 segundos.
-        if (!splashActive) show("home");
+        show("home");
         ensureIdentityInBackground();
         autoSyncProfile(false);
         refreshRemoteVideos();
@@ -383,34 +368,6 @@ public class MainActivity extends Activity {
         scheduleHourlyViaLaxia();
     }
 
-    // Abertura 0.47.3: tela preta com a mensagem dourada apagando e
-    // acendendo por 5 segundos. O feed só começa quando ela some, para
-    // nenhum vídeo tocar por trás da mensagem. Um link aberto durante
-    // a abertura (perfil ou e-mail) some com ela na hora.
-    private void startOpeningSplash() {
-        splashOverlay = findViewById(R.id.splash_overlay);
-        splashMessageView = findViewById(R.id.splash_message);
-        if (splashOverlay == null || splashMessageView == null) return;
-        splashOverlay.setVisibility(View.VISIBLE);
-        splashActive = true;
-        splashBlinkAnimator = ObjectAnimator.ofFloat(
-                splashMessageView, "alpha", 1f, 0.15f, 1f);
-        splashBlinkAnimator.setDuration(1200);
-        splashBlinkAnimator.setRepeatCount(ValueAnimator.INFINITE);
-        splashBlinkAnimator.start();
-        handler.postDelayed(splashHideRunnable, SPLASH_DURATION_MS);
-    }
-
-    private void hideOpeningSplash() {
-        if (!splashActive) return;
-        splashActive = false;
-        handler.removeCallbacks(splashHideRunnable);
-        if (splashBlinkAnimator != null) splashBlinkAnimator.cancel();
-        if (splashOverlay != null) splashOverlay.setVisibility(View.GONE);
-        // Só volta para os vídeos se nada mais já tiver levado a tela
-        // para outro lugar durante a abertura (ex.: link de e-mail).
-        if ("home".equals(section)) show("home");
-    }
 
 
     // Telas grandes e pequenas, sem sobrepor relógio/bateria em cima
@@ -558,10 +515,7 @@ public class MainActivity extends Activity {
         setIntent(intent);
         handleProfileIntent(intent);
         handleEmailLinkIntent(intent);
-        // Se a abertura ainda estiver na tela, some com ela e vá
-        // para os vídeos; senão, vá direto.
-        if (splashActive) hideOpeningSplash();
-        else show("home");
+        show("home");
     }
 
     // Link de entrada recebido por e-mail: confirma o e-mail, sem senha
@@ -619,7 +573,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (feedContainer != null && !splashActive && !"game".equals(section)) show(section);
+        if (feedContainer != null && !"game".equals(section)) show(section);
         if (AccountSync.isSignedIn()) {
             AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
         }
@@ -696,7 +650,6 @@ public class MainActivity extends Activity {
         for (ListenerRegistration registration : commentsListeners) registration.remove();
         commentsListeners.clear();
         stopLocalPlayer();
-        if (splashBlinkAnimator != null) splashBlinkAnimator.cancel();
         if (diamondBilling != null) diamondBilling.end();
         if (diamondWalletListener != null) diamondWalletListener.remove();
         if (supportChatListener != null) supportChatListener.remove();
