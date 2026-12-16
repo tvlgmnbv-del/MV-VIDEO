@@ -1366,7 +1366,7 @@ public class MainActivity extends Activity {
         feedIndex = 0;
         updateTopTabs();
         if ("live".equals(tab)) {
-            showSimpleFeedMessage("Live", "Nenhuma live real agora neste teste local.\n\nRequisitos da live: 250 seguidores, cerca de 7.800 curtidas e nenhuma denúncia. Cumprindo, live aprovada: toque no + e escolha Fazer live.");
+            showSimpleFeedMessage("Live", "Nenhuma live agora. Toque no + e escolha Fazer live.");
             return;
         }
         if ("shop".equals(tab)) {

@@ -58,7 +58,7 @@
                 android:layout_weight="1"
                 android:layout_marginEnd="6dp"
                 android:background="@drawable/bg_live_green"
-                android:text="👤＋ Convidar Participantes"
+                android:text="👤＋ Convidar para live"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
@@ -90,38 +90,41 @@
 
         <TextView
             android:id="@+id/live_status"
+            android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="Live local de teste. Quando ligar o servidor, outras pessoas poderão assistir."
+            android:text=""
             android:textColor="#FFFFFF"
             android:textSize="17sp"
             android:textStyle="bold" />
 
-        <ImageView
-            android:id="@+id/live_cover"
+        <!-- Espaço pronto para a foto que o Marco vai mandar (vazio,
+             sem foto de outra pessoa). -->
+        <FrameLayout
+            android:id="@+id/live_photo_space"
             android:layout_width="match_parent"
             android:layout_height="150dp"
-            android:layout_marginTop="14dp"
-            android:contentDescription="Capa do Via Láxia com câmera comprida de lado"
-            android:scaleType="fitCenter" />
+            android:layout_marginTop="14dp" />
 
         <TextView
             android:id="@+id/live_followers"
+            android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="Conferindo seus seguidores..."
+            android:text=""
             android:textColor="#FFFFFF"
             android:textSize="16sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/live_viewers"
+            android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="0 assistindo neste teste"
+            android:text=""
             android:textColor="#FFFFFF"
             android:textSize="15sp" />
     </LinearLayout>
@@ -132,69 +135,6 @@
         android:layout_gravity="bottom"
         android:orientation="vertical"
         android:padding="18dp">
-
-        <TextView
-            android:id="@+id/live_comments"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="💬 Só comenta quem segue quem está transmitindo. Siga para comentar e participar da live!"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="horizontal">
-
-            <EditText
-                android:id="@+id/live_comment_input"
-                android:layout_width="0dp"
-                android:layout_height="52dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_input"
-                android:hint="Comentar na live"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
-                android:singleLine="true"
-                android:textColor="#111118"
-                android:textColorHint="#777777" />
-
-            <Button
-                android:id="@+id/live_follow_comment"
-                android:layout_width="wrap_content"
-                android:layout_height="52dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_button_red"
-                android:text="Seguir para comentar"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/live_comment_send"
-                android:layout_width="wrap_content"
-                android:layout_height="52dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_button_aqua"
-                android:text="Enviar"
-                android:textAllCaps="false"
-                android:textColor="#06231F"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <Button
-            android:id="@+id/live_gifts"
-            android:layout_width="match_parent"
-            android:layout_height="52dp"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_button_aqua"
-            android:text="🎁 Presentes e diamantes 💎"
-            android:textAllCaps="false"
-            android:textColor="#06231F"
-            android:textSize="16sp"
-            android:textStyle="bold" />
 
         <Button
             android:id="@+id/live_toggle"

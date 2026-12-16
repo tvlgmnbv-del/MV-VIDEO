@@ -15,7 +15,6 @@ import java.util.Set;
  */
 final class ProfileStore {
     static final int LIVE_MIN_FOLLOWERS = 250;
-    static final int LIVE_MIN_LIKES = 7800;
 
     private static final Set<String> RESERVED = new HashSet<>();
     static {
@@ -129,34 +128,21 @@ final class ProfileStore {
         return "Criador no Via Láxia. Curta, comente e compartilhe.";
     }
 
-    // Requisitos da live: 250 seguidores, cerca de 7.800 curtidas e
-    // nenhuma denúncia confirmada. Cumprindo, live aprovada.
+    // Requisitos da live (0.47.19): 250 seguidores e nenhuma denúncia.
+    // Curtidas não são mais requisito.
     static boolean canGoLive(int followers, int likes, int reportsAgainst) {
-        return followers >= LIVE_MIN_FOLLOWERS
-                && likes >= LIVE_MIN_LIKES
-                && reportsAgainst <= 0;
+        return followers >= LIVE_MIN_FOLLOWERS && reportsAgainst <= 0;
     }
 
     static boolean canGoLive(int followers) {
         return followers >= LIVE_MIN_FOLLOWERS;
     }
 
-    static int likesMissingForLive(int likes) {
-        return Math.max(0, LIVE_MIN_LIKES - Math.max(0, likes));
-    }
-
     static String liveRequirementsText(int followers, int likes,
                                        int reportsAgainst) {
-        return "Requisitos da live: "
-                + (followers >= LIVE_MIN_FOLLOWERS ? "✅" : "⬜")
-                + " 250 seguidores (" + followers + ") · "
-                + (likes >= LIVE_MIN_LIKES ? "✅" : "⬜")
-                + " cerca de 7.800 curtidas (" + likes + ") · "
-                + (reportsAgainst <= 0 ? "✅" : "⬜")
-                + " nenhuma denúncia (" + reportsAgainst + "). "
-                + (canGoLive(followers, likes, reportsAgainst)
-                        ? "Cumprindo tudo: live aprovada! 🎉"
-                        : "Cumprindo tudo, a live é aprovada.");
+        return canGoLive(followers, likes, reportsAgainst)
+                ? "Live aprovada! 🎉"
+                : "Live ainda não aprovada.";
     }
 
     static int followersMissingForLive(int followers) {

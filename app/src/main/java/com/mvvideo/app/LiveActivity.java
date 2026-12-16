@@ -64,9 +64,8 @@ public class LiveActivity extends Activity {
         viewers = findViewById(R.id.live_viewers);
         followersView = findViewById(R.id.live_followers);
         toggle = findViewById(R.id.live_toggle);
-        ImageView cover = findViewById(R.id.live_cover);
-        android.graphics.Bitmap coverBitmap = CoverImage.bitmap(this);
-        if (cover != null && coverBitmap != null) cover.setImageBitmap(coverBitmap);
+        // 0.47.19: sem foto de outra pessoa na tela da live. O espaço
+        // fica pronto e vazio para a foto que o Marco vai mandar.
         followers = Math.max(0, VideoStore.prefs(this).getInt("profile_followers", 0));
         likes = 0;
         for (VideoStore.VideoItem video : VideoStore.loadForAccount(
@@ -86,7 +85,6 @@ public class LiveActivity extends Activity {
             updateLiveGate(fromServer);
         });
         findViewById(R.id.live_close).setOnClickListener(v -> finish());
-        setupLiveCommentsAndGifts();
         setupLiveControls();
         toggle.setOnClickListener(v -> {
             if (live) stopLive();
@@ -106,70 +104,6 @@ public class LiveActivity extends Activity {
         });
     }
 
-
-    // Live: só comenta quem segue quem está transmitindo. Quem não segue
-    // vê o aviso claro e o botão Seguir para comentar (engajamento).
-    // Com o servidor de live ligado, a conferência usa o seguir real.
-    private void setupLiveCommentsAndGifts() {
-        TextView comments = findViewById(R.id.live_comments);
-        EditText input = findViewById(R.id.live_comment_input);
-        Button follow = findViewById(R.id.live_follow_comment);
-        Button send = findViewById(R.id.live_comment_send);
-        boolean[] following = {VideoStore.prefs(this)
-                .getBoolean("live_following_broadcaster", false)};
-        Runnable refresh = () -> {
-            follow.setText(following[0] ? "Seguindo ✓" : "Seguir para comentar");
-            follow.setEnabled(!following[0]);
-            if (following[0]) {
-                comments.setText("💬 Você segue quem está transmitindo: pode comentar!");
-            }
-        };
-        refresh.run();
-        follow.setOnClickListener(v -> {
-            following[0] = true;
-            VideoStore.prefs(this).edit()
-                    .putBoolean("live_following_broadcaster", true).apply();
-            refresh.run();
-            Toast.makeText(this, "Agora você segue e pode comentar na live!",
-                    Toast.LENGTH_LONG).show();
-        });
-        send.setOnClickListener(v -> {
-            if (commentsCancelled) {
-                Toast.makeText(this, "Comentários cancelados nesta live.",
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            if (!following[0]) {
-                Toast.makeText(this, "Só comenta quem segue quem está "
-                        + "transmitindo. Toque em Seguir para comentar.",
-                        Toast.LENGTH_LONG).show();
-                comments.setText("💬 Siga quem está transmitindo para comentar. "
-                        + "Toque em Seguir para comentar!");
-                return;
-            }
-            String value = CleanText.clean(input.getText().toString().trim());
-            if (value.isEmpty()) {
-                Toast.makeText(this, "Escreva o comentário primeiro.",
-                        Toast.LENGTH_SHORT).show();
-                return;
-            }
-            comments.setText("💬 Você: " + value);
-            input.setText("");
-        });
-        findViewById(R.id.live_gifts).setOnClickListener(v ->
-                new AlertDialog.Builder(this)
-                        .setTitle("🎁 Presentes da live 💎")
-                        .setMessage("Buquê 💐, chimarrão 🧉, brinco, aliança 💍 e "
-                                + "Ferrari 🏎️ (emoji) são presentes com diamantes.\n\n"
-                                + "Tela preparada: comprar diamantes e sacar de "
-                                + "verdade exige Google Play Billing, regras de "
-                                + "pagamento/saque, imposto, antifraude e decisão do "
-                                + "dono. Nenhum dinheiro real é cobrado ou pago neste "
-                                + "teste. Veja Central do Criador > Presentes e "
-                                + "diamantes.")
-                        .setPositiveButton("Entendi", null)
-                        .show());
-    }
 
     // ---- Controles da live (0.47.6) ----
     private void setupLiveControls() {
@@ -387,54 +321,23 @@ public class LiveActivity extends Activity {
 
     private void cancelLiveComments() {
         commentsCancelled = true;
-        TextView comments = findViewById(R.id.live_comments);
-        comments.setText("💬 Comentários cancelados nesta live pelo dono.");
-        EditText input = findViewById(R.id.live_comment_input);
-        input.setEnabled(false);
-        findViewById(R.id.live_comment_send).setEnabled(false);
         Toast.makeText(this, "Comentários cancelados nesta live.",
                 Toast.LENGTH_LONG).show();
     }
 
     private void reactivateLiveComments() {
         commentsCancelled = false;
-        TextView comments = findViewById(R.id.live_comments);
-        comments.setText("💬 Comentários liberados de novo nesta live!");
-        EditText input = findViewById(R.id.live_comment_input);
-        input.setEnabled(true);
-        findViewById(R.id.live_comment_send).setEnabled(true);
         Toast.makeText(this, "Comentários liberados de novo.",
                 Toast.LENGTH_LONG).show();
     }
 
     private void updateLiveGate(boolean fromServer) {
-        int missing = ProfileStore.followersMissingForLive(followers);
+        // Regra interna: 250 seguidores e nenhuma denúncia (sem
+        // curtidas). Os escritos de requisitos saíram da tela.
         boolean approved = ProfileStore.canGoLive(followers, likes, reportsAgainst);
-        if (approved) {
-            followersView.setText(ProfileStore.liveRequirementsText(
-                    followers, likes, reportsAgainst));
-            if (!live) {
-                status.setText("Live liberada. Política saudável para todas as idades: sem camisa mostrando o tórax, dança sexual ou conteúdo adulto fecha a câmera e a live naquele momento, sem explicação, e suspende a conta por 7 dias com termo de compromisso para assinar. Toque em Começar live local.");
-                toggle.setEnabled(true);
-                toggle.setText("Começar live local");
-            }
-        } else {
-            followersView.setText(ProfileStore.liveRequirementsText(
-                    followers, likes, reportsAgainst));
-            status.setText("Para fazer live no Via Láxia: 250 seguidores, cerca de "
-                    + "7.800 curtidas e nenhuma denúncia. Faltam " + missing
-                    + " seguidores e " + ProfileStore.likesMissingForLive(likes)
-                    + " curtidas"
-                    + (reportsAgainst > 0
-                            ? "; há denúncia registrada, live não aprovada" : "")
-                    + ". Continue publicando vídeos saudáveis.");
-            toggle.setEnabled(false);
-            toggle.setText("Live: 250 seguidores + 7.800 curtidas + sem denúncia");
-        }
-        if (!followerCountChecked && !fromServer && !AccountSync.isSignedIn()) {
-            viewers.setText("Contagem deste aparelho. Entre na conta para conferir os seguidores do servidor.");
-        } else if (!live) {
-            viewers.setText(fromServer ? "Seguidores conferidos na sua conta." : "0 assistindo neste teste");
+        if (!live) {
+            toggle.setEnabled(approved);
+            toggle.setText(approved ? "Começar live local" : "Live não aprovada");
         }
     }
 
