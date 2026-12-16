@@ -3187,7 +3187,7 @@ public class MainActivity extends Activity {
     private void showSupportScreen() {
         addLightHeader("🎧 Suporte ao cliente", "home");
         LinearLayout intro = lightCard();
-        TextView robot = text("🎧", "#111111", 40, true);
+        TextView robot = text("🤖🎧", "#111111", 40, true);
         robot.setGravity(Gravity.CENTER);
         intro.addView(robot);
         intro.addView(text("Olá! Eu sou o suporte do Via Láxia. Escreva sua "
@@ -3237,12 +3237,30 @@ public class MainActivity extends Activity {
                                 mine ? "#0D47A1" : "#111111", 16, !mine));
                     }
                 });
+        LinearLayout sendRow = new LinearLayout(this);
+        sendRow.setOrientation(LinearLayout.HORIZONTAL);
+        sendRow.setGravity(Gravity.CENTER_VERTICAL);
+        sendRow.setPadding(0, dp(8), 0, dp(4));
         final EditText messageInput = input("Escreva sua mensagem aqui…", "");
         messageInput.setSingleLine(false);
-        messageInput.setMinLines(3);
-        content.addView(messageInput);
-        Button send = button("Enviar para o suporte", true);
-        send.setOnClickListener(v -> {
+        messageInput.setMinLines(2);
+        messageInput.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        sendRow.addView(messageInput);
+        TextView sendArrow = new TextView(this);
+        sendArrow.setText("➤");
+        sendArrow.setTextSize(26);
+        sendArrow.setTypeface(null, android.graphics.Typeface.BOLD);
+        sendArrow.setTextColor(Color.WHITE);
+        sendArrow.setGravity(Gravity.CENTER);
+        GradientDrawable sendCircle = new GradientDrawable();
+        sendCircle.setShape(GradientDrawable.OVAL);
+        sendCircle.setColor(Color.parseColor("#FF5722"));
+        sendArrow.setBackground(sendCircle);
+        LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(dp(52), dp(52));
+        arrowParams.setMargins(dp(8), 0, 0, 0);
+        sendArrow.setLayoutParams(arrowParams);
+        sendArrow.setOnClickListener(v -> {
             String message = messageInput.getText().toString().trim();
             if (message.isEmpty()) {
                 Toast.makeText(this, "Escreva sua mensagem primeiro.",
@@ -3252,7 +3270,13 @@ public class MainActivity extends Activity {
             messageInput.setText("");
             sendSupportChatMessage(myUid, message);
         });
-        content.addView(send);
+        sendRow.addView(sendArrow);
+        content.addView(sendRow);
+        messageInput.requestFocus();
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(messageInput, InputMethodManager.SHOW_IMPLICIT);
+        } catch (Exception ignored) {}
 
         creatorCard("🖥️ Ajuda com a tela",
                 "Se o Marco precisar ver sua tela para ajudar (ex.: erro de "
