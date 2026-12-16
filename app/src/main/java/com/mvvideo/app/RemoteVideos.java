@@ -649,23 +649,29 @@ final class RemoteVideos {
         String ownerUid = text(doc, "ownerUid");
         String ownerName = text(doc, "ownerName");
         if (ownerName.isEmpty()) ownerName = "Criador Via Láxia";
-        String playbackUrl = text(doc, "playbackUrl");
-        if (!playbackUrl.startsWith("https://")) playbackUrl = "";
-        // 0.47.11: vídeo semeado guarda playbackUrl como página de
-        // assistir (youtube.com/watch?v=...) e o tocável em embedUrl.
-        // Sem preferir o embed, o feed tentava tocar a página no
-        // VideoView e o vídeo semeado aparecia preto/sem tocar.
-        String embedUrl = text(doc, "embedUrl");
-        if (embedUrl.startsWith("https://www.youtube.com/embed/")) {
-            playbackUrl = embedUrl;
-        } else {
-            playbackUrl = youtubeEmbedUrl(playbackUrl);
+        // 0.47.23: vídeo aprovado com URL reproduzível toca direto,
+        // venha ela de onde vier. Semeado guarda a página em
+        // playbackUrl e o tocável em embedUrl; outras fontes podem
+        // usar videoUrl/url/sourceUrl/fileUrl/downloadUrl. Só cai
+        // como "arquivo pendente" quem realmente não tem URL nenhuma
+        // — e esse nem entra nas listas (ver abaixo).
+        String playbackUrl = "";
+        for (String field : new String[]{"embedUrl", "playbackUrl",
+                "videoUrl", "url", "sourceUrl", "fileUrl",
+                "downloadUrl"}) {
+            String candidate = youtubeEmbedUrl(text(doc, field));
+            if (isPlayableFeedUri(candidate)) {
+                playbackUrl = candidate;
+                break;
+            }
         }
-        // Vídeo de fora em formato que o aparelho não toca (webm
-        // etc.) não entra no feed: era a tela preta sem vídeo.
-        if (!playbackUrl.isEmpty() && !isPlayableFeedUri(playbackUrl)) {
-            return null;
-        }
+        // Sem URL reproduzível (arquivo de usuário ainda fora do
+        // armazenamento, ou formato que o aparelho não toca): fora
+        // do feed e das listas. Antes entrava como "arquivo
+        // pendente", ficava preto e ao tocar mostrava o aviso de
+        // armazenamento gratuito — inclusive para vídeo que está
+        // no Firebase. Agora pula em silêncio para o próximo.
+        if (playbackUrl.isEmpty()) return null;
         long createdAt = createdAtMillis(doc);
         VideoStore.VideoItem video = new VideoStore.VideoItem(
                 doc.getId(), playbackUrl,
@@ -690,7 +696,7 @@ final class RemoteVideos {
         if (durationSeconds != null) video.durationSeconds = durationSeconds;
         video.thumbnailUrl = text(doc, "thumbnailUrl");
         video.remote = true;
-        video.filePending = playbackUrl.isEmpty();
+        video.filePending = false;
         video.status = text(doc, "status");
         String category = text(doc, "category");
         if (!category.isEmpty()) video.category = displayCategory(category);

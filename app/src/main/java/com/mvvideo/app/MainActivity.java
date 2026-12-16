@@ -2292,8 +2292,11 @@ public class MainActivity extends Activity {
             if (video.durationSeconds > 60) continue;
             // 0.47.22: vídeo de fora em formato que o aparelho não
             // toca (webm etc.) fora do feed — era a tela preta.
-            if (video.remote && video.uri != null
-                    && !video.uri.isEmpty()
+            // 0.47.23: vídeo do servidor sem URL reproduzível
+            // (arquivo realmente pendente) não entra no feed:
+            // pula em silêncio, sem tela preta e sem aviso de
+            // armazenamento. Aprovado com URL toca direto.
+            if (video.remote
                     && !RemoteVideos.isPlayableFeedUri(video.uri)) {
                 continue;
             }
@@ -2382,7 +2385,13 @@ public class MainActivity extends Activity {
     private int loadNextFeedPage() {
         List<VideoStore.VideoItem> filtered;
         if (showingSearchResults) {
-            filtered = new ArrayList<>(searchResults);
+            filtered = new ArrayList<>();
+            for (VideoStore.VideoItem v : searchResults) {
+                if (!v.remote
+                        || RemoteVideos.isPlayableFeedUri(v.uri)) {
+                    filtered.add(v);
+                }
+            }
         } else {
             filtered = filterFeedItems(buildCatalogForFeed());
             if (searchQuery.isEmpty()) {
@@ -2928,6 +2937,13 @@ public class MainActivity extends Activity {
     }
 
     private void renderFeedItem(VideoStore.VideoItem video) {
+        // 0.47.23: item do servidor sem URL reproduzível nunca
+        // é exibido — pula direto para o próximo.
+        if (video.remote
+                && !RemoteVideos.isPlayableFeedUri(video.uri)) {
+            handler.post(this::skipBrokenFeedVideo);
+            return;
+        }
         VideoStore.addHistory(this, video);
         pauseCurrentVideo();
         feedContainer.removeAllViews();
@@ -3368,9 +3384,9 @@ public class MainActivity extends Activity {
                         currentVideoView.start();
                     }
                 } else if (video.uri == null || video.uri.isEmpty()) {
-                    Toast.makeText(MainActivity.this, video.remote
-                            ? "Este vídeo foi aprovado, mas o arquivo ainda não está no armazenamento gratuito. Outra conta ainda não consegue assistir."
-                            : "Vídeo de exemplo liberado. Curta, comente, encaminhe ou baixe quando o dono permitir.", Toast.LENGTH_LONG).show();
+                    // Sem arquivo tocável: pula para o próximo em
+                    // silêncio, sem aviso no feed.
+                    if (video.remote) skipBrokenFeedVideo();
                 }
                 return true;
             }
