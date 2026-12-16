@@ -10,6 +10,8 @@ const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 const logger = require("firebase-functions/logger");
+const crypto = require("crypto");
+const { GoogleAuth } = require("google-auth-library");
 
 initializeApp();
 const db = getFirestore();
@@ -188,6 +190,131 @@ exports.onVideoNotify = onDocumentCreated({ ...WARM, document: "videos/{videoId}
 exports.onVideoApprovedNotify = onDocumentUpdated({ ...FAST, document: "videos/{videoId}" }, async (event) => {
   const before = event.data.before.data(), after = event.data.after.data();
   if (before.status !== "approved" && after.status === "approved" && after.visibility === "public") await pushNewVideo(event.params.videoId, after);
+});
+
+
+// 11) Diamantes 0.47.6 — compra pelo Google Play, crédito SÓ no servidor.
+//    O aplicativo nunca soma saldo: ele manda productId + purchaseToken e
+//    esta função confirma a compra na Google Play Developer API
+//    (androidpublisher) antes de creditar. Sem a API ligada no Play Console
+//    (projeto mv-video-d3ed0 + conta de serviço do Firebase com acesso), a
+//    compra fica "pending" e NADA é creditado — nunca se credita no escuro.
+//    Saque/pagamento aos criadores NÃO está aqui: é a próxima etapa
+//    (provedor de pagamento + dados de quem saca: nome, CPF, data de
+//    nascimento, Pix/conta). Coleções:
+//      diamondWallets/{uid}               { balance, received }
+//      diamondTransactions/{uid}/items    histórico de compras/presentes
+//      diamondPurchases/{sha256(token)}   comprovante (idempotente)
+const DIAMOND_PACKS = {
+  diamonds_100: 100, diamonds_500: 500, diamonds_1000: 1000,
+  diamonds_5000: 5000, diamonds_10000: 10000,
+};
+const DIAMOND_GIFT_COSTS = [10, 20, 50, 200, 1000];
+
+exports.verifyDiamondPurchase = onCall(FAST, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Entre na sua conta para comprar diamantes.");
+  const productId = String(request.data?.productId || "");
+  const purchaseToken = String(request.data?.purchaseToken || "");
+  const amount = DIAMOND_PACKS[productId];
+  if (!amount) throw new HttpsError("invalid-argument", "Pacote de diamantes inválido.");
+  if (!purchaseToken) throw new HttpsError("invalid-argument", "Falta o comprovante da compra.");
+  const uid = request.auth.uid;
+  const purchaseId = crypto.createHash("sha256").update(purchaseToken).digest("hex");
+  const purchaseRef = db.doc(`diamondPurchases/${purchaseId}`);
+  const existing = await purchaseRef.get();
+  if (existing.exists && existing.data().status === "credited") {
+    const wallet = await db.doc(`diamondWallets/${uid}`).get();
+    return { status: "credited", amount, balance: wallet.exists ? (wallet.data().balance || 0) : 0, alreadyCredited: true };
+  }
+  await purchaseRef.set({
+    uid, productId, amount, status: "pending",
+    createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+  // Confirmação no Google Play Developer API (conta de serviço do Firebase).
+  let verified = false;
+  let playError = "";
+  try {
+    const auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/androidpublisher"] });
+    const client = await auth.getClient();
+    const res = await client.request({
+      url: `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.mvvideo.app/purchases/products/${productId}/tokens/${encodeURIComponent(purchaseToken)}`,
+    });
+    const data = res.data || {};
+    if (data.purchaseState === 0) verified = true;
+    else playError = "Compra não confirmada pelo Google Play (purchaseState=" + data.purchaseState + ").";
+  } catch (e) {
+    playError = "Google Play Developer API indisponível: " + String((e && e.message) || "erro desconhecido").slice(0, 200)
+      + " Ative a API no Play Console e libere a conta de serviço do Firebase.";
+    logger.warn("verificação de diamantes pendente", { uid, productId, error: playError });
+  }
+  if (!verified) {
+    await purchaseRef.set({ status: "pending", lastError: playError, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    return {
+      status: "pending", amount,
+      message: "Compra recebida e guardada. Falta a confirmação do Google Play — o saldo entra assim que a API do Play estiver ligada. Não foi cobrado nada duas vezes.",
+    };
+  }
+  const credited = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(purchaseRef);
+    if (snap.exists && snap.data().status === "credited") return false;
+    const walletRef = db.doc(`diamondWallets/${uid}`);
+    const walletSnap = await tx.get(walletRef);
+    const balance = (walletSnap.exists ? (walletSnap.data().balance || 0) : 0) + amount;
+    tx.set(walletRef, { uid, balance, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(purchaseRef, { status: "credited", creditedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(db.collection(`diamondTransactions/${uid}/items`).doc(),
+      { type: "purchase", productId, amount, balanceAfter: balance, createdAt: FieldValue.serverTimestamp() });
+    return true;
+  });
+  const wallet = await db.doc(`diamondWallets/${uid}`).get();
+  return { status: "credited", amount, balance: wallet.exists ? (wallet.data().balance || 0) : 0, alreadyCredited: !credited };
+});
+
+// Presente com diamantes: tira do saldo de quem envia e soma no recebido
+// de quem recebe, tudo numa transação do servidor.
+exports.sendDiamondGift = onCall(FAST, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Entre na sua conta para presentear.");
+  const targetUsername = String(request.data?.targetUsername || "").replace(/^@/, "").trim().toLowerCase();
+  const cost = Number(request.data?.cost || 0);
+  const giftName = String(request.data?.giftName || "presente").slice(0, 80);
+  if (!targetUsername) throw new HttpsError("invalid-argument", "Falta o @ de quem vai receber.");
+  if (!DIAMOND_GIFT_COSTS.includes(cost)) throw new HttpsError("invalid-argument", "Valor do presente inválido.");
+  const nameSnap = await db.doc(`usernames/${targetUsername}`).get();
+  if (!nameSnap.exists) throw new HttpsError("not-found", "Não achei esse @ no Via Láxia.");
+  const targetUid = nameSnap.data().uid;
+  if (!targetUid) throw new HttpsError("not-found", "Não achei esse @ no Via Láxia.");
+  if (targetUid === request.auth.uid) throw new HttpsError("invalid-argument", "Você não pode presentear a si mesmo.");
+  const newBalance = await db.runTransaction(async (tx) => {
+    const senderRef = db.doc(`diamondWallets/${request.auth.uid}`);
+    const senderSnap = await tx.get(senderRef);
+    const balance = senderSnap.exists ? (senderSnap.data().balance || 0) : 0;
+    if (balance < cost) throw new HttpsError("failed-precondition", "Saldo de diamantes insuficiente.");
+    tx.set(senderRef, { uid: request.auth.uid, balance: balance - cost, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(db.doc(`diamondWallets/${targetUid}`),
+      { uid: targetUid, received: FieldValue.increment(cost), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(db.collection(`diamondTransactions/${request.auth.uid}/items`).doc(),
+      { type: "gift_sent", giftName, targetUid, amount: cost, balanceAfter: balance - cost, createdAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection(`diamondTransactions/${targetUid}/items`).doc(),
+      { type: "gift_received", giftName, fromUid: request.auth.uid, amount: cost, createdAt: FieldValue.serverTimestamp() });
+    return balance - cost;
+  });
+  return { ok: true, newBalance };
+});
+
+// Saldo e histórico da carteira (só a própria conta).
+exports.getDiamondWallet = onCall(FAST, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Entre na sua conta para ver seus diamantes.");
+  const uid = request.auth.uid;
+  const snap = await db.doc(`diamondWallets/${uid}`).get();
+  const txSnap = await db.collection(`diamondTransactions/${uid}/items`).orderBy("createdAt", "desc").limit(20).get();
+  return {
+    balance: snap.exists ? (snap.data().balance || 0) : 0,
+    received: snap.exists ? (snap.data().received || 0) : 0,
+    transactions: txSnap.docs.map((d) => {
+      const data = d.data();
+      return { id: d.id, type: data.type || "", amount: data.amount || 0, giftName: data.giftName || "", productId: data.productId || "" };
+    }),
+  };
 });
 
 // 10) Saúde da máquina: responde rápido se está tudo ligado.

@@ -15,8 +15,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 70
-        versionName = "0.47.5"
+        versionCode = 71
+        versionName = "0.47.6"
         // Chaves lidas de variáveis de ambiente na hora de compilar; sem
         // valor por omissão e sem chave no código. Sem YOUTUBE_API_KEY a
         // busca fica só no Firebase (fallback desactivado).
@@ -73,4 +73,8 @@ dependencies {
     implementation("com.google.firebase:firebase-firestore")
     implementation("com.google.firebase:firebase-storage")
     implementation("com.google.firebase:firebase-messaging")
+    implementation("com.google.firebase:firebase-functions")
+    // 0.47.6 — Google Play Billing: compra de diamantes dentro do app.
+    // O preço e os produtos vivem no Play Console; aqui só se vende.
+    implementation("com.android.billingclient:billing:7.1.1")
 }

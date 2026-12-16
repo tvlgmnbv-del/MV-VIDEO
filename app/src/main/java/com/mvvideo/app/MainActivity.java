@@ -107,6 +107,11 @@ public class MainActivity extends Activity {
     private boolean updateDownloading = false;
     private volatile boolean updateDownloadCancelled = false;
     private String facePendingContinuedUid = "";
+    // 0.47.6 — Diamantes: cliente do Google Play Billing (só vende) e
+    // escuta do saldo no Firebase. O saldo nunca é somado no aparelho.
+    private DiamondBilling diamondBilling;
+    private boolean diamondBillingStarted;
+    private ListenerRegistration diamondWalletListener;
 
     private FrameLayout feedContainer;
     private FrameLayout currentFeedPage;
@@ -651,6 +656,8 @@ public class MainActivity extends Activity {
         commentsListeners.clear();
         stopLocalPlayer();
         if (splashBlinkAnimator != null) splashBlinkAnimator.cancel();
+        if (diamondBilling != null) diamondBilling.end();
+        if (diamondWalletListener != null) diamondWalletListener.remove();
         handler.removeCallbacksAndMessages(null);
         try {
             ConnectivityManager manager =
@@ -4651,6 +4658,7 @@ public class MainActivity extends Activity {
         shortcuts.setPadding(0, dp(18), 0, dp(4));
         shortcuts.addView(profileShortcut("⚡\nCentral do\nCriador", v -> { creatorReturn = "profile"; show("creator"); }));
         shortcuts.addView(profileShortcut("🛍\nShopping", v -> show("mv_shop")));
+        shortcuts.addView(profileShortcut("💎\nDiamantes", v -> show("gifts")));
         shortcuts.addView(updateShortcut());
         shortcuts.addView(profileShortcut("◷\nHistórico de\nvisualização", v -> show("history")));
         content.addView(shortcuts);
@@ -6512,44 +6520,119 @@ public class MainActivity extends Activity {
     // novas de presentes; neste teste fica registrado neste aparelho.
     private void showGifts() {
         addLightHeader("Presentes e diamantes", "creator");
-        SharedPreferences prefs = VideoStore.prefs(this);
-        int balance = prefs.getInt("diamonds_balance_test", 0);
-        int received = prefs.getInt("diamonds_received_test", 0);
-        creatorCard("💎 Seus diamantes",
-                "Saldo para presentear: " + balance + " 💎 (teste, sem valor real)\n"
-                + "Diamantes recebidos: " + received + " 💎 (teste)\n"
-                + "Quem recebe presente recompila os diamantes e, quando o saque "
-                + "real estiver ligado, saca a cada 15 dias via Pix informado.");
-        creatorCard("🛒 Comprar diamantes",
-                "Pacotes preparados: 100 💎, 500 💎, 1.000 💎 e 5.000 💎.\n"
-                + "Compra real só pelo Google Play Billing, com preço oficial na "
-                + "Play Store. Neste teste nenhum dinheiro é cobrado.");
-        int[] packs = {100, 500, 1000, 5000};
-        for (int pack : packs) {
-            Button buy = button("Comprar " + formatCount(pack) + " 💎 (preparado)", false);
-            buy.setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle("Comprar diamantes")
-                    .setMessage("A compra real de diamantes ainda não está ativa. "
-                            + "Ela exige Google Play Billing, regras, imposto e "
-                            + "antifraude. Nenhum dinheiro foi cobrado.")
-                    .setPositiveButton("Entendi", null)
-                    .show());
-            content.addView(buy);
+        if (!AccountSync.isSignedIn()) {
+            creatorCard("💎 Seus diamantes",
+                    "Entre na sua conta para comprar diamantes e ver seu saldo. "
+                    + "O saldo fica guardado na sua conta no Firebase, não só "
+                    + "neste aparelho.");
+            Button login = button("Entrar na minha conta", true);
+            login.setOnClickListener(v -> show("account_login"));
+            content.addView(login);
+            return;
         }
-        Button testDiamonds = button("Receber 100 💎 de teste (sem valor real)", false);
-        testDiamonds.setOnClickListener(v -> {
-            prefs.edit().putInt("diamonds_balance_test",
-                    prefs.getInt("diamonds_balance_test", 0) + 100).apply();
-            Toast.makeText(this, "+100 💎 de teste para experimentar presentear.",
-                    Toast.LENGTH_SHORT).show();
-            show("gifts");
+        final String myUid = AccountSync.currentUid();
+
+        // Saldo ao vivo do Firebase: muda na tela assim que o servidor
+        // credita a compra confirmada pelo Google Play.
+        if (diamondWalletListener != null) {
+            diamondWalletListener.remove();
+            diamondWalletListener = null;
+        }
+        LinearLayout balanceCard = lightCard();
+        final TextView balanceView = text("💎 Seus diamantes: carregando…",
+                "#111111", 20, true);
+        final TextView receivedView = text("", "#333333", 16, false);
+        balanceCard.addView(balanceView);
+        balanceCard.addView(receivedView);
+        balanceCard.addView(text("Saldo guardado na sua conta (Firebase). "
+                + "Diamante só entra depois da compra confirmada pelo Google Play.",
+                "#666666", 15, false));
+        content.addView(balanceCard);
+        diamondWalletListener = DiamondStore.listenBalance(myUid,
+                (balance, received) -> {
+                    balanceView.setText("💎 Seus diamantes: "
+                            + formatCount((int) balance));
+                    receivedView.setText("Diamantes recebidos: "
+                            + formatCount((int) received) + " 💎");
+                });
+
+        // Google Play Billing: liga uma vez; depois só retoma compras pagas
+        // que ainda não foram confirmadas no servidor.
+        if (diamondBilling == null) diamondBilling = new DiamondBilling(this);
+        final DiamondBilling billing = diamondBilling;
+        if (!diamondBillingStarted) {
+            diamondBillingStarted = true;
+            billing.start(new DiamondBilling.PurchaseCallback() {
+                @Override public void onPurchased(String productId, String purchaseToken) {
+                    Toast.makeText(MainActivity.this,
+                            "Pagamento recebido! Confirmando no servidor…",
+                            Toast.LENGTH_LONG).show();
+                    DiamondStore.verifyPurchase(productId, purchaseToken,
+                            new DiamondStore.VerifyCallback() {
+                                @Override public void onCredited(long amount, long balance) {
+                                    // Só agora o pacote pode ser comprado de
+                                    // novo: consome depois do crédito.
+                                    billing.consume(purchaseToken, null);
+                                    Toast.makeText(MainActivity.this,
+                                            "+" + formatCount((int) amount)
+                                                    + " 💎 na sua conta!",
+                                            Toast.LENGTH_LONG).show();
+                                    show("gifts");
+                                }
+
+                                @Override public void onPending(String message) {
+                                    new AlertDialog.Builder(MainActivity.this)
+                                            .setTitle("Compra aguardando confirmação")
+                                            .setMessage(message)
+                                            .setPositiveButton("Entendi", null)
+                                            .show();
+                                }
+
+                                @Override public void onError(String message) {
+                                    Toast.makeText(MainActivity.this, message,
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            });
+                }
+
+                @Override public void onError(String message) {
+                    Toast.makeText(MainActivity.this, message,
+                            Toast.LENGTH_LONG).show();
+                }
+
+                @Override public void onPending(String message) {
+                    Toast.makeText(MainActivity.this, message,
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        } else {
+            billing.resumePendingPurchases();
+        }
+
+        creatorCard("🛒 Comprar diamantes",
+                "Pague pelo Google Play, com o preço oficial da Play Store. "
+                + "Assim que o Google confirmar, os diamantes aparecem na "
+                + "sua conta na hora, igual no Kwai e no TikTok.");
+        final LinearLayout packsBox = lightCard();
+        packsBox.addView(text("Pacotes: carregando…", "#333333", 16, false));
+        content.addView(packsBox);
+        // O Play liga em segundo plano: espera um pouco antes de pedir os
+        // pacotes, e só mostra se ainda estiver nesta tela.
+        handler.postDelayed(() -> {
+            if (!"gifts".equals(section)) return;
+            loadDiamondPacks(billing, packsBox);
+        }, 1500);
+        Button pending = button("Confirmar compras pendentes", false);
+        pending.setOnClickListener(v -> {
+            billing.resumePendingPurchases();
+            Toast.makeText(this, "Conferindo compras pagas no Google Play…",
+                    Toast.LENGTH_LONG).show();
         });
-        content.addView(testDiamonds);
+        content.addView(pending);
 
         creatorCard("🎁 Presentear na live",
-                "Escolha o presente e o @ de quem vai receber. Neste teste o "
-                + "presente fica registrado neste aparelho; com o Firebase de "
-                + "presentes ligado, ele cruza para a conta na hora.");
+                "Escolha o presente e o @ de quem vai receber. O servidor "
+                + "tira do seu saldo e soma na conta de quem recebe na hora.");
         EditText target = input("@ de quem vai receber", "");
         content.addView(target);
         String[][] giftList = {
@@ -6557,37 +6640,44 @@ public class MainActivity extends Activity {
                 {"✨ Brinco", "50"}, {"💍 Aliança", "200"},
                 {"🏎️ Ferrari (emoji)", "1000"}};
         for (String[] gift : giftList) {
-            int cost = Integer.parseInt(gift[1]);
-            Button send = button(gift[0] + " — " + formatCount(cost) + " 💎", false);
+            final int cost = Integer.parseInt(gift[1]);
+            final String giftName = gift[0];
+            Button send = button(giftName + " — " + formatCount(cost) + " 💎", false);
             send.setOnClickListener(v -> {
-                String who = clean(target, "");
+                String who = clean(target, "").replaceFirst("^@", "").trim();
                 if (who.isEmpty()) {
                     Toast.makeText(this, "Escreva o @ de quem vai receber.",
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
-                int current = prefs.getInt("diamonds_balance_test", 0);
-                if (current < cost) {
-                    Toast.makeText(this, "Diamantes de teste insuficientes: "
-                            + "faltam " + (cost - current) + " 💎.",
-                            Toast.LENGTH_LONG).show();
-                    return;
-                }
-                prefs.edit().putInt("diamonds_balance_test", current - cost).apply();
-                VideoStore.addNotification(this, "🎁 Você presenteou " + who
-                        + " com " + gift[0] + " (" + cost + " 💎 de teste).");
-                Toast.makeText(this, gift[0] + " enviado para " + who + "!",
-                        Toast.LENGTH_LONG).show();
-                show("gifts");
+                DiamondStore.sendGift(who, cost, giftName,
+                        new DiamondStore.GiftCallback() {
+                            @Override public void onSent(long newBalance) {
+                                VideoStore.addNotification(MainActivity.this,
+                                        "🎁 Você presenteou @" + who + " com "
+                                                + giftName + " (" + cost + " 💎).");
+                                Toast.makeText(MainActivity.this,
+                                        giftName + " enviado para @" + who + "!",
+                                        Toast.LENGTH_LONG).show();
+                                show("gifts");
+                            }
+
+                            @Override public void onError(String message) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
             });
             content.addView(send);
         }
 
         creatorCard("🏦 Sacar diamantes recebidos (a cada 15 dias)",
                 "Quem recebe recompila os diamantes e saca a cada 15 dias via "
-                + "Pix informado, quando o saque real estiver ligado com regras, "
-                + "imposto, antifraude e decisão do dono. Neste teste nenhum "
-                + "pagamento real é feito.");
+                + "Pix informado. O saque real é a próxima etapa: precisa de "
+                + "provedor de pagamento e dos dados de quem saca (nome, CPF, "
+                + "data de nascimento e Pix). Nesta versão nenhum pagamento "
+                + "real é feito.");
+        SharedPreferences prefs = VideoStore.prefs(this);
         EditText pix = input("Sua chave Pix para saque (privada)",
                 prefs.getString("creator_pix_key", ""));
         content.addView(pix);
@@ -6598,7 +6688,7 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
         });
         content.addView(savePix);
-        Button withdraw = button("Pedir saque (preparado, a cada 15 dias)", true);
+        Button withdraw = button("Pedir saque (próxima etapa, a cada 15 dias)", true);
         withdraw.setOnClickListener(v -> {
             if (clean(pix, "").isEmpty()) {
                 Toast.makeText(this, "Informe sua chave Pix primeiro.",
@@ -6609,15 +6699,61 @@ public class MainActivity extends Activity {
                     .putLong("creator_withdraw_requested_at",
                             System.currentTimeMillis()).apply();
             new AlertDialog.Builder(this)
-                    .setTitle("Saque preparado")
+                    .setTitle("Saque — próxima etapa")
                     .setMessage("Pedido registrado neste aparelho. O saque real "
-                            + "a cada 15 dias via Pix só começa com Google Play "
-                            + "Billing, regras de pagamento, imposto, antifraude "
+                            + "a cada 15 dias via Pix só começa com o provedor "
+                            + "de pagamento ligado, regras, imposto, antifraude "
                             + "e decisão do dono. Nenhum pagamento real foi feito.")
                     .setPositiveButton("Entendi", null)
                     .show();
         });
         content.addView(withdraw);
+    }
+
+    // Pacotes do Google Play: preço oficial vem da Play Store; se a lista
+    // vier vazia, os produtos ainda não foram criados no Play Console e a
+    // tela mostra os IDs exatos para criar.
+    private void loadDiamondPacks(DiamondBilling billing, LinearLayout packsBox) {
+        billing.queryProducts(new DiamondBilling.ProductsCallback() {
+            @Override public void onResult(List<com.android.billingclient.api.ProductDetails> products) {
+                packsBox.removeAllViews();
+                if (products == null || products.isEmpty()) {
+                    packsBox.addView(text("Pacotes ainda não criados no Play Console.",
+                            "#111111", 18, true));
+                    packsBox.addView(text("O dono precisa criar os produtos no "
+                            + "Play Console com estes IDs exatos (consumível):",
+                            "#333333", 16, false));
+                    for (int i = 0; i < DiamondStore.PRODUCT_IDS.length; i++) {
+                        packsBox.addView(text("• " + DiamondStore.PRODUCT_IDS[i]
+                                + " — " + DiamondStore.PRODUCT_AMOUNTS[i] + " 💎 — "
+                                + DiamondStore.PRODUCT_PRICES_SUGGESTED[i],
+                                "#333333", 16, false));
+                    }
+                    return;
+                }
+                for (com.android.billingclient.api.ProductDetails details : products) {
+                    final com.android.billingclient.api.ProductDetails item = details;
+                    int amount = DiamondStore.amountForProduct(item.getProductId());
+                    String price = item.getOneTimePurchaseOfferDetails() != null
+                            ? item.getOneTimePurchaseOfferDetails().getFormattedPrice()
+                            : DiamondStore.suggestedPriceForProduct(item.getProductId());
+                    Button buy = button("Comprar " + formatCount(amount) + " 💎 — " + price, true);
+                    buy.setOnClickListener(v -> billing.buy(item));
+                    packsBox.addView(buy);
+                }
+            }
+
+            @Override public void onError(String message) {
+                packsBox.removeAllViews();
+                packsBox.addView(text("Não consegui falar com o Google Play agora.",
+                        "#111111", 18, true));
+                packsBox.addView(text("Verifique a internet e toque em tentar de novo.",
+                        "#333333", 16, false));
+                Button retry = button("Tentar de novo", false);
+                retry.setOnClickListener(v -> loadDiamondPacks(billing, packsBox));
+                packsBox.addView(retry);
+            }
+        });
     }
 
     private void creatorCard(String title, String body) {
@@ -7846,9 +7982,30 @@ public class MainActivity extends Activity {
     private void showWallet() {
         addLightHeader("Carteira", "settings");
         LinearLayout card = lightCard();
-        card.addView(text("Carteira preparada", "#111111", 20, true));
-        card.addView(text("Aqui poderão ficar benefícios e pagamentos oficiais do Via Láxia quando houver regras e servidor. Neste teste não há dinheiro real, empréstimo, moeda, aposta nem saldo fingido.", "#666666", 16, false));
+        final TextView balanceView = text("💎 Diamantes: carregando…",
+                "#111111", 20, true);
+        card.addView(balanceView);
+        card.addView(text("Seus diamantes ficam guardados na sua conta. "
+                + "Comprar, presentear e ver o histórico é na tela de diamantes.",
+                "#666666", 16, false));
         content.addView(card);
+        if (AccountSync.isSignedIn()) {
+            DiamondStore.getWallet(new DiamondStore.WalletCallback() {
+                @Override public void onResult(long balance, long received) {
+                    balanceView.setText("💎 Diamantes: " + formatCount((int) balance)
+                            + "  ·  Recebidos: " + formatCount((int) received));
+                }
+
+                @Override public void onError(String message) {
+                    balanceView.setText("💎 Diamantes: não consegui ver o saldo agora.");
+                }
+            });
+        } else {
+            balanceView.setText("💎 Diamantes: entre na sua conta para ver o saldo.");
+        }
+        Button diamonds = button("💎 Comprar diamantes", true);
+        diamonds.setOnClickListener(v -> show("gifts"));
+        content.addView(diamonds);
         Button credit = button("Ver Via Láxia Crédito", false);
         credit.setOnClickListener(v -> show("mv_credit"));
         content.addView(credit);

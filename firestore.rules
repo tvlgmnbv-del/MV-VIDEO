@@ -465,6 +465,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Diamantes 0.47.6: carteira e histórico só a própria conta lê;
+    // escrever saldo só o servidor (Cloud Functions, Admin SDK). O
+    // aplicativo nunca grava aqui — compra só credita depois da
+    // confirmação do Google Play no servidor.
+    match /diamondWallets/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    match /diamondTransactions/{uid}/items/{txId} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    match /diamondPurchases/{purchaseId} {
+      allow get: if signedIn() && resource.data.uid == request.auth.uid;
+      allow list, write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
