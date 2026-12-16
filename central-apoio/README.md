@@ -1,4 +1,4 @@
-# Apoio 3.4.0 — central do Via Láxia
+# Apoio 3.4.1 — central do Via Láxia
 
 Android puro, **sem bibliotecas Firebase**. Fala com o Firebase
 `mv-video-d3ed0` por HTTPS direto: Auth REST e Firestore REST
@@ -34,3 +34,9 @@ há mensagem nova (notificação com badge/número, canal
 escolha do som da mensagem na tela inicial (1 sino pim pim pim
 padrão, 2 marimba alegre, 3 apito chamando — tocar ouve e guarda no
 aparelho), voz "mensagem de usuário" continua depois do som.
+
+**3.4.1:** comportamento da setinha definido pelo Marco — tocar na
+setinha confere `config/apoioUpdate`; se tiver atualização, a seta
+fica verde, pisca umas três vezes e já baixa a atualização (instala
+por cima, mesmo procedimento do Via Láxia); se não tiver, pisca
+vermelho umas três vezes e para, sem baixar e sem outro sinal.

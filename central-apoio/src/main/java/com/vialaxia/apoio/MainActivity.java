@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
     private Button seta;
     private String updateUrl = "", updateName = "";
     private boolean temAtualizacao = false, checouAtualizacao = false;
+    private boolean setaOcupada = false;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -329,47 +330,72 @@ public class MainActivity extends Activity {
                 }
                 if (seta != null) seta.setTextColor(temAtualizacao
                     ? Color.rgb(60, 230, 110) : Color.rgb(80, 170, 255));
-                if (temAtualizacao && status != null)
+                if (aoTocar) {
+                    // Toque na setinha: com atualização, verde pisca umas
+                    // três vezes e já baixa; sem atualização, só pisca
+                    // vermelho e não dá sinal nenhum.
+                    if (temAtualizacao && !updateUrl.isEmpty())
+                        piscarVerdeEBaixar();
+                    else piscarVermelho();
+                } else if (temAtualizacao && status != null) {
                     status.setText("Tem atualização nova do Apoio"
                         + (updateName.isEmpty() ? "" : " (" + updateName + ")")
                         + "! Toque na setinha verde para baixar e instalar.");
-                else if (aoTocar) piscarSeta();
+                }
             });
         });
     }
 
+    /** Toque na setinha: confere config/apoioUpdate na hora. */
     private void tocarSeta() {
-        try {
-            if (temAtualizacao && !updateUrl.isEmpty()) {
-                status.setText("Baixando a atualização nova… "
+        if (setaOcupada) return;
+        setaOcupada = true;
+        checarAtualizacao(true);
+    }
+
+    /** Com atualização: seta verde pisca umas três vezes e já baixa. */
+    private void piscarVerdeEBaixar() {
+        if (seta == null) { setaOcupada = false; return; }
+        final int verde = Color.rgb(60, 230, 110);
+        final int apagado = Color.rgb(20, 80, 45);
+        seta.setTextColor(verde);
+        ui.postDelayed(() -> { if (seta != null) seta.setTextColor(apagado); }, 300);
+        ui.postDelayed(() -> { if (seta != null) seta.setTextColor(verde); }, 600);
+        ui.postDelayed(() -> { if (seta != null) seta.setTextColor(apagado); }, 900);
+        ui.postDelayed(() -> { if (seta != null) seta.setTextColor(verde); }, 1200);
+        ui.postDelayed(() -> { if (seta != null) seta.setTextColor(apagado); }, 1500);
+        ui.postDelayed(() -> {
+            if (seta != null) seta.setTextColor(verde);
+            setaOcupada = false;
+            try {
+                if (status != null) status.setText(
+                    "Baixando a atualização nova… "
                     + "Quando baixar, toque no arquivo para instalar por cima.");
                 startActivity(new Intent(Intent.ACTION_VIEW,
                     android.net.Uri.parse(updateUrl)));
-            } else if (!checouAtualizacao) {
-                status.setText("Conferindo atualização…");
-                checarAtualizacao(true);
-            } else {
-                // Confere de novo na hora; sem novidade, pisca vermelho 2x.
-                checarAtualizacao(true);
+            } catch (Throwable t) {
+                ApoioApp.saveError(this, t);
+                if (status != null) status.setText(
+                    "Não deu para abrir o download: " + t.getMessage());
             }
-        } catch (Throwable t) {
-            ApoioApp.saveError(this, t);
-            if (status != null) status.setText(
-                "Não deu para abrir o download: " + t.getMessage());
-        }
+        }, 1800);
     }
 
-    /** Sem atualização: vermelho pisca duas vezes e volta azul. */
-    private void piscarSeta() {
-        if (seta == null) return;
-        if (status != null)
-            status.setText("Você já está na versão mais nova do Apoio.");
+    /** Sem atualização: pisca vermelho umas três vezes, volta azul e
+     *  não dá sinal nenhum (não baixa nada, sem texto). */
+    private void piscarVermelho() {
+        if (seta == null) { setaOcupada = false; return; }
         final int azul = Color.rgb(80, 170, 255);
         final int vermelho = Color.rgb(255, 60, 60);
         seta.setTextColor(vermelho);
         ui.postDelayed(() -> { if (seta != null) seta.setTextColor(azul); }, 300);
         ui.postDelayed(() -> { if (seta != null) seta.setTextColor(vermelho); }, 600);
         ui.postDelayed(() -> { if (seta != null) seta.setTextColor(azul); }, 900);
+        ui.postDelayed(() -> { if (seta != null) seta.setTextColor(vermelho); }, 1200);
+        ui.postDelayed(() -> {
+            if (seta != null) seta.setTextColor(azul);
+            setaOcupada = false;
+        }, 1500);
     }
 
     @Override protected void onResume() {
