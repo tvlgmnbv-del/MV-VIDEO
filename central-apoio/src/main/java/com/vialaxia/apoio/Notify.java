@@ -19,7 +19,26 @@ import java.util.Locale;
 
 /** Notificação local com som do Apoio. */
 public final class Notify {
-    public static final String CANAL = "apoio_suporte";
+    public static final String CANAL = "apoio_suporte_v2";
+    /** Id fixo: uma notificacao so, com numero = bolinha no icone. */
+    public static final int ID_NOTIF = 42;
+
+    /** Som escolhido pelo Marco (1 sino, 2 marimba, 3 apito). */
+    public static int somEscolhido(Context c) {
+        int v = ApoioApp.prefs(c).getInt("som_mensagem", 1);
+        return (v >= 1 && v <= 3) ? v : 1;
+    }
+    public static void escolherSom(Context c, int qual) {
+        ApoioApp.prefs(c).edit().putInt("som_mensagem", qual).apply();
+    }
+
+    /** Limpa a bolinha vermelha do icone (abriu/leu). */
+    public static void limparBolinha(Context c) {
+        try {
+            ApoioApp.prefs(c).edit().putInt("nao_lidas", 0).apply();
+            c.getSystemService(NotificationManager.class).cancel(ID_NOTIF);
+        } catch (Throwable ignored) {}
+    }
 
     public static void criarCanal(Context c) {
         try {
@@ -28,6 +47,7 @@ public final class Notify {
                     CANAL, "Apoio Via Láxia", NotificationManager.IMPORTANCE_HIGH);
                 ch.setDescription("Mensagens de apoio dos usuários do Via Láxia");
                 ch.enableVibration(true);
+                ch.setShowBadge(true); // bolinha vermelha no icone
                 ch.setSound(RingtoneManager.getDefaultUri(
                     RingtoneManager.TYPE_NOTIFICATION), null);
                 c.getSystemService(NotificationManager.class)
@@ -50,15 +70,20 @@ public final class Notify {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification.Builder nb = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(c, CANAL) : new Notification.Builder(c);
-            Notification n = nb.setSmallIcon(android.R.drawable.ic_dialog_email)
+            int naoLidas = ApoioApp.prefs(c).getInt("nao_lidas", 0) + 1;
+            ApoioApp.prefs(c).edit().putInt("nao_lidas", naoLidas).apply();
+            nb.setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentTitle(titulo)
                 .setContentText(texto)
                 .setStyle(new Notification.BigTextStyle().bigText(texto))
                 .setContentIntent(pi).setAutoCancel(true)
-                .setDefaults(Notification.DEFAULT_ALL).build();
+                .setNumber(naoLidas)
+                .setDefaults(Notification.DEFAULT_ALL);
+            if (Build.VERSION.SDK_INT >= 26)
+                nb.setBadgeIconType(Notification.BADGE_ICON_SMALL);
             c.getSystemService(NotificationManager.class)
-                .notify((int) (System.currentTimeMillis() % 100000), n);
-            sino(c);
+                .notify(ID_NOTIF, nb.build());
+            tocarSom(c, somEscolhido(c));
             falarMensagemDeUsuario(c);
         } catch (Throwable ignored) {}
     }
@@ -76,7 +101,7 @@ public final class Notify {
             if (am != null && am.getStreamVolume(
                     AudioManager.STREAM_NOTIFICATION) == 0) return;
             final Context app = c.getApplicationContext();
-            // Espera as tres repicadas do sino terminarem.
+            // Espera o som escolhido terminar.
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 try {
                     if (voz == null) {
@@ -103,7 +128,7 @@ public final class Notify {
                         vozPendente = true;
                     }
                 } catch (Throwable ignored) {}
-            }, 1900);
+            }, somEscolhido(c) == 1 ? 1900 : 1200);
         } catch (Throwable ignored) {}
     }
 
@@ -115,10 +140,10 @@ public final class Notify {
         } catch (Throwable ignored) {}
     }
 
-    /** Sino agudo no tom de la (880 Hz, com harmonicos de sino):
-     *  tres repicadas — pim, pim, pim — bem audivel, no volume
-     *  de notificacao do aparelho. */
-    public static void sino(final Context c) {
+    /** Toca o som escolhido, sintetizado no aparelho, no volume
+     *  de notificacao: 1 sino pim pim pim (880 Hz), 2 marimba
+     *  alegre (tres notas subindo), 3 apito chamando (dois apitos). */
+    public static void tocarSom(final Context c, final int qual) {
         new Thread(() -> {
             AudioTrack track = null;
             try {
@@ -126,22 +151,50 @@ public final class Notify {
                 if (am != null && am.getStreamVolume(
                         AudioManager.STREAM_NOTIFICATION) == 0) return;
                 int rate = 44100;
-                double dur = 0.45;               // cada repicada
-                double gap = 0.18;               // silencio entre elas
-                int total = (int) (rate * (dur * 3 + gap * 2));
-                short[] buf = new short[total];
-                double[] freqs = {880.0, 1760.0, 2637.0, 3520.0};
-                double[] amps = {1.0, 0.55, 0.28, 0.14};
-                for (int ping = 0; ping < 3; ping++) {
-                    int start = (int) (rate * ping * (dur + gap));
-                    int len = (int) (rate * dur);
-                    for (int i = 0; i < len; i++) {
-                        double t = i / (double) rate;
-                        double env = Math.exp(-6.0 * t);
-                        double v = 0;
-                        for (int h = 0; h < freqs.length; h++)
-                            v += amps[h] * Math.sin(2 * Math.PI * freqs[h] * t);
-                        buf[start + i] = (short) (v * env * 14000);
+                double total = qual == 1 ? 1.71 : (qual == 2 ? 1.0 : 1.0);
+                short[] buf = new short[(int) (rate * total)];
+                if (qual == 1) {
+                    double dur = 0.45, gap = 0.18;
+                    double[] freqs = {880.0, 1760.0, 2637.0, 3520.0};
+                    double[] amps = {1.0, 0.55, 0.28, 0.14};
+                    for (int ping = 0; ping < 3; ping++) {
+                        int start = (int) (rate * ping * (dur + gap));
+                        int len = (int) (rate * dur);
+                        for (int i = 0; i < len && start + i < buf.length; i++) {
+                            double t = i / (double) rate;
+                            double env = Math.exp(-6.0 * t);
+                            double v = 0;
+                            for (int h = 0; h < freqs.length; h++)
+                                v += amps[h] * Math.sin(2 * Math.PI * freqs[h] * t);
+                            buf[start + i] = (short) (v * env * 14000);
+                        }
+                    }
+                } else if (qual == 2) {
+                    double[] notas = {523.25, 659.25, 783.99};
+                    for (int n = 0; n < 3; n++) {
+                        int start = (int) (rate * n * 0.18);
+                        int len = (int) (rate * 0.6);
+                        for (int i = 0; i < len && start + i < buf.length; i++) {
+                            double t = i / (double) rate;
+                            double env = Math.exp(-7.0 * t);
+                            double v = Math.sin(2 * Math.PI * notas[n] * t)
+                                + 0.3 * Math.sin(2 * Math.PI * notas[n] * 4 * t);
+                            buf[start + i] += (short) (v * env * 12000);
+                        }
+                    }
+                } else {
+                    double[][] apitos = {{0.0, 0.35}, {0.45, 0.5}};
+                    for (double[] ap : apitos) {
+                        int start = (int) (rate * ap[0]);
+                        int len = (int) (rate * ap[1]);
+                        for (int i = 0; i < len && start + i < buf.length; i++) {
+                            double t = i / (double) rate;
+                            double f = 1200 + 300 * Math.sin(2 * Math.PI * 8 * t);
+                            double env = Math.min(1, t * 20)
+                                * Math.exp(-1.5 * t / ap[1]);
+                            buf[start + i] += (short) (
+                                Math.sin(2 * Math.PI * f * t) * env * 11000);
+                        }
                     }
                 }
                 track = new AudioTrack.Builder()
@@ -159,7 +212,7 @@ public final class Notify {
                     .build();
                 track.write(buf, 0, buf.length);
                 track.play();
-                Thread.sleep((long) ((dur * 3 + gap * 2) * 1000) + 200);
+                Thread.sleep((long) (total * 1000) + 200);
             } catch (Throwable ignored) {
             } finally {
                 try { if (track != null) { track.stop(); track.release(); } }

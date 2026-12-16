@@ -1,4 +1,4 @@
-# Apoio 3.1.0 — central do Via Láxia
+# Apoio 3.4.0 — central do Via Láxia
 
 Android puro, **sem bibliotecas Firebase**. Fala com o Firebase
 `mv-video-d3ed0` por HTTPS direto: Auth REST e Firestore REST
@@ -24,3 +24,13 @@ teclado, notificações com som, setinha de atualização
 Ícones e foto são binários gerados na compilação manual, fora do
 snapshot. Compilar: `build_apk.sh` (precisa do JDK em
 `~/workspace/central-build/jdk/bin` no PATH).
+
+**Lixeira (3.3.0):** botão 🗑 na conversa e na lista de usuários, com confirmação; apaga mensagens e conversa no Firestore (regras permitem delete só para supportAdmin) e oculta no aparelho como reserva.
+
+**3.4.0:** ícone novo (só risco laranja em arco + "Apoio" em laranja,
+fundo transparente, adaptive icon); bolinha vermelha no ícone quando
+há mensagem nova (notificação com badge/número, canal
+`apoio_suporte_v2` com `setShowBadge(true)`, limpa ao abrir/ler);
+escolha do som da mensagem na tela inicial (1 sino pim pim pim
+padrão, 2 marimba alegre, 3 apito chamando — tocar ouve e guarda no
+aparelho), voz "mensagem de usuário" continua depois do som.

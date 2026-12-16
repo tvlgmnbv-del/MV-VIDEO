@@ -27,7 +27,7 @@ public final class Rest {
         public JSONObject fields;
     }
     public static final class Msg {
-        public String from = "", sender = "", text = "";
+        public String id = "", from = "", sender = "", text = "";
         public long when = 0;
     }
 
@@ -131,12 +131,33 @@ public final class Rest {
             JSONObject f = docs.getJSONObject(i).optJSONObject("fields");
             if (f == null) continue;
             Msg m = new Msg();
+            String dn = docs.getJSONObject(i).optString("name", "");
+            m.id = dn.substring(dn.lastIndexOf('/') + 1);
             m.from = str(f, "from"); m.sender = str(f, "senderName");
             m.text = str(f, "text"); m.when = time(f, "createdAt");
             out.add(m);
         }
         out.sort((a, b) -> Long.compare(a.when, b.when));
         return out;
+    }
+
+    /** Lixeira: apaga as mensagens e a conversa no Firestore.
+     *  Devolve quantas mensagens foram apagadas. Se as regras
+     *  recusarem (403), quem chama oculta a conversa no aparelho. */
+    public static int deleteChat(Context c, String chatId) throws Exception {
+        int apagadas = 0;
+        for (int rodada = 0; rodada < 10; rodada++) {
+            List<Msg> msgs = messages(c, chatId);
+            if (msgs.isEmpty()) break;
+            for (Msg m : msgs) {
+                if (m.id.isEmpty()) continue;
+                fs(c, "DELETE", "support_chats/" + enc(chatId)
+                    + "/messages/" + enc(m.id), null);
+                apagadas++;
+            }
+        }
+        fs(c, "DELETE", "support_chats/" + enc(chatId), null);
+        return apagadas;
     }
 
     /** Envia resposta do admin. Devolve aviso (vazio = tudo certo). */

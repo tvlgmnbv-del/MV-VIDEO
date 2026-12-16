@@ -48,6 +48,19 @@ public class ApoioApp extends Application {
         catch (Throwable ignored) {}
     }
 
+    /** Lixeira local: conversa apagada/ocultada neste aparelho.
+     *  Volta a aparecer se o usuário mandar mensagem nova depois. */
+    public static void hideChat(Context c, String chatId) {
+        try { prefs(c).edit()
+            .putLong("hidden_" + chatId, System.currentTimeMillis()).apply(); }
+        catch (Throwable ignored) {}
+    }
+
+    public static long hiddenAt(Context c, String chatId) {
+        try { return prefs(c).getLong("hidden_" + chatId, 0L); }
+        catch (Throwable ignored) { return 0L; }
+    }
+
     public static long seenAt(Context c, String chatId) {
         try { return prefs(c).getLong("seen_" + chatId, 0L); }
         catch (Throwable ignored) { return 0L; }

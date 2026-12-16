@@ -1,6 +1,7 @@
 package com.vialaxia.apoio;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -20,6 +21,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -34,6 +36,7 @@ public class ChatActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean alive = true;
     private boolean loading = false;
+    private boolean deleting = false;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -66,9 +69,24 @@ public class ChatActivity extends Activity {
         // comandos do celular quando o teclado esta fechado).
         aplicarInsetsConversa(root);
 
+        LinearLayout topo = new LinearLayout(this);
+        topo.setOrientation(LinearLayout.HORIZONTAL);
+        topo.setGravity(Gravity.CENTER_VERTICAL);
         TextView titulo = Ui.label(this, userName, 24, Color.WHITE);
         titulo.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(titulo, Ui.lp());
+        topo.addView(titulo, new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Lixeira: apaga esta conversa para não acumular.
+        Button lixeira = new Button(this);
+        lixeira.setText("🗑");
+        lixeira.setTextSize(24);
+        lixeira.setContentDescription("Apagar conversa");
+        lixeira.setBackgroundColor(Color.TRANSPARENT);
+        lixeira.setOnClickListener(v -> confirmarApagar());
+        topo.addView(lixeira, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(topo, Ui.lp());
         status = Ui.label(this, "Conversa individual — só você e este usuário.",
             14, Color.rgb(255, 220, 120));
         root.addView(status, Ui.lp());
@@ -176,6 +194,7 @@ public class ChatActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        Notify.limparBolinha(this);
         Ui.immersive(this);
         if (ApoioApp.unlocked) refresh();
     }
@@ -185,8 +204,44 @@ public class ChatActivity extends Activity {
         if (hasFocus) Ui.immersive(this);
     }
 
+    private void confirmarApagar() {
+        if (deleting || chatId.isEmpty()) return;
+        new AlertDialog.Builder(this)
+            .setTitle("Apagar conversa?")
+            .setMessage("Apaga a conversa com " + userName
+                + " e todas as mensagens dela, para não acumular. "
+                + "Não dá para desfazer.")
+            .setPositiveButton("Apagar", (d, w) -> apagar())
+            .setNegativeButton("Cancelar", null)
+            .show();
+    }
+
+    private void apagar() {
+        deleting = true;
+        status.setText("Apagando conversa…");
+        io.execute(() -> {
+            String aviso;
+            try {
+                Rest.ensureAnonymous(this);
+                Rest.deleteChat(this, chatId);
+                aviso = "Conversa apagada.";
+            } catch (Throwable t) {
+                // Regras recusaram: oculta neste aparelho para não acumular.
+                ApoioApp.hideChat(this, chatId);
+                aviso = "Conversa removida deste aparelho.";
+            }
+            ApoioApp.hideChat(this, chatId);
+            final String a = aviso;
+            ui.post(() -> {
+                Toast.makeText(this, a, Toast.LENGTH_LONG).show();
+                alive = false;
+                finish();
+            });
+        });
+    }
+
     private void refresh() {
-        if (loading) return;
+        if (loading || deleting) return;
         if (chatId.isEmpty()) { status.setText("Usuário sem código."); return; }
         loading = true;
         io.execute(() -> {
@@ -221,7 +276,7 @@ public class ChatActivity extends Activity {
             }
             loading = false;
             // Conversa viva a cada 3s; falha de rede tenta em 1,5s.
-            ui.postDelayed(() -> { if (alive) refresh(); }, ok ? 3000 : 1500);
+            ui.postDelayed(() -> { if (alive && !deleting) refresh(); }, ok ? 3000 : 1500);
         });
     }
 

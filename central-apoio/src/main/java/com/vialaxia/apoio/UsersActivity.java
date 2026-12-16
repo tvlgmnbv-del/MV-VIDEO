@@ -1,6 +1,7 @@
 package com.vialaxia.apoio;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -12,6 +13,8 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+import android.view.ViewGroup;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,6 +74,7 @@ public class UsersActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        Notify.limparBolinha(this);
         if (ApoioApp.unlocked) refresh();
     }
 
@@ -122,6 +126,8 @@ public class UsersActivity extends Activity {
         status.setText(sb.toString().trim());
 
         for (Rest.Doc d : byId.values()) {
+            long ocultada = ApoioApp.hiddenAt(this, d.id);
+            if (ocultada > 0 && d.updated <= ocultada) continue;
             boolean novo = d.updated > ApoioApp.seenAt(this, d.id)
                 && !d.last.isEmpty();
             StringBuilder label = new StringBuilder();
@@ -141,8 +147,56 @@ public class UsersActivity extends Activity {
                 i.putExtra("userName", doc.name);
                 startActivity(i);
             });
-            list.addView(b, Ui.lp());
+            LinearLayout linha = new LinearLayout(this);
+            linha.setOrientation(LinearLayout.HORIZONTAL);
+            linha.setGravity(Gravity.CENTER_VERTICAL);
+            linha.addView(b, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            // Lixeira por usuário: apaga a conversa para não acumular.
+            Button lixeira = new Button(this);
+            lixeira.setText("🗑");
+            lixeira.setTextSize(22);
+            lixeira.setContentDescription("Apagar conversa de " + doc.name);
+            lixeira.setBackgroundColor(Color.TRANSPARENT);
+            lixeira.setOnClickListener(v -> confirmarApagar(doc));
+            linha.addView(lixeira, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+            list.addView(linha, Ui.lp());
         }
+    }
+
+    private void confirmarApagar(Rest.Doc doc) {
+        new AlertDialog.Builder(this)
+            .setTitle("Apagar conversa?")
+            .setMessage("Apaga a conversa com " + doc.name
+                + " e todas as mensagens dela, para não acumular. "
+                + "Não dá para desfazer.")
+            .setPositiveButton("Apagar", (d, w) -> apagar(doc))
+            .setNegativeButton("Cancelar", null)
+            .show();
+    }
+
+    private void apagar(Rest.Doc doc) {
+        status.setText("Apagando conversa de " + doc.name + "…");
+        io.execute(() -> {
+            String aviso;
+            try {
+                Rest.ensureAnonymous(this);
+                Rest.deleteChat(this, doc.id);
+                aviso = "Conversa apagada.";
+            } catch (Throwable t) {
+                ApoioApp.hideChat(this, doc.id);
+                aviso = "Conversa removida deste aparelho.";
+            }
+            ApoioApp.hideChat(this, doc.id);
+            final String a = aviso;
+            ui.post(() -> {
+                if (!alive) return;
+                Toast.makeText(this, a, Toast.LENGTH_LONG).show();
+                refresh();
+            });
+        });
     }
 
     @Override protected void onDestroy() {
