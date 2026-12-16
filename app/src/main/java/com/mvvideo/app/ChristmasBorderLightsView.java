@@ -5,6 +5,9 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PathMeasure;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.MotionEvent;
 import android.view.View;
@@ -13,9 +16,10 @@ import android.view.ViewGroup;
 import java.util.Calendar;
 
 /**
- * Pisca-pisca de Natal ao redor da tela inteira, por dentro, com
- * mais brilho, mais luzinhas nas luminárias e lã colorida ao redor
- * do pisca-pisca, igual ao enfeite da vida real.
+ * Papai Noel pequenininho num trenó puxado por renas, fazendo
+ * voltas ao redor da tela inteira, por dentro (pedido do Marco:
+ * no lugar do pisca-pisca, que foi removido). Um só Papai Noel,
+ * um só trenó. Desenho vetorial leve, sem imagem externa.
  * No topo, perto da câmera, o nome dourado passa sem parar:
  * "Marco Lopes, desenvolvedor da Via Láxia".
  * Fica por cima de tudo (feed, perfis e demais telas), mas nunca
@@ -26,41 +30,39 @@ public class ChristmasBorderLightsView extends View {
     private static final String TAG = "via_laxia_christmas_border_lights";
     private static final String GOLD_NAME =
             "Marco Lopes, desenvolvedor da Via Láxia  ✦  ";
-    // Azul, vermelha, violeta, rosa, amarela e roxa.
-    private static final int[] COLORS = {
-            0xFF2E9BFF, // azul
-            0xFFFF3B30, // vermelha
-            0xFF8B5CFF, // violeta
-            0xFFFF5CA8, // rosa
-            0xFFFFD60A, // amarela
-            0xFFB03AFF  // roxa
-    };
-    // Lã colorida: tons macios, como fio de lã de verdade.
-    private static final int[] WOOL = {
-            0xFF7FC4FF, 0xFFFF8A80, 0xFFB39DDB,
-            0xFFFFABCC, 0xFFFFE082, 0xFFCE93D8
-    };
+    /** Uma volta completa ao redor da tela a cada tantos segundos. */
+    private static final float LAP_SECONDS = 18f;
+    private static final long TICK_MS = 50;
 
-    private final Paint wirePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint bulbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint woolPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint goldPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private int phase = 0;
-    private int tickCount = 0;
+    private final Path borderPath = new Path();
+    private final PathMeasure borderMeasure = new PathMeasure();
+    private final float[] pos = new float[2];
+    private final float[] tan = new float[2];
+    private float borderLength = 0f;
+    private float distance = 0f;
+    private float bobPhase = 0f;
     private float nameOffset = 0f;
     private boolean running = false;
+    private long lastTickAt = 0L;
 
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             if (!running) return;
-            tickCount++;
-            if (tickCount % 7 == 0) {
-                phase = (phase + 1) % COLORS.length;
+            long now = System.currentTimeMillis();
+            float dt = lastTickAt == 0L ? TICK_MS / 1000f
+                    : Math.min(0.25f, (now - lastTickAt) / 1000f);
+            lastTickAt = now;
+            if (borderLength > 0f) {
+                distance = (distance + borderLength / LAP_SECONDS * dt)
+                        % borderLength;
             }
-            nameOffset += dp(1.6f);
+            bobPhase += dt * 6f;
+            nameOffset += dp(1.6f) * (dt * 1000f / 60f);
             invalidate();
-            postDelayed(this, 60);
+            postDelayed(this, TICK_MS);
         }
     };
 
@@ -70,10 +72,8 @@ public class ChristmasBorderLightsView extends View {
         setFocusable(false);
         setFocusableInTouchMode(false);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        wirePaint.setStyle(Paint.Style.STROKE);
-        wirePaint.setColor(0xCC2E7D32);
-        bulbPaint.setStyle(Paint.Style.FILL);
-        woolPaint.setStyle(Paint.Style.FILL);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setStrokeCap(Paint.Cap.ROUND);
         goldPaint.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
         goldPaint.setColor(0xFFFFD700);
     }
@@ -86,7 +86,7 @@ public class ChristmasBorderLightsView extends View {
                 || (month == Calendar.JANUARY && day <= 6);
     }
 
-    /** Coloca (ou traz para frente) o pisca-pisca nesta tela. */
+    /** Coloca (ou traz para frente) o Papai Noel nesta tela. */
     public static void install(Activity activity) {
         try {
             if (activity == null || !isChristmasSeason()) return;
@@ -96,13 +96,13 @@ public class ChristmasBorderLightsView extends View {
                 existing.bringToFront();
                 return;
             }
-            ChristmasBorderLightsView lights =
+            ChristmasBorderLightsView santa =
                     new ChristmasBorderLightsView(activity);
-            lights.setTag(TAG);
-            decor.addView(lights, new ViewGroup.LayoutParams(
+            santa.setTag(TAG);
+            decor.addView(santa, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
-            lights.bringToFront();
+            santa.bringToFront();
         } catch (Exception ignored) {
         }
     }
@@ -118,7 +118,8 @@ public class ChristmasBorderLightsView extends View {
         super.onAttachedToWindow();
         if (!running) {
             running = true;
-            postDelayed(tick, 60);
+            lastTickAt = 0L;
+            postDelayed(tick, TICK_MS);
         }
     }
 
@@ -127,6 +128,23 @@ public class ChristmasBorderLightsView extends View {
         running = false;
         removeCallbacks(tick);
         super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        // Caminho arredondado por dentro da borda da tela: o trenó
+        // segue esse caminho e vira suave nas esquinas.
+        float inset = dp(24);
+        borderPath.reset();
+        if (w > inset * 2 && h > inset * 2) {
+            borderPath.addRoundRect(
+                    new RectF(inset, inset, w - inset, h - inset),
+                    dp(36), dp(36), Path.Direction.CW);
+        }
+        borderMeasure.setPath(borderPath, true);
+        borderLength = borderMeasure.getLength();
+        if (borderLength > 0f) distance %= borderLength;
     }
 
     private float dp(float value) {
@@ -140,80 +158,185 @@ public class ChristmasBorderLightsView extends View {
         int height = getHeight();
         if (width <= 0 || height <= 0) return;
 
-        float inset = dp(6);
-        float spacing = dp(22); // menor e mais afastado, tamanho original
-        float radius = dp(2.2f);
-        float glowRadius = dp(8); // brilha muito, mas menor
-
-        // Lã colorida ao redor do pisca-pisca, como na vida real:
-        // bolinhas macias e sobrepostas abraçando o fio.
-        drawWool(canvas, width, height, inset);
-
-        // Fio ao redor, por dentro da tela.
-        wirePaint.setStrokeWidth(Math.max(1f, dp(1.2f)));
-        canvas.drawRect(inset, inset, width - inset, height - inset, wirePaint);
-
-        int index = 0;
-        // Topo e parte de baixo: mais luzinhas nas luminárias.
-        for (float x = inset; x <= width - inset + 1; x += spacing) {
-            drawBulb(canvas, x, inset, index++, radius, glowRadius);
-            drawBulb(canvas, x, height - inset, index++, radius, glowRadius);
-        }
-        // Laterais.
-        for (float y = inset + spacing; y < height - inset; y += spacing) {
-            drawBulb(canvas, inset, y, index++, radius, glowRadius);
-            drawBulb(canvas, width - inset, y, index++, radius, glowRadius);
-        }
-
         drawGoldName(canvas, width);
+
+        if (borderLength <= 0f) return;
+        if (!borderMeasure.getPosTan(distance, pos, tan)) return;
+        float angle = (float) Math.toDegrees(Math.atan2(tan[1], tan[0]));
+
+        canvas.save();
+        canvas.translate(pos[0], pos[1] + (float) Math.sin(bobPhase) * dp(1.5f));
+        canvas.rotate(angle);
+        drawSleighWithSanta(canvas);
+        canvas.restore();
     }
 
-    private void drawWool(Canvas canvas, int width, int height, float inset) {
-        float step = dp(14);
-        float r = dp(3.5f);
-        int i = 0;
-        for (float x = inset; x <= width - inset + 1; x += step, i++) {
-            float wave = (float) Math.sin((x / dp(18)) + phase) * dp(2);
-            drawWoolPuff(canvas, x, inset + wave, i, r);
-            drawWoolPuff(canvas, x, height - inset - wave, i + 3, r);
+    /**
+     * Um só Papai Noel, um só trenó, puxado por duas renas.
+     * Coordenadas locais: frente do trenó para +x, tamanho total
+     * pequenininho (cerca de 96dp de comprimento).
+     */
+    private void drawSleighWithSanta(Canvas canvas) {
+        float u = dp(1); // unidade
+
+        // Rédeas: do trenó até as renas.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(1.1f * u);
+        paint.setColor(0xFF8D6E63);
+        canvas.drawLine(-14 * u, -8 * u, 26 * u, -7 * u, paint);
+        canvas.drawLine(-14 * u, -6 * u, 44 * u, -6 * u, paint);
+
+        // Duas renas em fila, a da frente com nariz vermelho.
+        drawReindeer(canvas, 34 * u, -2 * u, u, bobPhase, false);
+        drawReindeer(canvas, 52 * u, -3 * u, u, bobPhase + 1.6f, true);
+
+        // Saco de presentes atrás do Papai Noel.
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xFF2E7D32);
+        canvas.drawCircle(-30 * u, -10 * u, 7 * u, paint);
+        paint.setColor(0xFF43A047);
+        canvas.drawCircle(-32 * u, -13 * u, 4.5f * u, paint);
+
+        // Papai Noel sentado no trenó.
+        // Corpo (roupa vermelha).
+        paint.setColor(0xFFD32F2F);
+        canvas.drawRoundRect(new RectF(-26 * u, -16 * u, -14 * u, -2 * u),
+                5 * u, 5 * u, paint);
+        // Cinto preto com fivela dourada.
+        paint.setColor(0xFF212121);
+        canvas.drawRect(-26 * u, -8 * u, -14 * u, -5.5f * u, paint);
+        paint.setColor(0xFFFFD700);
+        canvas.drawRect(-21.5f * u, -8 * u, -18.5f * u, -5.5f * u, paint);
+        // Braço segurando as rédeas.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(3.4f * u);
+        paint.setColor(0xFFD32F2F);
+        canvas.drawLine(-16 * u, -13 * u, -9 * u, -8 * u, paint);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xFFFFCCBC);
+        canvas.drawCircle(-8.5f * u, -7.8f * u, 2 * u, paint);
+        // Barba branca.
+        paint.setColor(Color.WHITE);
+        canvas.drawCircle(-18 * u, -17 * u, 5.5f * u, paint);
+        canvas.drawCircle(-15.5f * u, -14.5f * u, 3.5f * u, paint);
+        // Rosto.
+        paint.setColor(0xFFFFCCBC);
+        canvas.drawCircle(-18.5f * u, -20 * u, 4.2f * u, paint);
+        // Olho e nariz.
+        paint.setColor(0xFF212121);
+        canvas.drawCircle(-16.8f * u, -20.5f * u, 0.7f * u, paint);
+        paint.setColor(0xFFEF9A9A);
+        canvas.drawCircle(-14.8f * u, -19.3f * u, 1.1f * u, paint);
+        // Gorro vermelho com faixa e pompom brancos.
+        Path hat = new Path();
+        hat.moveTo(-23 * u, -22.5f * u);
+        hat.lineTo(-14 * u, -22.5f * u);
+        hat.lineTo(-24 * u, -29 * u);
+        hat.close();
+        paint.setColor(0xFFD32F2F);
+        canvas.drawPath(hat, paint);
+        paint.setColor(Color.WHITE);
+        canvas.drawRoundRect(new RectF(-23.5f * u, -24 * u, -13.5f * u, -21.5f * u),
+                1.2f * u, 1.2f * u, paint);
+        canvas.drawCircle(-24.5f * u, -29.5f * u, 2.2f * u, paint);
+
+        // Trenó vermelho com detalhe dourado.
+        Path sleigh = new Path();
+        sleigh.moveTo(-36 * u, -8 * u);
+        sleigh.lineTo(-6 * u, -8 * u);
+        sleigh.quadTo(-2 * u, -8 * u, -3 * u, -2 * u);
+        sleigh.quadTo(-4 * u, 3 * u, -12 * u, 3.5f * u);
+        sleigh.lineTo(-30 * u, 3.5f * u);
+        sleigh.quadTo(-37 * u, 3 * u, -36 * u, -8 * u);
+        sleigh.close();
+        paint.setColor(0xFFC62828);
+        canvas.drawPath(sleigh, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(1.6f * u);
+        paint.setColor(0xFFFFD700);
+        canvas.drawLine(-35 * u, -6.5f * u, -7 * u, -6.5f * u, paint);
+        // Patins do trenó, dourados, com a ponta virada para cima.
+        paint.setStrokeWidth(1.8f * u);
+        Path runner = new Path();
+        runner.moveTo(-38 * u, 8 * u);
+        runner.lineTo(-2 * u, 8 * u);
+        runner.quadTo(4 * u, 8 * u, 5 * u, 2 * u);
+        canvas.drawPath(runner, paint);
+        canvas.drawLine(-32 * u, 3.5f * u, -32 * u, 8 * u, paint);
+        canvas.drawLine(-12 * u, 3.5f * u, -12 * u, 8 * u, paint);
+        paint.setStyle(Paint.Style.FILL);
+
+        // Brilhinhos dourados atrás do trenó.
+        paint.setColor(0xFFFFD700);
+        for (int i = 0; i < 4; i++) {
+            float sx = (-42 - i * 6) * u;
+            float sy = (float) Math.sin(bobPhase * 1.7f + i * 1.9f) * 4 * u;
+            paint.setAlpha(200 - i * 45);
+            canvas.drawCircle(sx, sy, (1.6f - i * 0.3f) * u, paint);
         }
-        for (float y = inset + step; y < height - inset; y += step, i++) {
-            float wave = (float) Math.sin((y / dp(18)) + phase) * dp(2);
-            drawWoolPuff(canvas, inset + wave, y, i, r);
-            drawWoolPuff(canvas, width - inset - wave, y, i + 3, r);
-        }
+        paint.setAlpha(255);
     }
 
-    private void drawWoolPuff(Canvas canvas, float x, float y, int index, float r) {
-        int color = WOOL[(index + phase) % WOOL.length];
-        woolPaint.setColor(color);
-        woolPaint.setAlpha(70);
-        canvas.drawCircle(x, y, r, woolPaint);
-        woolPaint.setAlpha(55);
-        canvas.drawCircle(x - r * 0.45f, y - r * 0.3f, r * 0.65f, woolPaint);
-        canvas.drawCircle(x + r * 0.45f, y + r * 0.3f, r * 0.65f, woolPaint);
-        woolPaint.setAlpha(255);
-    }
+    /** Rena pequenininha galopando, de perfil, olhando para +x. */
+    private void drawReindeer(Canvas canvas, float cx, float cy, float u,
+                              float phase, boolean redNose) {
+        float legSwing = (float) Math.sin(phase * 2.2f) * 4 * u;
 
-    private void drawBulb(Canvas canvas, float x, float y, int index,
-                          float radius, float glowRadius) {
-        int color = COLORS[(index + phase) % COLORS.length];
-        boolean dim = ((index + phase) % 3) == 0;
-        // Brilho forte em camadas ao redor da miniatura.
-        bulbPaint.setColor(color);
-        bulbPaint.setAlpha(dim ? 45 : 110);
-        canvas.drawCircle(x, y, glowRadius, bulbPaint);
-        bulbPaint.setAlpha(dim ? 80 : 170);
-        canvas.drawCircle(x, y, glowRadius * 0.6f, bulbPaint);
-        // Lampadazinha bem acesa.
-        bulbPaint.setAlpha(dim ? 190 : 255);
-        canvas.drawCircle(x, y, radius, bulbPaint);
-        // Pontinho de luz branca.
-        bulbPaint.setColor(Color.WHITE);
-        bulbPaint.setAlpha(dim ? 140 : 255);
-        canvas.drawCircle(x - radius * 0.35f, y - radius * 0.35f,
-                radius * 0.4f, bulbPaint);
-        bulbPaint.setAlpha(255);
+        // Pernas galopando.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2f * u);
+        paint.setColor(0xFF6D4C41);
+        canvas.drawLine(cx - 5 * u, cy + 3 * u,
+                cx - 7 * u - legSwing, cy + 9 * u, paint);
+        canvas.drawLine(cx - 3 * u, cy + 3 * u,
+                cx - 2 * u + legSwing, cy + 9 * u, paint);
+        canvas.drawLine(cx + 5 * u, cy + 3 * u,
+                cx + 7 * u + legSwing, cy + 9 * u, paint);
+        canvas.drawLine(cx + 7 * u, cy + 3 * u,
+                cx + 10 * u - legSwing, cy + 9 * u, paint);
+
+        // Corpo e pescoço.
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xFF8D6E63);
+        canvas.drawOval(new RectF(cx - 8 * u, cy - 4 * u,
+                cx + 8 * u, cy + 4.5f * u), paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(4.5f * u);
+        canvas.drawLine(cx + 6 * u, cy - 2 * u, cx + 10 * u, cy - 8 * u, paint);
+        paint.setStyle(Paint.Style.FILL);
+
+        // Coleira vermelha com sininho dourado.
+        paint.setColor(0xFFD32F2F);
+        canvas.drawCircle(cx + 8.5f * u, cy - 5 * u, 2.6f * u, paint);
+        paint.setColor(0xFFFFD700);
+        canvas.drawCircle(cx + 8.5f * u, cy - 2.2f * u, 1.2f * u, paint);
+
+        // Cabeça e focinho.
+        paint.setColor(0xFF8D6E63);
+        canvas.drawCircle(cx + 11 * u, cy - 9 * u, 3.6f * u, paint);
+        paint.setColor(0xFFBCAAA4);
+        canvas.drawOval(new RectF(cx + 12 * u, cy - 11 * u,
+                cx + 17 * u, cy - 7 * u), paint);
+        // Nariz (vermelho na rena da frente).
+        paint.setColor(redNose ? 0xFFFF1744 : 0xFF4E342E);
+        canvas.drawCircle(cx + 16.5f * u, cy - 9 * u, 1.5f * u, paint);
+        // Olho.
+        paint.setColor(0xFF212121);
+        canvas.drawCircle(cx + 11.5f * u, cy - 10 * u, 0.8f * u, paint);
+
+        // Chifres.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(1.3f * u);
+        paint.setColor(0xFF5D4037);
+        canvas.drawLine(cx + 10 * u, cy - 12 * u, cx + 7 * u, cy - 18 * u, paint);
+        canvas.drawLine(cx + 8.5f * u, cy - 15 * u, cx + 5 * u, cy - 16 * u, paint);
+        canvas.drawLine(cx + 12 * u, cy - 12 * u, cx + 11 * u, cy - 18.5f * u, paint);
+        canvas.drawLine(cx + 11.5f * u, cy - 15.5f * u, cx + 14 * u, cy - 17 * u, paint);
+        paint.setStyle(Paint.Style.FILL);
+
+        // Rabinho.
+        paint.setColor(Color.WHITE);
+        canvas.drawCircle(cx - 8.5f * u, cy - 2 * u, 1.8f * u, paint);
     }
 
     /** Nome dourado passando no topo, perto da câmera, sem parar. */
