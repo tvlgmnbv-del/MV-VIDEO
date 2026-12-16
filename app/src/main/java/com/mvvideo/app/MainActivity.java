@@ -2960,40 +2960,9 @@ public class MainActivity extends Activity {
             backArrow.setLayoutParams(backParams);
             backArrow.setOnClickListener(v -> show(profileFeedReturn));
             page.addView(backArrow);
-            LinearLayout arrows = new LinearLayout(this);
-            arrows.setOrientation(LinearLayout.VERTICAL);
-            arrows.setGravity(Gravity.CENTER);
-            FrameLayout.LayoutParams arrowsParams = new FrameLayout.LayoutParams(
-                    dp(56), ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.START | Gravity.CENTER_VERTICAL);
-            arrowsParams.setMargins(dp(6), 0, 0, 0);
-            arrows.setLayoutParams(arrowsParams);
-            TextView up = text("↑", "#FFFFFF", 36, true);
-            up.setGravity(Gravity.CENTER);
-            up.setShadowLayer(8, 0, 2, Color.BLACK);
-            up.setOnClickListener(v -> {
-                if (feedIndex > 0) {
-                    feedIndex--;
-                    userPausedVideo = false;
-                    renderFeedItem(feedItems.get(feedIndex));
-                }
-            });
-            arrows.addView(up);
-            TextView down = text("↓", "#FFFFFF", 36, true);
-            down.setGravity(Gravity.CENTER);
-            down.setShadowLayer(8, 0, 2, Color.BLACK);
-            down.setOnClickListener(v -> {
-                if (feedIndex < feedItems.size() - 1) {
-                    feedIndex++;
-                    userPausedVideo = false;
-                    renderFeedItem(feedItems.get(feedIndex));
-                } else {
-                    Toast.makeText(this, "Você viu todos os vídeos deste perfil.",
-                            Toast.LENGTH_SHORT).show();
-                }
-            });
-            arrows.addView(down);
-            page.addView(arrows);
+            // 0.47.14: sem setinhas de anterior/próximo na tela —
+            // próximo e anterior é só deslizar o dedo para cima
+            // ou para baixo, também no perfil.
         }
 
         // Pausa sem mostrar botão nenhum: clicou na tela, o vídeo
@@ -3075,7 +3044,18 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (currentVideoView != null) {
+                if (currentYoutubeWebView != null) {
+                    // 0.47.14: tocar no vídeo pausa/toca SEM mostrar
+                    // ícone nenhum (sem os dois pauzinhos de pausa e
+                    // sem triângulo de próximo/anterior do YouTube).
+                    // Próximo/anterior é só deslizar o dedo.
+                    userPausedVideo = !userPausedVideo;
+                    currentYoutubeWebView.evaluateJavascript(
+                            "var v=document.querySelector('video');"
+                            + (userPausedVideo
+                                    ? "if(v){v.pause();}"
+                                    : "if(v){v.play();}"), null);
+                } else if (currentVideoView != null) {
                     // Clicou, pausa e fica pausado até clicar de novo
                     // para despausar. Nada retoma o som sozinho.
                     if (currentVideoView.isPlaying()) {
@@ -3099,6 +3079,17 @@ public class MainActivity extends Activity {
         if (currentVideoView != null) {
             currentVideoView.setOnTouchListener(
                     (v, event) -> detector.onTouchEvent(event));
+        }
+        if (currentYoutubeWebView != null) {
+            // 0.47.14: o toque no vídeo do YouTube fica com o Via
+            // Láxia, não com o player do YouTube — assim não
+            // aparecem os ícones de pausa/próximo/anterior dele e
+            // o deslize para cima (próximo) e para baixo (anterior)
+            // funciona também nos vídeos semeados.
+            currentYoutubeWebView.setOnTouchListener((v, event) -> {
+                detector.onTouchEvent(event);
+                return true;
+            });
         }
     }
 

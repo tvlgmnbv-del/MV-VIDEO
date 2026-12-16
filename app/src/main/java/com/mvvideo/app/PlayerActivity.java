@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.net.Uri;
 import android.os.Bundle;
 import android.widget.Button;
-import android.widget.MediaController;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
@@ -48,15 +47,30 @@ public class PlayerActivity extends Activity {
             headers.put("Referer", "https://com.mvvideo.app/");
             webView.loadUrl(uri + sep
                     + "autoplay=1&playsinline=1&rel=0&modestbranding=1"
+                    + "&controls=0&fs=0&loop=1"
                     + "&enablejsapi=1&origin=https://com.mvvideo.app",
                     headers);
+            // 0.47.14: toque fica com o app — sem ícones de
+            // pausa/próximo do YouTube; tocar pausa/toca calado.
+            final boolean[] paused = {false};
+            webView.setOnTouchListener((v, event) -> {
+                if (event.getAction()
+                        == android.view.MotionEvent.ACTION_UP) {
+                    paused[0] = !paused[0];
+                    webView.evaluateJavascript(
+                            "var v=document.querySelector('video');"
+                            + (paused[0] ? "if(v){v.pause();}"
+                                    : "if(v){v.play();}"), null);
+                }
+                return true;
+            });
             setContentView(webView);
             return;
         }
 
-        MediaController controller = new MediaController(this);
-        controller.setAnchorView(videoView);
-        videoView.setMediaController(controller);
+        // 0.47.14: sem MediaController — nada de ícones de
+        // pausa/próximo ao tocar; tocar no vídeo pausa/toca.
+        videoView.setOnClickListener(v -> toggle.performClick());
         videoView.setVideoURI(Uri.parse(uri));
         videoView.setOnPreparedListener(mp -> {
             mp.setLooping(true);
