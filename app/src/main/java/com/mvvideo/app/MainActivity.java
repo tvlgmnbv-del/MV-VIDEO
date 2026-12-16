@@ -2291,19 +2291,22 @@ public class MainActivity extends Activity {
     // mostrando só vídeos de um usuário só. Dentro de cada autor a
     // ordem original/recência é preservada e nenhum vídeo é escondido;
     // se só houver um autor, mostra os vídeos dele normalmente.
+    private String feedAuthorKey(VideoStore.VideoItem video) {
+        if (video.ownerUsername != null && !video.ownerUsername.trim().isEmpty()) {
+            return "@" + video.ownerUsername.trim().toLowerCase(Locale.ROOT);
+        }
+        if (video.ownerId != null && !video.ownerId.trim().isEmpty()) {
+            return video.ownerId.trim();
+        }
+        return video.ownerName == null ? ""
+                : video.ownerName.trim().toLowerCase(Locale.ROOT);
+    }
+
     private List<VideoStore.VideoItem> interleaveFeedByAuthor(
             List<VideoStore.VideoItem> videos) {
         Map<String, List<VideoStore.VideoItem>> byAuthor = new LinkedHashMap<>();
         for (VideoStore.VideoItem video : videos) {
-            String key;
-            if (video.ownerUsername != null && !video.ownerUsername.trim().isEmpty()) {
-                key = "@" + video.ownerUsername.trim().toLowerCase(Locale.ROOT);
-            } else if (video.ownerId != null && !video.ownerId.trim().isEmpty()) {
-                key = video.ownerId.trim();
-            } else {
-                key = video.ownerName == null ? ""
-                        : video.ownerName.trim().toLowerCase(Locale.ROOT);
-            }
+            String key = feedAuthorKey(video);
             List<VideoStore.VideoItem> authorVideos = byAuthor.get(key);
             if (authorVideos == null) {
                 authorVideos = new ArrayList<>();
@@ -2312,11 +2315,22 @@ public class MainActivity extends Activity {
             authorVideos.add(video);
         }
         if (byAuthor.size() <= 1) return videos;
+        // 0.47.18: mistura de verdade — embaralha a ordem dos
+        // autores e os vídeos dentro de cada autor, e intercala em
+        // rodízio: passa um, passa outro, tudo misturado, nunca
+        // uma sequência só de uma pessoa.
+        List<List<VideoStore.VideoItem>> authors =
+                new ArrayList<>(byAuthor.values());
+        Random random = new Random();
+        for (List<VideoStore.VideoItem> authorVideos : authors) {
+            Collections.shuffle(authorVideos, random);
+        }
+        Collections.shuffle(authors, random);
         List<VideoStore.VideoItem> result = new ArrayList<>(videos.size());
         boolean added = true;
         for (int round = 0; added; round++) {
             added = false;
-            for (List<VideoStore.VideoItem> authorVideos : byAuthor.values()) {
+            for (List<VideoStore.VideoItem> authorVideos : authors) {
                 if (round < authorVideos.size()) {
                     result.add(authorVideos.get(round));
                     added = true;
@@ -2363,14 +2377,50 @@ public class MainActivity extends Activity {
     }
 
     private int addFeedPage(List<VideoStore.VideoItem> filtered) {
-        int added = 0;
+        // 0.47.18: monta a página sem repetir vídeo na sessão e
+        // sem deixar dois vídeos do mesmo autor colados, nem na
+        // virada de uma página para outra, quando houver outro
+        // autor disponível.
+        List<VideoStore.VideoItem> candidates = new ArrayList<>();
         for (VideoStore.VideoItem video : filtered) {
-            if (added >= FEED_PAGE_SIZE) break;
+            if (candidates.size() >= FEED_PAGE_SIZE * 3) break;
+            if (!seenFeedIds.contains(video.id)) candidates.add(video);
+        }
+        int added = 0;
+        while (added < FEED_PAGE_SIZE && !candidates.isEmpty()) {
+            String lastAuthor = feedItems.isEmpty() ? null
+                    : feedAuthorKey(feedItems.get(feedItems.size() - 1));
+            int pick = 0;
+            if (lastAuthor != null && !lastAuthor.isEmpty()) {
+                for (int i = 0; i < candidates.size(); i++) {
+                    if (!lastAuthor.equals(feedAuthorKey(candidates.get(i)))) {
+                        pick = i;
+                        break;
+                    }
+                }
+            }
+            VideoStore.VideoItem video = candidates.remove(pick);
             if (!seenFeedIds.add(video.id)) continue;
             feedItems.add(video);
             added++;
         }
         return added;
+    }
+
+    // 0.47.18: troca de vídeo num lugar só — deslize para cima,
+    // fim do vídeo e recuperação usam o mesmo caminho rápido,
+    // com a próxima reprodução já pré-carregada.
+    private boolean advanceFeed(int delta) {
+        if (delta > 0 && !profileFeedMode
+                && feedIndex >= feedItems.size() - 1) {
+            loadNextFeedPage();
+        }
+        int next = feedIndex + delta;
+        if (next < 0 || next >= feedItems.size()) return false;
+        feedIndex = next;
+        userPausedVideo = false;
+        renderFeedItem(feedItems.get(feedIndex));
+        return true;
     }
 
     // Canal oficial Via Láxia/@vialaxia: os vídeos de exemplo foram
@@ -2479,13 +2529,14 @@ public class MainActivity extends Activity {
 
     private String youtubePlayerUrl(String videoId, boolean autoplay,
                                     boolean nocookie) {
-        // Toca em loop como os curtos do feed, sem vídeos relacionados
-        // de outros canais no fim e com controles mínimos.
+        // 0.47.18: SEM loop — acabou o vídeo curto, o feed já
+        // joga o próximo no lugar (watchYoutubeEnded). Sem vídeos
+        // relacionados de outros canais e com controles mínimos.
         return (nocookie ? "https://www.youtube-nocookie.com/embed/"
                 : "https://www.youtube.com/embed/") + videoId
                 + "?autoplay=" + (autoplay ? "1" : "0")
                 + "&playsinline=1&rel=0&modestbranding=1&controls=0"
-                + "&loop=1&playlist=" + videoId + "&fs=0"
+                + "&fs=0"
                 + "&enablejsapi=1&origin=" + YOUTUBE_ORIGIN;
     }
 
@@ -2531,6 +2582,7 @@ public class MainActivity extends Activity {
                         if ("ok".equals(state)) {
                             consecutiveYoutubeSkips = 0;
                             youtubeLoadingChecks = 0;
+                            watchYoutubeEnded(webView);
                             return;
                         }
                         long elapsed = System.currentTimeMillis()
@@ -2564,6 +2616,42 @@ public class MainActivity extends Activity {
                         }
                     });
         }, youtubeLoadingChecks == 0 ? 1000 : 600);
+    }
+
+    // 0.47.18: acabou um vídeo, já joga outro no lugar. Confere
+    // o fim do player sem travar a tela; se o usuário pausou ou
+    // saiu do feed, não avança sozinho.
+    private void watchYoutubeEnded(WebView webView) {
+        handler.postDelayed(() -> {
+            if (webView != currentYoutubeWebView
+                    || !"home".equals(section) || userPausedVideo) return;
+            webView.evaluateJavascript(
+                    "(function(){var v=document.querySelector('video');"
+                    + "if(!v)return 'none';"
+                    + "if(v.ended)return 'ended';"
+                    + "if(v.duration>0&&v.currentTime>=v.duration-0.25)"
+                    + "return 'ended';"
+                    + "return 'playing';})()",
+                    value -> {
+                        if (webView != currentYoutubeWebView
+                                || !"home".equals(section)) return;
+                        String state = value == null ? ""
+                                : value.replace("\"", "");
+                        if ("ended".equals(state)) {
+                            if (!advanceFeed(1)) {
+                                // Último da lista: repete este em
+                                // vez de deixar a tela parada.
+                                webView.evaluateJavascript(
+                                        "var v=document.querySelector('video');"
+                                        + "if(v){v.currentTime=0;v.play();}",
+                                        null);
+                                watchYoutubeEnded(webView);
+                            }
+                        } else {
+                            watchYoutubeEnded(webView);
+                        }
+                    });
+        }, 700);
     }
 
     private WebView createYoutubeWebView() {
@@ -2695,7 +2783,9 @@ public class MainActivity extends Activity {
         String thumbUrl = video.thumbnailUrl != null
                 && video.thumbnailUrl.startsWith("https://")
                 ? video.thumbnailUrl
-                : "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
+                : (videoId == null || videoId.isEmpty() ? ""
+                        : "https://i.ytimg.com/vi/" + videoId
+                                + "/hqdefault.jpg");
         ImageView thumb = new ImageView(this);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
         // Nunca tela preta: fundo colorido do vídeo enquanto a
@@ -2705,6 +2795,7 @@ public class MainActivity extends Activity {
         page.addView(thumb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        if (thumbUrl.isEmpty()) return;
         Bitmap cached = thumbCache.get(thumbUrl);
         if (cached != null) {
             thumb.setImageBitmap(cached);
@@ -2788,13 +2879,17 @@ public class MainActivity extends Activity {
         if (isYoutubeEmbed(video.uri)) {
             addYoutubeEmbedView(page, video);
         } else if (video.uri != null && !video.uri.isEmpty()) {
+            // Miniatura atrás também no vídeo direto: troca com
+            // clareza, sem tela escura enquanto o próximo carrega.
+            addThumbnailBehind(page, video, "");
             VideoView videoView = new VideoView(this);
             currentVideoView = videoView;
             page.addView(videoView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             videoView.setVideoURI(Uri.parse(video.uri));
             videoView.setOnPreparedListener(mp -> {
-                mp.setLooping(true);
+                // 0.47.18: sem loop — terminou, avança sozinho.
+                mp.setLooping(false);
                 // Tela cheia de verdade: amplia e corta no centro
                 // (center-crop) até encostar na barrinha inferior,
                 // sem faixa preta enorme em cima/embaixo.
@@ -2822,6 +2917,15 @@ public class MainActivity extends Activity {
                 if (!userPausedVideo && "home".equals(section)
                         && currentVideoView == videoView) {
                     videoView.start();
+                }
+            });
+            videoView.setOnCompletionListener(mp -> {
+                if (currentVideoView == videoView
+                        && "home".equals(section) && !userPausedVideo) {
+                    if (!advanceFeed(1)) {
+                        videoView.seekTo(0);
+                        videoView.start();
+                    }
                 }
             });
             videoView.setOnErrorListener((mp, what, extra) -> {
@@ -3102,31 +3206,49 @@ public class MainActivity extends Activity {
         }
 
         GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            // 0.47.18: sensibilidade boa — deslize curto já troca
+            // o vídeo, sem precisar arrastar a tela inteira. Para
+            // cima é outro vídeo; para baixo, o anterior.
+            private float scrollAcc;
+            private boolean scrollDone;
+
             @Override
-            public boolean onDown(MotionEvent e) { return true; }
+            public boolean onDown(MotionEvent e) {
+                scrollAcc = 0;
+                scrollDone = false;
+                return true;
+            }
+
+            @Override
+            public boolean onScroll(MotionEvent e1, MotionEvent e2,
+                    float distanceX, float distanceY) {
+                if (scrollDone) return true;
+                scrollAcc += distanceY;
+                if (Math.abs(scrollAcc) < dp(48)) return true;
+                scrollDone = true;
+                if (scrollAcc > 0) {
+                    if (!advanceFeed(1)) {
+                        Toast.makeText(MainActivity.this, "Você viu todos os vídeos desta lista. Troque de categoria para ver mais.", Toast.LENGTH_SHORT).show();
+                    }
+                } else {
+                    advanceFeed(-1);
+                }
+                return true;
+            }
 
             @Override
             public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
-                if (e1 == null || e2 == null) return false;
+                if (scrollDone || e1 == null || e2 == null) return false;
                 float dy = e2.getY() - e1.getY();
-                if (Math.abs(dy) < dp(70)) return false;
+                if (Math.abs(dy) < dp(36)
+                        && Math.abs(velocityY) < 500) return false;
                 if (dy < 0) {
-                    if (!profileFeedMode && feedIndex >= feedItems.size() - 1) loadNextFeedPage();
-                    if (feedIndex < feedItems.size() - 1) {
-                        feedIndex++;
-                        userPausedVideo = false;
-                        renderFeedItem(feedItems.get(feedIndex));
-                        return true;
+                    if (!advanceFeed(1)) {
+                        Toast.makeText(MainActivity.this, "Você viu todos os vídeos desta lista. Troque de categoria para ver mais.", Toast.LENGTH_SHORT).show();
                     }
-                    Toast.makeText(MainActivity.this, "Você viu todos os vídeos desta lista. Troque de categoria para ver mais.", Toast.LENGTH_SHORT).show();
                     return true;
                 }
-                if (dy > 0 && feedIndex > 0) {
-                    feedIndex--;
-                    userPausedVideo = false;
-                    renderFeedItem(feedItems.get(feedIndex));
-                    return true;
-                }
+                if (dy > 0) return advanceFeed(-1);
                 return false;
             }
 
