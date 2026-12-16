@@ -205,6 +205,10 @@ public class MainActivity extends Activity {
     // 0.47.15: relógio do vigia — troca/recuperação em até ~4 s.
     private long youtubeWatchStartedAt = 0L;
     private boolean currentYoutubePlaying = false;
+    // 0.47.27: vídeo indisponível/recusado nesta sessão não
+    // volta a ser oferecido — usuário só vê vídeo que toca.
+    private final java.util.Set<String> brokenYoutubeIds =
+            new HashSet<>();
     private static final java.util.Map<String, Bitmap> thumbCache =
             new java.util.LinkedHashMap<>();
     private List<VideoStore.VideoItem> searchResults = new ArrayList<>();
@@ -2758,6 +2762,7 @@ public class MainActivity extends Activity {
                             watchYoutubePlayer(webView);
                             return;
                         }
+                        brokenYoutubeIds.add(videoId);
                         if (consecutiveYoutubeSkips < 20
                                 && feedIndex < feedItems.size() - 1) {
                             consecutiveYoutubeSkips++;
@@ -2923,7 +2928,8 @@ public class MainActivity extends Activity {
             VideoStore.VideoItem next = feedItems.get(i);
             if (!isYoutubeEmbed(next.uri)) continue;
             String id = youtubeEmbedId(next.uri);
-            if (id.isEmpty() || youtubePool.containsKey(id)) continue;
+            if (id.isEmpty() || youtubePool.containsKey(id)
+                    || brokenYoutubeIds.contains(id)) continue;
             final String preloadId = id;
             handler.postDelayed(() -> {
                 if (!"home".equals(section)) return;
@@ -3204,6 +3210,16 @@ public class MainActivity extends Activity {
         if (video.remote
                 && !RemoteVideos.isPlayableFeedUri(video.uri)) {
             handler.post(this::skipBrokenFeedVideo);
+            return;
+        }
+        // 0.47.27: já falhou nesta sessão? Nem mostra: pula
+        // direto para o próximo tocável, sem tela preta parada.
+        if (isYoutubeEmbed(video.uri)
+                && brokenYoutubeIds.contains(
+                        youtubeEmbedId(video.uri))) {
+            handler.post(() -> {
+                if (!advanceFeed(1)) loadNextFeedPage();
+            });
             return;
         }
         VideoStore.addHistory(this, video);
