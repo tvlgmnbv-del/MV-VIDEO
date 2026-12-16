@@ -5,19 +5,21 @@ import android.content.SharedPreferences;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
 
-/** Central nova (2.0.0), do zero. Ligada só ao Firebase mv-video-d3ed0. */
+/** Central nova (2.0.1), do zero. Ligada só ao Firebase mv-video-d3ed0. */
 public class CentralApp extends Application {
     public static boolean firebaseReady = false;
     public static String firebaseError = "";
 
     @Override public void onCreate() {
         super.onCreate();
-        // Nunca fecha sozinha: erro fatal fica guardado e é mostrado na tela.
+        // Erro fatal fica guardado e é mostrado na próxima abertura.
+        // Encadeia o tratador anterior: engolir a exceção deixava o processo
+        // zumbi e a central "fazia que entrava e saía" sem mostrar o motivo.
+        final Thread.UncaughtExceptionHandler prev =
+            Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
-            try {
-                getSharedPreferences("central", MODE_PRIVATE).edit()
-                    .putString("last_error", String.valueOf(e)).apply();
-            } catch (Throwable ignored) {}
+            saveError(this, e);
+            if (prev != null) prev.uncaughtException(t, e);
         });
         try {
             if (FirebaseApp.getApps(this).isEmpty()) {
@@ -34,6 +36,15 @@ public class CentralApp extends Application {
             firebaseReady = false;
             firebaseError = String.valueOf(e.getMessage());
         }
+    }
+
+    public static void saveError(android.content.Context c, Throwable e) {
+        try {
+            String msg = e == null ? "" : String.valueOf(e);
+            if (msg.length() > 600) msg = msg.substring(0, 600);
+            c.getSharedPreferences("central", MODE_PRIVATE).edit()
+                .putString("last_error", msg).commit();
+        } catch (Throwable ignored) {}
     }
 
     public static String lastError(android.content.Context c) {

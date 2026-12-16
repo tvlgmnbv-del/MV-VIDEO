@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <application
         android:name=".CentralApp"
         android:allowBackup="false"
@@ -21,6 +23,13 @@
         </activity>
         <activity android:name=".ChatActivity" android:exported="false"
             android:label="Central" android:screenOrientation="portrait" />
+        <service android:name=".CentralService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service android:name=".CentralMessagingService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
         <!-- Registradores do Firebase: sem eles a central abre e fecha. -->
         <provider android:name="com.google.firebase.provider.FirebaseInitProvider"
             android:authorities="com.vialaxia.central.firebaseinitprovider"

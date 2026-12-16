@@ -32,6 +32,17 @@ public class ChatActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        try { buildUi(); } catch (Throwable t) {
+            CentralApp.saveError(this, t);
+            TextView tv = new TextView(this);
+            tv.setText("Central FIREBASE\n\nErro ao abrir a conversa: " + t.getMessage()
+                + "\nVolte e tente de novo.");
+            tv.setTextSize(18); tv.setPadding(40, 40, 40, 40);
+            setContentView(tv);
+        }
+    }
+
+    private void buildUi() {
         chatId = getIntent().getStringExtra("chatId");
         userName = getIntent().getStringExtra("userName");
         LinearLayout root = new LinearLayout(this);
@@ -74,7 +85,7 @@ public class ChatActivity extends Activity {
                 .collection("support_chats").document(chatId)
                 .collection("messages").orderBy("createdAt", Query.Direction.ASCENDING)
                 .limit(200)
-                .addSnapshotListener((snap, err) -> {
+                .addSnapshotListener((snap, err) -> { try {
                     if (err != null) {
                         messages.setText("O Firebase recusou a leitura: " + err.getMessage()
                             + "\nSe for permissão, falta supportAdmins/{seu UID}.");
@@ -90,7 +101,13 @@ public class ChatActivity extends Activity {
                         sb.append(name).append(":\n").append(str(d, "text")).append("\n\n");
                     }
                     messages.setText(sb.length() == 0 ? "Nenhuma mensagem ainda." : sb.toString());
-                    scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
+                    scroll.post(() -> { try { scroll.fullScroll(ScrollView.FOCUS_DOWN); }
+                        catch (Throwable ignored) {} });
+                    } catch (Throwable t) {
+                        CentralApp.saveError(this, t);
+                        try { messages.setText("Erro na conversa: " + t.getMessage()); }
+                        catch (Throwable ignored) {}
+                    }
                 });
         } catch (Throwable t) {
             messages.setText("Erro ao abrir a conversa: " + t.getMessage());
@@ -137,7 +154,7 @@ public class ChatActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (reg != null) reg.remove();
-        super.onDestroy();
+        try { if (reg != null) reg.remove(); } catch (Throwable ignored) {}
+        try { super.onDestroy(); } catch (Throwable ignored) {}
     }
 }

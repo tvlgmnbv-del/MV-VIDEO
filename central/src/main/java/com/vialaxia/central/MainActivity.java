@@ -30,6 +30,9 @@ import com.google.firebase.firestore.DocumentSnapshot;
 import com.google.firebase.firestore.FirebaseFirestore;
 import com.google.firebase.firestore.ListenerRegistration;
 import com.google.firebase.firestore.Query;
+import com.google.firebase.firestore.FieldValue;
+import com.google.firebase.firestore.SetOptions;
+import com.google.firebase.messaging.FirebaseMessaging;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -132,9 +135,9 @@ public class MainActivity extends Activity {
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         Button t1 = btn("SUPORTE"), t2 = btn("ENTRADAS"), t3 = btn("USUÁRIOS");
-        t1.setOnClickListener(v -> { tab = "suporte"; refreshAuth(); });
-        t2.setOnClickListener(v -> { tab = "entradas"; refreshAuth(); });
-        t3.setOnClickListener(v -> { tab = "usuarios"; refreshAuth(); });
+        t1.setOnClickListener(v -> safe("Erro", () -> { tab = "suporte"; refreshAuth(); }));
+        t2.setOnClickListener(v -> safe("Erro", () -> { tab = "entradas"; refreshAuth(); }));
+        t3.setOnClickListener(v -> safe("Erro", () -> { tab = "usuarios"; refreshAuth(); }));
         tabs.addView(t1); tabs.addView(t2); tabs.addView(t3);
         root.addView(tabs, lp());
 
@@ -150,8 +153,52 @@ public class MainActivity extends Activity {
     }
 
     private void showErr(String where, Throwable t) {
+        CentralApp.saveError(this, t);
         try { status.setText(where + ": " + t.getMessage()); } catch (Throwable ignored) {}
-        Toast.makeText(this, where + ": " + t.getMessage(), Toast.LENGTH_LONG).show();
+        try { Toast.makeText(this, where + ": " + t.getMessage(), Toast.LENGTH_LONG).show(); }
+        catch (Throwable ignored) {}
+    }
+
+    private interface SafeRun { void run() throws Throwable; }
+    private void safe(String where, SafeRun r) {
+        try { r.run(); } catch (Throwable t) { showErr(where, t); }
+    }
+
+    private void startCentralService() {
+        safe("Erro ao ligar o serviço de notificações", () -> {
+            Intent i = new Intent(this, CentralService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        });
+    }
+    private void stopCentralService() {
+        safe("Erro ao desligar o serviço", () ->
+            stopService(new Intent(this, CentralService.class)));
+    }
+
+    /** Base FCM: token registrado no Firestore para quando Functions/Blaze entrarem. */
+    private void registerFcm(FirebaseUser u) {
+        safe("Erro no FCM", () -> {
+            FirebaseMessaging.getInstance().subscribeToTopic("central_admin");
+            FirebaseMessaging.getInstance().getToken()
+                .addOnSuccessListener(token -> safe("Erro ao guardar token FCM", () -> {
+                    getSharedPreferences("central", MODE_PRIVATE).edit()
+                        .putString("fcm_token", token).apply();
+                    Map<String, Object> dev = new HashMap<>();
+                    dev.put("fcmToken", token);
+                    dev.put("platform", "android-central");
+                    dev.put("email", u.getEmail());
+                    dev.put("updatedAt", FieldValue.serverTimestamp());
+                    db().collection("admin_devices").document(u.getUid())
+                        .set(dev, SetOptions.merge())
+                        .addOnFailureListener(e -> safe("Token FCM", () ->
+                            status.setText(status.getText()
+                                + "\nToken de notificação guardado no aparelho; "
+                                + "o Firebase ainda não liberou registrar ("
+                                + e.getMessage() + ").")));
+                }))
+                .addOnFailureListener(e -> CentralApp.saveError(this, e));
+        });
     }
 
     private FirebaseFirestore db() { return FirebaseFirestore.getInstance(); }
@@ -161,7 +208,7 @@ public class MainActivity extends Activity {
             FirebaseUser u = FirebaseAuth.getInstance().getCurrentUser();
             if (u != null) {
                 FirebaseAuth.getInstance().signOut();
-                stopListeners(); refreshAuth();
+                stopListeners(); stopCentralService(); refreshAuth();
                 status.setText("Você saiu. Entre de novo para ver as mensagens.");
                 return;
             }
@@ -174,23 +221,24 @@ public class MainActivity extends Activity {
             loginBtn.setEnabled(false);
             status.setText("Entrando no Firebase…");
             FirebaseAuth.getInstance().signInWithEmailAndPassword(email, pass)
-                .addOnSuccessListener(r -> {
+                .addOnSuccessListener(r -> safe("Erro depois de entrar", () -> {
                     loginBtn.setEnabled(true); passIn.setText("");
                     status.setText("Entrou! Carregando do Firebase…");
                     refreshAuth();
-                })
-                .addOnFailureListener(e -> {
+                }))
+                .addOnFailureListener(e -> safe("Erro no login", () -> {
                     loginBtn.setEnabled(true);
                     status.setText("Não entrou: " + e.getMessage()
                         + "\nConfira e-mail e senha da conta dona do Firebase.");
-                });
+                }));
         } catch (Throwable t) { showErr("Erro no login", t); }
     }
 
     private void stopListeners() {
-        if (chatsReg != null) { chatsReg.remove(); chatsReg = null; }
-        if (eventsReg != null) { eventsReg.remove(); eventsReg = null; }
-        if (usersReg != null) { usersReg.remove(); usersReg = null; }
+        try { if (chatsReg != null) chatsReg.remove(); } catch (Throwable ignored) {}
+        try { if (eventsReg != null) eventsReg.remove(); } catch (Throwable ignored) {}
+        try { if (usersReg != null) usersReg.remove(); } catch (Throwable ignored) {}
+        chatsReg = null; eventsReg = null; usersReg = null;
     }
 
     private void refreshAuth() {
@@ -208,19 +256,21 @@ public class MainActivity extends Activity {
             uidView.setText("Seu código (UID): " + u.getUid());
             checkAdmin(u);
             startListeners();
+            startCentralService();
+            registerFcm(u);
         } catch (Throwable t) { showErr("Erro", t); }
     }
 
     private void checkAdmin(FirebaseUser u) {
         try {
             db().collection("supportAdmins").document(u.getUid()).get()
-                .addOnSuccessListener(d -> {
+                .addOnSuccessListener(d -> safe("Erro ao conferir liberação", () -> {
                     if (!d.exists())
                         status.setText("Falta a liberação: crie no Firebase o documento supportAdmins/"
                             + u.getUid() + " — sem ele as regras recusam a leitura do suporte.");
                     else status.setText("Liberado! Suporte, entradas e usuários chegam do Firebase em tempo real.");
-                })
-                .addOnFailureListener(e -> status.setText("Não deu para conferir a liberação: " + e.getMessage()));
+                }))
+                .addOnFailureListener(e -> safe("Erro ao conferir liberação", () -> status.setText("Não deu para conferir a liberação: " + e.getMessage())));
         } catch (Throwable t) { showErr("Erro ao conferir liberação", t); }
     }
 
@@ -255,7 +305,7 @@ public class MainActivity extends Activity {
         try {
             chatsReg = db().collection("support_chats")
                 .orderBy("updatedAt", Query.Direction.DESCENDING).limit(50)
-                .addSnapshotListener((snap, err) -> {
+                .addSnapshotListener((snap, err) -> safe("Erro no suporte em tempo real", () -> {
                     if (err != null) { chatsError(err); return; }
                     if (snap == null) return;
                     listBox.removeAllViews();
@@ -275,13 +325,14 @@ public class MainActivity extends Activity {
                             notifyNew("Suporte Via Láxia — " + name, last);
                     }
                     firstChats = false;
-                });
+                }));
         } catch (Throwable t) { showErr("Erro ao ouvir o suporte", t); }
     }
 
     private void chatsError(Exception err) {
         listBox.removeAllViews();
-        FirebaseUser u = FirebaseAuth.getInstance().getCurrentUser();
+        FirebaseUser u = null;
+        try { u = FirebaseAuth.getInstance().getCurrentUser(); } catch (Throwable ignored) {}
         listBox.addView(row("O Firebase recusou a leitura do suporte: " + err.getMessage()
             + (u != null ? "\n\nProvavelmente falta o documento supportAdmins/" + u.getUid()
             + " no Firebase. Crie esse documento e abra a central de novo." : ""), null));
@@ -292,7 +343,7 @@ public class MainActivity extends Activity {
         try {
             eventsReg = db().collection("admin_events")
                 .orderBy("createdAt", Query.Direction.DESCENDING).limit(50)
-                .addSnapshotListener((snap, err) -> {
+                .addSnapshotListener((snap, err) -> safe("Erro nas entradas em tempo real", () -> {
                     if (err != null) {
                         listBox.removeAllViews();
                         listBox.addView(row("Sem entradas para mostrar: " + err.getMessage()
@@ -308,7 +359,7 @@ public class MainActivity extends Activity {
                     for (DocumentSnapshot d : snap.getDocuments())
                         listBox.addView(row(s(d, "title", "type", "event") + "\n"
                             + s(d, "message", "userName", "name", "email"), null));
-                });
+                }));
         } catch (Throwable t) { showErr("Erro ao ouvir entradas", t); }
     }
 
@@ -316,7 +367,7 @@ public class MainActivity extends Activity {
         listTitle.setText("USUÁRIOS do Via Láxia");
         try {
             usersReg = db().collection("users").limit(50)
-                .addSnapshotListener((snap, err) -> {
+                .addSnapshotListener((snap, err) -> safe("Erro nos usuários em tempo real", () -> {
                     if (err != null) {
                         listBox.removeAllViews();
                         listBox.addView(row("O Firebase recusou a lista de usuários: "
@@ -334,7 +385,7 @@ public class MainActivity extends Activity {
                         listBox.addView(row((name.isEmpty() ? "Usuário" : name)
                             + (email.isEmpty() ? "" : "\n" + email), null));
                     }
-                });
+                }));
         } catch (Throwable t) { showErr("Erro ao ouvir usuários", t); }
     }
 
@@ -391,8 +442,8 @@ public class MainActivity extends Activity {
                         }
                     } catch (Throwable t) { showErr("Erro na atualização", t); }
                 })
-                .addOnFailureListener(e -> status.setText(
-                    "Não deu para conferir atualização: " + e.getMessage()));
+                .addOnFailureListener(e -> safe("Erro na atualização", () -> status.setText(
+                    "Não deu para conferir atualização: " + e.getMessage())));
         } catch (Throwable t) { showErr("Erro na atualização", t); }
     }
 
@@ -404,5 +455,5 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onDestroy() { stopListeners(); super.onDestroy(); }
+    @Override protected void onDestroy() { stopListeners(); try { super.onDestroy(); } catch (Throwable ignored) {} }
 }
