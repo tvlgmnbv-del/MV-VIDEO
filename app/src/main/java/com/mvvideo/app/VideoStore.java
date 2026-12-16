@@ -44,6 +44,7 @@ final class VideoStore {
         String syncState;
         String coverIcon;
         int coverColor;
+        long durationSeconds = -1;
 
         VideoItem(String uri, String title, String caption, boolean draft, long createdAt) {
             this.id = "local_" + createdAt + "_" + Math.abs((uri + title).hashCode());

@@ -31,6 +31,22 @@ public class PlayerActivity extends Activity {
             return;
         }
 
+        // Vídeo externo (YouTube): o VideoView não toca URL de embed;
+        // mostra um mini-player WebView dentro do app.
+        if (uri.startsWith("https://www.youtube.com/embed/")) {
+            android.webkit.WebView webView = new android.webkit.WebView(this);
+            webView.getSettings().setJavaScriptEnabled(true);
+            webView.setWebChromeClient(new android.webkit.WebChromeClient());
+            webView.loadDataWithBaseURL("https://www.youtube.com",
+                    "<html><body style='margin:0;background:#000'>"
+                    + "<iframe width='100%' height='100%' src='" + uri
+                    + "?autoplay=1&rel=0' frameborder='0' "
+                    + "allow='autoplay; fullscreen' allowfullscreen></iframe>"
+                    + "</body></html>", "text/html", "utf-8", null);
+            setContentView(webView);
+            return;
+        }
+
         MediaController controller = new MediaController(this);
         controller.setAnchorView(videoView);
         videoView.setMediaController(controller);

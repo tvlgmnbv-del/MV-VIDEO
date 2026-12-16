@@ -7,12 +7,23 @@ android {
     namespace = "com.mvvideo.app"
     compileSdk = 35
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 68
-        versionName = "0.47.3"
+        versionCode = 69
+        versionName = "0.47.4"
+        // Chaves lidas de variáveis de ambiente na hora de compilar; sem
+        // valor por omissão e sem chave no código. Sem YOUTUBE_API_KEY a
+        // busca fica só no Firebase (fallback desactivado).
+        buildConfigField("String", "YOUTUBE_API_KEY",
+            "\"" + (System.getenv("YOUTUBE_API_KEY") ?: "") + "\"")
+        buildConfigField("String", "GEMINI_API_KEY",
+            "\"" + (System.getenv("GEMINI_API_KEY") ?: "") + "\"")
     }
 
     // Assinatura estável de teste: sem isto, cada máquina de compilação gera

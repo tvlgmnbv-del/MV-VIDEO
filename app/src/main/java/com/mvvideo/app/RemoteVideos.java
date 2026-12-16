@@ -63,6 +63,22 @@ final class RemoteVideos {
         payload.put("aiInterference", item.aiInterference);
         payload.put("forbidShare", item.forbidShare);
         payload.put("forbidComments", item.forbidComments);
+        // Duração real do arquivo local (para o filtro de até 60 s no
+        // feed): só grava se der para ler; se não der, publica sem o
+        // campo e não trava nada.
+        try {
+            android.media.MediaMetadataRetriever retriever =
+                    new android.media.MediaMetadataRetriever();
+            retriever.setDataSource(context, android.net.Uri.parse(item.uri));
+            String duration = retriever.extractMetadata(
+                    android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            retriever.release();
+            if (duration != null) {
+                payload.put("durationSeconds",
+                        Math.max(0, Long.parseLong(duration) / 1000L));
+            }
+        } catch (Exception ignored) {
+        }
         // Grava direto, sem get antes: vídeo ainda não registrado
         // voltava PERMISSION_DENIED nas regras antigas (documento
         // inexistente) e nunca era criado. Se já existir aprovado,
@@ -87,6 +103,8 @@ final class RemoteVideos {
                         payload.remove("aiInterference");
                         payload.remove("forbidShare");
                         payload.remove("forbidComments");
+                        payload.remove("searchTitle");
+                        payload.remove("durationSeconds");
                         FirebaseBackend.videoDocument(item.id).set(payload)
                             .addOnSuccessListener(unused2 -> {
                                 VideoStore.updateSyncState(context, item.id, "synced");
@@ -293,6 +311,8 @@ final class RemoteVideos {
         video.forbidComments = Boolean.TRUE.equals(doc.getBoolean("forbidComments"));
         video.ownerId = ownerUid;
         video.ownerUsername = ProfileStore.normalizeUsername(text(doc, "ownerUsername"));
+        Long durationSeconds = doc.getLong("durationSeconds");
+        if (durationSeconds != null) video.durationSeconds = durationSeconds;
         video.remote = true;
         video.filePending = playbackUrl.isEmpty();
         video.status = text(doc, "status");

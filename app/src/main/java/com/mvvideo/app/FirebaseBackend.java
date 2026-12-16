@@ -343,6 +343,8 @@ public final class FirebaseBackend {
         data.put("title", safe(title).isEmpty() || "Vídeo sem título".equals(safe(title))
                 ? safe(ownerName, 160).isEmpty() ? "Via Láxia" : safe(ownerName, 160)
                 : safe(title, 160));
+        // Título normalizado para a busca no Firebase (publicações novas).
+        data.put("searchTitle", PublicProfileSearch.searchKey(safe(title, 160)));
         data.put("caption", safe(caption, 1000));
         data.put("category", safe(category).isEmpty() ? "Alegria" : safe(category, 60));
         data.put("storagePath", safe(storagePath, 500));

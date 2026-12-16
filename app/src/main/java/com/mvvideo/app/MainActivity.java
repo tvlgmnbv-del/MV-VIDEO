@@ -65,6 +65,9 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import android.widget.VideoView;
 
 import java.io.File;
@@ -164,6 +167,9 @@ public class MainActivity extends Activity {
     private boolean userPausedVideo = false;
     private String profileFeedReturn = "profile";
     private VideoView currentVideoView;
+    private WebView currentYoutubeWebView;
+    private List<VideoStore.VideoItem> searchResults = new ArrayList<>();
+    private boolean showingSearchResults = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     // Abertura 0.47.3: mensagem dourada piscando por 5 segundos antes
@@ -791,10 +797,13 @@ public class MainActivity extends Activity {
 
     private boolean localProfileReady() {
         SharedPreferences prefs = VideoStore.prefs(this);
+        // Sem data de nascimento: dado sensível, fica para a etapa de
+        // pagamentos. O perfil completa com nome + @ válido + e-mail válido.
         return !prefs.getString("profile_name", "").trim().isEmpty()
                 && ProfileStore.usernameError(
                         prefs.getString("profile_username", ""), null) == null
-                && !prefs.getString("profile_birth_date", "").trim().isEmpty();
+                && prefs.getString("profile_email", "").trim()
+                        .matches("^[^@ ]+@[^@ ]+\\.[^@ ]+$");
     }
 
     private boolean profileGatePassed() {
@@ -814,7 +823,7 @@ public class MainActivity extends Activity {
 
     private void show(String next) {
         // Sem login no início: vídeos abrem direto. Perfil é pedido só
-        // ao tocar em Perfil (nome, foto, apelido/@ e data de nascimento).
+        // ao tocar em Perfil (nome completo, foto, apelido/@ e e-mail).
         if (!pendingProfileUsername.isEmpty()
                 && !"remote_profile".equals(next)) {
             String username = pendingProfileUsername;
@@ -1455,13 +1464,25 @@ public class MainActivity extends Activity {
             section = "home";
             show("home");
         };
-        RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
+        // Busca de vídeos: Firebase primeiro; se não achar nada, o
+        // fallback busca no YouTube (a tela só mostra o Láxia Vídeo).
+        // O Gemini só interpreta a pesquisa — não é fonte de vídeo.
+        if (typed == null || typed.trim().isEmpty()) {
+            showingSearchResults = false;
+            searchResults.clear();
+            finish.run();
+            return;
+        }
+        VideoSearch.searchVideos(this, typed, new VideoSearch.Callback() {
             @Override public void onResult(
                     java.util.List<VideoStore.VideoItem> videos) {
-                remoteVideos = videos;
+                searchResults = new ArrayList<>(videos);
+                showingSearchResults = true;
                 finish.run();
             }
             @Override public void onError(String message) {
+                showingSearchResults = false;
+                searchResults.clear();
                 finish.run();
             }
         });
@@ -2078,6 +2099,7 @@ public class MainActivity extends Activity {
         String query = searchQuery.toLowerCase(Locale.ROOT);
         for (VideoStore.VideoItem video : all) {
             if (!seen.add(video.id)) continue;
+            if (video.durationSeconds > 60) continue;
             if (!video.own && VideoStore.isBlocked(this, video.ownerName)) continue;
             if (!"all".equals(categoryFilter) && !categoryFilter.equals(video.category)) continue;
             if ("following".equals(feedTab) && !video.own
@@ -2147,8 +2169,32 @@ public class MainActivity extends Activity {
     }
 
     private int loadNextFeedPage() {
-        List<VideoStore.VideoItem> filtered = filterFeedItems(buildCatalogForFeed());
+        List<VideoStore.VideoItem> filtered;
+        if (showingSearchResults) {
+            filtered = new ArrayList<>(searchResults);
+        } else {
+            filtered = filterFeedItems(buildCatalogForFeed());
+            if (searchQuery.isEmpty()) {
+                // Feed aleatório e sem repetir: embaralha e depois
+                // intercala por autor em rodízio — nunca uma sequência
+                // só de vídeos de uma pessoa só, mesmo com vários
+                // criadores. A busca mantém a ordem de relevância.
+                Collections.shuffle(filtered, new Random());
+                filtered = interleaveFeedByAuthor(filtered);
+            }
+        }
         feedTotal = filtered.size();
+        int added = addFeedPage(filtered);
+        if (added == 0 && !seenFeedIds.isEmpty()) {
+            // Já viu tudo nesta sessão: recomeça do início em vez de
+            // deixar o feed vazio.
+            seenFeedIds.clear();
+            added = addFeedPage(filtered);
+        }
+        return added;
+    }
+
+    private int addFeedPage(List<VideoStore.VideoItem> filtered) {
         int added = 0;
         for (VideoStore.VideoItem video : filtered) {
             if (added >= FEED_PAGE_SIZE) break;
@@ -2181,7 +2227,6 @@ public class MainActivity extends Activity {
         updateTopTabs();
         updateCategoryTabs();
         feedItems = new ArrayList<>();
-        seenFeedIds.clear();
         loadNextFeedPage();
         if (feedItems.isEmpty()) {
             String title = "following".equals(feedTab) ? "Seguindo" : "Nenhum vídeo encontrado";
@@ -2216,6 +2261,8 @@ public class MainActivity extends Activity {
             Button all = button("Ver todos os vídeos", true);
             all.setOnClickListener(v -> {
                 searchQuery = "";
+                showingSearchResults = false;
+                searchResults.clear();
                 categoryFilter = "all";
                 feedTab = "for_you";
                 feedIndex = 0;
@@ -2224,6 +2271,31 @@ public class MainActivity extends Activity {
             box.addView(all);
         }
         feedContainer.addView(box, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    // Vídeo externo (YouTube) no feed: o VideoView não toca URL de
+    // embed, por isso abre um mini-player WebView dentro do app. A lista
+    // de resultados não mostra marca do YouTube; o player é o embed
+    // padrão — não dá para tocar vídeo do YouTube sem nenhuma UI dele.
+    private boolean isYoutubeEmbed(String uri) {
+        return uri != null && uri.startsWith("https://www.youtube.com/embed/");
+    }
+
+    private void addYoutubeEmbedView(FrameLayout page, String embedUrl) {
+        WebView webView = new WebView(this);
+        currentYoutubeWebView = webView;
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.loadDataWithBaseURL("https://www.youtube.com",
+                "<html><body style='margin:0;background:#000'>"
+                + "<iframe width='100%' height='100%' src='" + embedUrl
+                + "?autoplay=1&rel=0' frameborder='0' "
+                + "allow='autoplay; fullscreen' allowfullscreen></iframe>"
+                + "</body></html>", "text/html", "utf-8", null);
+        page.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
@@ -2238,7 +2310,9 @@ public class MainActivity extends Activity {
         feedContainer.addView(page, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        if (video.uri != null && !video.uri.isEmpty()) {
+        if (isYoutubeEmbed(video.uri)) {
+            addYoutubeEmbedView(page, video.uri);
+        } else if (video.uri != null && !video.uri.isEmpty()) {
             VideoView videoView = new VideoView(this);
             currentVideoView = videoView;
             page.addView(videoView, new FrameLayout.LayoutParams(
@@ -3145,6 +3219,14 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
             currentVideoView = null;
+        }
+        if (currentYoutubeWebView != null) {
+            try {
+                currentYoutubeWebView.onPause();
+                currentYoutubeWebView.loadUrl("about:blank");
+            } catch (Exception ignored) {
+            }
+            currentYoutubeWebView = null;
         }
     }
 
@@ -6484,7 +6566,7 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = VideoStore.prefs(this);
         content.removeAllViews();
         addTitle("Seu perfil");
-        addText("Nome, foto, apelido/@, data de nascimento e e-mail. "
+        addText("Nome completo, foto, apelido/@ e e-mail. "
                 + "O e-mail registra sua conta no Firebase: tudo que você "
                 + "postar, comentar e curtir fica ligado a ele. Se "
                 + "desinstalar e entrar com o mesmo e-mail, seu perfil e "
@@ -6495,18 +6577,14 @@ public class MainActivity extends Activity {
         content.addView(photoButton);
         String suggestedName = prefs.getString("profile_name", "");
         if (suggestedName.trim().isEmpty()) suggestedName = AccountSync.currentDisplayName();
-        EditText nameInput = input("Nome", suggestedName);
+        EditText nameInput = input("Nome completo", suggestedName);
         String suggestedUsername = prefs.getString("profile_username", "");
         if (suggestedUsername.trim().isEmpty() && !suggestedName.trim().isEmpty()) {
             suggestedUsername = "@" + ProfileStore.usernameForOwner(suggestedName);
         }
         EditText usernameInput = input("Apelido/@, ex.: @meunome", suggestedUsername);
-        EditText birthDateInput = input("Data de nascimento, ex.: 18092000",
-                prefs.getString("profile_birth_date", ""));
-        birthDateInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         content.addView(nameInput);
         content.addView(usernameInput);
-        content.addView(birthDateInput);
         String registeredEmail = AccountSync.currentEmail();
         EditText emailInput = input("E-mail (registra sua conta)",
                 registeredEmail.isEmpty()
@@ -6519,11 +6597,11 @@ public class MainActivity extends Activity {
                     + "Entrar para registrar a conta. Sem confirmar, os "
                     + "dados ficam só neste aparelho.", "#F5A623", 14);
         }
-        Button save = button("Salvar e usar o aplicativo", true);
+        Button save = button("Confirmar", true);
         save.setOnClickListener(v -> {
             String name = clean(nameInput, "");
             if (name.isEmpty()) {
-                Toast.makeText(this, "Escreva seu nome.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Escreva seu nome completo.", Toast.LENGTH_LONG).show();
                 return;
             }
             String usernameError = ProfileStore.usernameError(clean(usernameInput, ""), takenUsernames());
@@ -6531,27 +6609,21 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, usernameError, Toast.LENGTH_LONG).show();
                 return;
             }
-            String birthError = birthDateError(clean(birthDateInput, ""));
-            if (birthError != null) {
-                birthDateInput.setError(birthError);
-                birthDateInput.requestFocus();
-                Toast.makeText(this, birthError, Toast.LENGTH_LONG).show();
+            String email = clean(emailInput, "");
+            if (email.isEmpty()) {
+                emailInput.setError("Informe seu e-mail.");
+                emailInput.requestFocus();
                 return;
             }
-            birthDateInput.setError(null);
-            String email = clean(emailInput, "");
-            if (!email.isEmpty() && !email.contains("@")) {
+            if (!email.matches("^[^@ ]+@[^@ ]+\\.[^@ ]+$")) {
                 emailInput.setError("Confira o e-mail, ex.: nome@email.com");
                 emailInput.requestFocus();
                 return;
             }
-            int age = ageFromBirthDate(clean(birthDateInput, ""));
             prefs.edit()
                     .putString("profile_owner_uid", AccountSync.currentUid())
                     .putString("profile_name", name)
                     .putString("profile_username", ProfileStore.displayUsername(clean(usernameInput, "")))
-                    .putString("profile_birth_date", normalizedBirthDate(clean(birthDateInput, "")))
-                    .putString("profile_age", String.valueOf(age))
                     .putString("profile_email", email)
                     .putBoolean("profile_completed_local", true)
                     .putLong("terms_accepted_at", System.currentTimeMillis())
@@ -6561,12 +6633,12 @@ public class MainActivity extends Activity {
                         AccountSync.currentUid()).apply();
                 AccountSync.saveCurrentProfileCache(this);
             }
-            Toast.makeText(this, "Perfil salvo. Já pode usar e publicar!",
+            Toast.makeText(this, "Nome e e-mail confirmados e salvos. Já pode usar e publicar!",
                     Toast.LENGTH_LONG).show();
             // Identidade segura por trás, sem pedir e-mail/senha e sem
             // travar o uso se o servidor ainda não estiver liberado.
             ensureIdentityInBackground();
-            autoSyncProfile(false);
+            autoSyncProfile(true);
             show("profile");
         });
         content.addView(save);
