@@ -24,6 +24,11 @@ import java.util.Random;
  * alocar objetos durante a animação e com no máximo ~30 quadros/segundo.
  * Visualmente continua sendo uma chuva de corações coloridos em aurora.
  * Toque atravessa a camada.
+ *
+ * 0.47.16: os corações sobem em quantidade até chegar no nível do
+ * coração que foi apertado (botão de curtir na lateral): nascem
+ * embaixo, sobem balançando — a maioria perto da lateral do botão,
+ * o resto espalhado pela tela — e somem ao alcançar a altura dele.
  */
 final class HeartsOverlayView extends View {
     private static final int PARTICLES = 240;
@@ -56,6 +61,11 @@ final class HeartsOverlayView extends View {
     private final float[] delay = new float[PARTICLES];
     private final int[] colorIndex = new int[PARTICLES];
     private float progress;
+    // Nível do coração apertado (frações da tela); padrão: lateral
+    // direita, um pouco abaixo do meio, onde fica o botão de curtir.
+    private float targetX = 0.92f;
+    private float targetY = 0.62f;
+    private final float[] endJitter = new float[PARTICLES];
     private long lastFrameMs;
     private ValueAnimator animator;
     private Runnable onEnd;
@@ -68,7 +78,12 @@ final class HeartsOverlayView extends View {
         ensureSprites();
         Random random = new Random();
         for (int i = 0; i < PARTICLES; i++) {
-            x[i] = random.nextFloat();
+            // Maioria perto da lateral do botão de coração; o resto
+            // espalhado pela tela inteira.
+            x[i] = random.nextFloat() < 0.7f
+                    ? 0.68f + random.nextFloat() * 0.32f
+                    : random.nextFloat();
+            endJitter[i] = (random.nextFloat() - 0.5f) * 0.08f;
             size[i] = 14f + random.nextFloat() * 34f;
             speed[i] = 0.55f + random.nextFloat() * 0.85f;
             drift[i] = (random.nextFloat() - 0.5f) * 0.16f;
@@ -105,6 +120,12 @@ final class HeartsOverlayView extends View {
             created[i] = bitmap;
         }
         sprites = created;
+    }
+
+    /** Nível do coração apertado, em frações da largura/altura. */
+    void setTargetLevel(float centerXFraction, float centerYFraction) {
+        targetX = Math.max(0.05f, Math.min(0.98f, centerXFraction));
+        targetY = Math.max(0.08f, Math.min(0.95f, centerYFraction));
     }
 
     void start(Runnable onEndCallback) {
@@ -169,10 +190,15 @@ final class HeartsOverlayView extends View {
         for (int i = 0; i < PARTICLES; i++) {
             float local = (progress - delay[i]) / (1f - delay[i]);
             if (local <= 0f || local >= 1f) continue;
-            float rise = local * speed[i];
+            // Sobe de baixo até o nível do coração apertado: no fim
+            // do caminho cada coração está na altura do botão
+            // (com uma variaçãozinha), e some ali.
+            float eased = 1f - (1f - local) * (1f - local);
+            float startY = 1.04f;
+            float endY = targetY + endJitter[i];
             float px = (x[i] + drift[i] * local
                     + 0.025f * (float) Math.sin(phase[i] + local * 9f)) * width;
-            float py = height * (1.04f - rise * 1.18f);
+            float py = height * (startY + (endY - startY) * eased);
             if (py < -80f || py > height + 80f) continue;
             float fade = local < 0.12f ? local / 0.12f
                     : local > 0.78f ? (1f - local) / 0.22f : 1f;
@@ -188,7 +214,7 @@ final class HeartsOverlayView extends View {
         if (wave <= 0f) return;
         // Faixas translúcidas simples, sem gradiente novo a cada quadro.
         int alpha = Math.round(34f * wave);
-        float top = height * (0.18f + 0.14f * progress);
+        float top = height * Math.max(0.05f, targetY - 0.34f + 0.1f * progress);
         float bandHeight = height * 0.16f;
         for (int i = 0; i < 4; i++) {
             int base = COLORS[(i * 3) % COLORS.length];

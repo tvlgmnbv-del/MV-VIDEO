@@ -2920,7 +2920,7 @@ public class MainActivity extends Activity {
         Integer realLikes = remoteLikeCounts.get(video.id);
         int likeCount = realLikes != null ? realLikes
                 : video.baseLikes + (liked ? 1 : 0);
-        actions.addView(actionButton(liked ? "♥" : "♡", formatCount(likeCount), liked ? "#FF2E4D" : "#FFFFFF", v -> {
+        LinearLayout likeButton = actionButton(liked ? "♥" : "♡", formatCount(likeCount), liked ? "#FF2E4D" : "#FFFFFF", v -> {
             // Curtir e descurtir: tocar no coração curte, tocar de novo
             // descurte. Só solta os coraçõezinhos quando curte.
             boolean next = VideoStore.toggleLike(this, video.id);
@@ -2962,7 +2962,11 @@ public class MainActivity extends Activity {
                     }
                 });
             }
-        }));
+        });
+        // 0.47.16: marca o botão de coração para os coraçõezinhos
+        // subirem até o nível dele ao curtir.
+        likeButton.setTag("like_button");
+        actions.addView(likeButton);
 
         Integer realComments = remoteCommentCounts.get(video.id);
         int commentCount = realComments != null ? realComments
@@ -3200,7 +3204,25 @@ public class MainActivity extends Activity {
         page.addView(overlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        overlay.start(() -> page.removeView(overlay));
+        // 0.47.16: um monte de corações coloridos sobe pela tela
+        // até chegar no nível do coração que foi apertado (centro
+        // do botão de curtir), sem ícone nenhum no meio da tela.
+        page.post(() -> {
+            View like = page.findViewWithTag("like_button");
+            if (like != null && page.getWidth() > 0
+                    && page.getHeight() > 0) {
+                int[] pagePos = new int[2];
+                int[] likePos = new int[2];
+                page.getLocationOnScreen(pagePos);
+                like.getLocationOnScreen(likePos);
+                float centerX = (likePos[0] - pagePos[0]
+                        + like.getWidth() / 2f) / page.getWidth();
+                float centerY = (likePos[1] - pagePos[1]
+                        + like.getHeight() / 2f) / page.getHeight();
+                overlay.setTargetLevel(centerX, centerY);
+            }
+            overlay.start(() -> page.removeView(overlay));
+        });
     }
 
     private LinearLayout actionButton(String icon, String label, String color, View.OnClickListener listener) {
