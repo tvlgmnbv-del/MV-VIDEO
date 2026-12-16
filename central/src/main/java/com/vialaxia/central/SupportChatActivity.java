@@ -35,6 +35,11 @@ import java.util.Map;
  */
 public class SupportChatActivity extends Activity {
     private String chatId;
+    private String userName = "";
+    private String userEmail = "";
+    private String userPhone = "";
+    private String userFacebook = "";
+    private String userInstagram = "";
     private ArrayAdapter<String> adapter;
     private final List<String> lines = new ArrayList<>();
     private ListenerRegistration reg;
@@ -83,6 +88,37 @@ public class SupportChatActivity extends Activity {
         });
         root.addView(helpBtn);
 
+        // Conectores: falar com o usuário por outro aplicativo.
+        // Cada botão abre o app correspondente (ou o link da conversa).
+        // Microfone e tela só com a permissão do usuário na hora, nunca
+        // automático sem permissão — estes botões só abrem a conversa.
+        TextView connectorsLabel = new TextView(this);
+        connectorsLabel.setText("Falar com o usuário por outro aplicativo:");
+        connectorsLabel.setTextColor(Color.WHITE);
+        root.addView(connectorsLabel);
+        LinearLayout connectors = new LinearLayout(this);
+        connectors.setOrientation(LinearLayout.HORIZONTAL);
+        Button waBtn = new Button(this);
+        waBtn.setText("WhatsApp");
+        waBtn.setOnClickListener(v -> ContactConnectors.openWhatsApp(
+                this, userPhone, "Olá, aqui é o suporte do Via Láxia."));
+        Button fbBtn = new Button(this);
+        fbBtn.setText("Facebook");
+        fbBtn.setOnClickListener(v -> ContactConnectors.openFacebook(
+                this, userFacebook, userName));
+        Button igBtn = new Button(this);
+        igBtn.setText("Instagram");
+        igBtn.setOnClickListener(v -> ContactConnectors.openInstagram(
+                this, userInstagram, userName));
+        Button tgBtn = new Button(this);
+        tgBtn.setText("Telegram");
+        tgBtn.setOnClickListener(v -> ContactConnectors.openTelegram(this, ""));
+        connectors.addView(waBtn);
+        connectors.addView(fbBtn);
+        connectors.addView(igBtn);
+        connectors.addView(tgBtn);
+        root.addView(connectors);
+
         send.setOnClickListener(v -> {
             String text = input.getText().toString().trim();
             if (text.isEmpty() || !CentralApp.isFirebaseReady()) return;
@@ -108,8 +144,14 @@ public class SupportChatActivity extends Activity {
         }
         FirebaseFirestore db = FirebaseFirestore.getInstance();
         db.collection("support_chats").document(chatId).get()
-                .addOnSuccessListener(d -> header.setText(
-                        str(d, "userName") + " — " + str(d, "userEmail")));
+                .addOnSuccessListener(d -> {
+                    userName = str(d, "userName");
+                    userEmail = str(d, "userEmail");
+                    userPhone = str(d, "userPhone");
+                    userFacebook = str(d, "userFacebook");
+                    userInstagram = str(d, "userInstagram");
+                    header.setText(userName + " — " + userEmail);
+                });
         reg = db.collection("support_chats").document(chatId)
                 .collection("messages").orderBy("createdAt", Query.Direction.ASCENDING)
                 .addSnapshotListener((snap, err) -> {
