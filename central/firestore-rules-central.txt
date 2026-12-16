@@ -1,0 +1,32 @@
+// Regras da central — ACRÉSCIMO às regras do Via Láxia (não substitui).
+// Publicar junto com firestore.rules. Trocar ADMIN_UID pelo UID do
+// Firebase Auth da conta do Marco (o dono do projeto) antes de publicar.
+// Como descobrir o UID: Firebase Console → Authentication → usuário do Marco.
+//
+// match /admin_events/{id} {
+//   allow read: if request.auth != null && request.auth.uid == ADMIN_UID;
+//   allow write: if false; // só as Cloud Functions escrevem (Admin SDK)
+// }
+// match /admin_devices/{id} {
+//   allow read, write: if request.auth != null && request.auth.uid == ADMIN_UID;
+// }
+// match /support_chats/{chatId} {
+//   allow read: if request.auth != null
+//     && (request.auth.uid == ADMIN_UID || request.auth.uid == resource.data.uid);
+//   allow create: if request.auth != null && request.auth.uid == request.resource.data.uid;
+//   allow update: if request.auth != null
+//     && (request.auth.uid == ADMIN_UID || request.auth.uid == resource.data.uid);
+//   match /messages/{msgId} {
+//     allow read: if request.auth != null
+//       && (request.auth.uid == ADMIN_UID
+//           || request.auth.uid == get(/databases/$(database)/documents/support_chats/$(chatId)).data.uid);
+//     allow create: if request.auth != null
+//       && (request.auth.uid == ADMIN_UID || request.resource.data.from == "user");
+//   }
+// }
+// match /support_sessions/{id} {
+//   allow read: if request.auth != null
+//     && (request.auth.uid == ADMIN_UID || request.auth.uid == resource.data.uid);
+//   allow create, update: if request.auth != null
+//     && (request.auth.uid == ADMIN_UID || request.auth.uid == request.resource.data.uid);
+// }
