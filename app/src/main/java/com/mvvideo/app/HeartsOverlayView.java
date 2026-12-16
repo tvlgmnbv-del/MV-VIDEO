@@ -25,6 +25,8 @@ import java.util.Random;
  * Visualmente continua sendo uma chuva de corações coloridos em aurora.
  * Toque atravessa a camada.
  *
+ * 0.47.20: coraçõezinhos pequenos, de várias cores, subindo do
+ * botão de curtir até o nível onde o usuário clicou no coração.
  * 0.47.16: os corações sobem em quantidade até chegar no nível do
  * coração que foi apertado (botão de curtir na lateral): nascem
  * embaixo, sobem balançando — a maioria perto da lateral do botão,
@@ -84,7 +86,7 @@ final class HeartsOverlayView extends View {
                     ? 0.68f + random.nextFloat() * 0.32f
                     : random.nextFloat();
             endJitter[i] = (random.nextFloat() - 0.5f) * 0.08f;
-            size[i] = 14f + random.nextFloat() * 34f;
+            size[i] = 10f + random.nextFloat() * 20f;
             speed[i] = 0.55f + random.nextFloat() * 0.85f;
             drift[i] = (random.nextFloat() - 0.5f) * 0.16f;
             phase[i] = random.nextFloat() * 6.283f;

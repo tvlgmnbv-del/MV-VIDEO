@@ -18,6 +18,9 @@ public class MvVideoApplication extends Application {
     public void onCreate() {
         super.onCreate();
         FirebaseApp.initializeApp(this);
+        // 0.47.20: agenda a tarefa em segundo plano que deixa o
+        // feed e as miniaturas prontos mesmo fora do aplicativo.
+        FeedPreloadJobService.schedule(this);
         // Pisca-pisca fininho de Natal ao redor da tela inteira, em
         // todas as telas (feed, perfis e demais), sem interceptar
         // nenhum toque. Só no período natalino.
