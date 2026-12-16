@@ -26,9 +26,12 @@ public class ChatActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean alive = true;
+    private boolean loading = false;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        // Sem o código de segurança nesta abertura, volta para a tela inicial.
+        if (!ApoioApp.unlocked) { finish(); return; }
         try {
             chatId = getIntent().getStringExtra("chatId");
             if (chatId == null) chatId = "";
@@ -92,11 +95,20 @@ public class ChatActivity extends Activity {
         root.addView(bottom);
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (ApoioApp.unlocked) refresh();
+    }
+
     private void refresh() {
+        if (loading) return;
         if (chatId.isEmpty()) { status.setText("Usuário sem código."); return; }
+        loading = true;
         io.execute(() -> {
+            boolean ok = false;
             try {
                 List<Rest.Msg> msgs = Rest.messages(this, chatId);
+                ok = true;
                 StringBuilder sb = new StringBuilder();
                 long lastWhen = 0;
                 for (Rest.Msg m : msgs) {
@@ -121,7 +133,9 @@ public class ChatActivity extends Activity {
                 ui.post(() -> { if (alive)
                     status.setText("Não carregou: " + Rest.friendly(t)); });
             }
-            ui.postDelayed(() -> { if (alive) refresh(); }, 8000);
+            loading = false;
+            // Conversa viva a cada 3s; falha de rede tenta em 1,5s.
+            ui.postDelayed(() -> { if (alive) refresh(); }, ok ? 3000 : 1500);
         });
     }
 

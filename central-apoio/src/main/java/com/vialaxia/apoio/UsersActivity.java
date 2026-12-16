@@ -25,9 +25,12 @@ public class UsersActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean alive = true;
+    private boolean loading = false;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        // Sem o código de segurança nesta abertura, volta para a tela inicial.
+        if (!ApoioApp.unlocked) { finish(); return; }
         try { build(); refresh(); }
         catch (Throwable t) {
             ApoioApp.saveError(this, t);
@@ -65,12 +68,19 @@ public class UsersActivity extends Activity {
         root.addView(list);
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (ApoioApp.unlocked) refresh();
+    }
+
     private void refresh() {
+        if (loading) return;
         if (!Rest.loggedIn(this)) {
             status.setText("Você não está logado. Volte, entre com e-mail e senha, "
                 + "depois toque no +.");
             return;
         }
+        loading = true;
         io.execute(() -> {
             String chatsErr = "", usersErr = "";
             List<Rest.Doc> chats = null, users = null;
@@ -80,8 +90,11 @@ public class UsersActivity extends Activity {
             catch (Throwable t) { usersErr = Rest.friendly(t); }
             final List<Rest.Doc> fc = chats, fu = users;
             final String ce = chatsErr, ue = usersErr;
+            loading = false;
             ui.post(() -> { if (alive) render(fc, fu, ce, ue); });
-            ui.postDelayed(() -> { if (alive) refresh(); }, 15000);
+            // Lista viva a cada 5s; se falhou a rede, tenta em 2s.
+            long espera = (fc == null && fu == null) ? 2000 : 5000;
+            ui.postDelayed(() -> { if (alive) refresh(); }, espera);
         });
     }
 

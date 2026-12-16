@@ -87,6 +87,11 @@ public final class Rest {
         String token = ApoioApp.prefs(c).getString("id_token", "");
         try {
             return http(method, base() + path, body, token, "application/json");
+        } catch (java.io.IOException e) {
+            // Falha de rede numa leitura: tenta de novo rapidinho, sem travar.
+            if (!"GET".equals(method)) throw e;
+            try { Thread.sleep(600); } catch (InterruptedException ignored) {}
+            return http(method, base() + path, body, token, "application/json");
         } catch (HttpError e) {
             if (e.code == 401) {
                 refresh(c);
@@ -228,6 +233,24 @@ public final class Rest {
         return URLEncoder.encode(s, "UTF-8").replace("+", "%20");
     }
 
+    /** Setinha de atualização: lê config/apoioUpdate.
+     *  Devolve {latestVersionCode, latestVersionName, downloadUrl} ou null. */
+    public static String[] updateInfo(Context c) {
+        try {
+            String token = ApoioApp.prefs(c).getString("id_token", "");
+            String json = http("GET", base() + "config/apoioUpdate", null,
+                token, "application/json");
+            JSONObject f = new JSONObject(json).optJSONObject("fields");
+            if (f == null) return null;
+            String code = "";
+            JSONObject cv = f.optJSONObject("latestVersionCode");
+            if (cv != null) code = cv.optString("integerValue",
+                cv.optString("stringValue", ""));
+            return new String[]{code, str(f, "latestVersionName"),
+                str(f, "downloadUrl")};
+        } catch (Throwable t) { return null; }
+    }
+
     public static String friendly(Throwable t) {
         String m = t == null ? "" : String.valueOf(t.getMessage());
         if (t instanceof HttpError) {
@@ -256,7 +279,7 @@ public final class Rest {
                                String token, String contentType) throws Exception {
         HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
         con.setRequestMethod(method);
-        con.setConnectTimeout(15000); con.setReadTimeout(20000);
+        con.setConnectTimeout(8000); con.setReadTimeout(10000);
         if (token != null && !token.isEmpty())
             con.setRequestProperty("Authorization", "Bearer " + token);
         if (body != null) {

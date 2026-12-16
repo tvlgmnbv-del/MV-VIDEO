@@ -4,9 +4,13 @@ import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-/** Apoio 2.0.0 — Android puro, sem bibliotecas Firebase.
+/** Apoio 2.1.0 — Android puro, sem bibliotecas Firebase.
  *  Fala com o Firebase por HTTPS direto (Auth/Firestore REST). */
 public class ApoioApp extends Application {
+    /** Destrancado pelo código de segurança nesta abertura do aplicativo.
+     *  Nasce falso a cada processo novo: abrir o app pede o código. */
+    public static boolean unlocked = false;
+
     @Override public void onCreate() {
         super.onCreate();
         final Thread.UncaughtExceptionHandler prev =
