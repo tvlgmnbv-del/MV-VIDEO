@@ -1,8 +1,8 @@
-// Icone do launcher 0.47.3: sem foto, so o texto "LAXIA" em cima e
-// "videos" embaixo, em preto sobre fundo vermelho (#E60000). Os PNGs
-// ficam em base64 em app/icon-src (o envio ao GitHub so leva texto)
-// e sao restaurados aqui, na configuracao do Gradle, antes de os
-// recursos serem juntados.
+// Icone do launcher 0.47.33: camera profissional preta larga e grossa,
+// gatinho de pelucia de fone dentro da lente e "Via Laxia" em azul
+// algas marinhas embaixo, fundo transparente. Os PNGs ficam em
+// base64 em app/icon-src (o envio ao GitHub so leva texto) e sao
+// restaurados aqui, antes de os recursos serem juntados.
 ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'].each { density ->
     def encoded = file("icon-src/ic_launcher_${density}.b64.txt").text
     def bytes = encoded.decodeBase64()
