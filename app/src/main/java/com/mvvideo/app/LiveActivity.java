@@ -470,11 +470,6 @@ public class LiveActivity extends Activity {
         live = false;
         paused = false;
         commentsCancelled = false;
-        EditText commentInput = findViewById(R.id.live_comment_input);
-        if (commentInput != null) commentInput.setEnabled(true);
-        if (findViewById(R.id.live_comment_send) != null) {
-            findViewById(R.id.live_comment_send).setEnabled(true);
-        }
         toggle.setText("Começar live local");
         updateLiveControls();
         status.setText("Live encerrada. Quando ligar o servidor, outras pessoas poderão assistir.");
