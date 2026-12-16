@@ -189,6 +189,14 @@ public class MainActivity extends Activity {
     private final java.util.LinkedHashMap<String, WebView> youtubePool =
             new java.util.LinkedHashMap<>();
     private String currentYoutubeId = "";
+    // 0.47.13: recuperação automática do leitor — tentativa por
+    // vídeo (0 = youtube.com, 1 = youtube-nocookie.com) e teto de
+    // pulos seguidos para nunca travar numa tela de erro nem pular
+    // o feed inteiro se a internet cair.
+    private final java.util.Map<String, Integer> youtubeAttempts =
+            new HashMap<>();
+    private int consecutiveYoutubeSkips = 0;
+    private int youtubeLoadingChecks = 0;
     private static final java.util.Map<String, Bitmap> thumbCache =
             new java.util.LinkedHashMap<>();
     private List<VideoStore.VideoItem> searchResults = new ArrayList<>();
@@ -2431,13 +2439,93 @@ public class MainActivity extends Activity {
         return id.substring(0, cut).trim();
     }
 
-    private String youtubePlayerUrl(String videoId, boolean autoplay) {
+    // 0.47.13 — Erro 153 ("Erro de configuração do leitor de
+    // vídeo"): o YouTube exige a identidade de quem incorpora o
+    // embed (EMBEDDER_IDENTITY_MISSING_REFERRER). Carregar o embed
+    // sem referer, como na 0.47.12, devolve a tela de erro. A
+    // correção, testada contra o próprio YouTube: mandar o header
+    // Referer do aplicativo e o parâmetro origin combinando.
+    private static final String YOUTUBE_ORIGIN = "https://com.mvvideo.app";
+
+    private String youtubePlayerUrl(String videoId, boolean autoplay,
+                                    boolean nocookie) {
         // Toca em loop como os curtos do feed, sem vídeos relacionados
         // de outros canais no fim e com controles mínimos.
-        return "https://www.youtube.com/embed/" + videoId
+        return (nocookie ? "https://www.youtube-nocookie.com/embed/"
+                : "https://www.youtube.com/embed/") + videoId
                 + "?autoplay=" + (autoplay ? "1" : "0")
                 + "&playsinline=1&rel=0&modestbranding=1&controls=0"
-                + "&loop=1&playlist=" + videoId + "&fs=0";
+                + "&loop=1&playlist=" + videoId + "&fs=0"
+                + "&enablejsapi=1&origin=" + YOUTUBE_ORIGIN;
+    }
+
+    private java.util.Map<String, String> youtubeHeaders() {
+        java.util.Map<String, String> headers = new HashMap<>();
+        headers.put("Referer", YOUTUBE_ORIGIN + "/");
+        return headers;
+    }
+
+    private void loadYoutubePlayer(WebView webView, String videoId,
+                                   boolean autoplay) {
+        int attempt = youtubeAttempts.containsKey(videoId)
+                ? youtubeAttempts.get(videoId) : 0;
+        webView.setTag(videoId);
+        webView.loadUrl(youtubePlayerUrl(videoId, autoplay, attempt > 0),
+                youtubeHeaders());
+    }
+
+    // Vigia do leitor: se o player mostrar erro (153, indisponível,
+    // incorporação recusada), tenta de novo pelo domínio nocookie e,
+    // se ainda falhar, pula para o próximo vídeo do feed em vez de
+    // travar na tela de erro. Teto de pulos seguidos para não
+    // varrer o feed inteiro quando o problema é a internet.
+    private void watchYoutubePlayer(WebView webView) {
+        handler.postDelayed(() -> {
+            if (webView != currentYoutubeWebView
+                    || !"home".equals(section)) return;
+            webView.evaluateJavascript(
+                    "(function(){var t=document.body?document.body.innerText:'';"
+                    + "var v=document.querySelector('video');"
+                    + "if(/Erro 153|Error 153|não está disponível|"
+                    + "indisponível|unavailable/i.test(t))return 'error';"
+                    + "if(v&&(v.readyState>=2||v.currentTime>0))return 'ok';"
+                    + "return 'loading';})()",
+                    value -> {
+                        if (webView != currentYoutubeWebView) return;
+                        String state = value == null ? ""
+                                : value.replace("\"", "");
+                        if ("ok".equals(state)) {
+                            consecutiveYoutubeSkips = 0;
+                            youtubeLoadingChecks = 0;
+                            return;
+                        }
+                        if (!"error".equals(state)
+                                && ++youtubeLoadingChecks < 5) {
+                            // Ainda carregando: confere de novo, com
+                            // teto de ~14 s para não esperar para
+                            // sempre num vídeo travado.
+                            watchYoutubePlayer(webView);
+                            return;
+                        }
+                        youtubeLoadingChecks = 0;
+                        String videoId = String.valueOf(webView.getTag());
+                        int attempt = youtubeAttempts.containsKey(videoId)
+                                ? youtubeAttempts.get(videoId) : 0;
+                        if (attempt < 1) {
+                            youtubeAttempts.put(videoId, 1);
+                            loadYoutubePlayer(webView, videoId, true);
+                            watchYoutubePlayer(webView);
+                            return;
+                        }
+                        if (consecutiveYoutubeSkips < 5
+                                && feedIndex < feedItems.size() - 1) {
+                            consecutiveYoutubeSkips++;
+                            feedIndex++;
+                            userPausedVideo = false;
+                            renderFeedItem(feedItems.get(feedIndex));
+                        }
+                    });
+        }, 2800);
     }
 
     private WebView createYoutubeWebView() {
@@ -2468,6 +2556,18 @@ public class MainActivity extends Activity {
                         || host.endsWith("gstatic.com")
                         || host.endsWith("google.com"));
             }
+
+            @Override
+            public void onReceivedError(WebView view,
+                    WebResourceRequest request,
+                    android.webkit.WebResourceError error) {
+                // Falha de rede no player da tela: o vigia decide
+                // entre tentar de novo e pular o vídeo.
+                if (request != null && request.isForMainFrame()
+                        && view == currentYoutubeWebView) {
+                    watchYoutubePlayer(view);
+                }
+            }
         });
         return webView;
     }
@@ -2488,7 +2588,7 @@ public class MainActivity extends Activity {
             destroyYoutubeWebView(youtubePool.remove(eldest));
         }
         webView.onResume();
-        webView.loadUrl(youtubePlayerUrl(videoId, autoplay));
+        loadYoutubePlayer(webView, videoId, autoplay);
         return webView;
     }
 
@@ -2524,7 +2624,7 @@ public class MainActivity extends Activity {
                 }
                 if (youtubePool.size() >= YOUTUBE_POOL_MAX) break;
                 WebView preloaded = createYoutubeWebView();
-                preloaded.loadUrl(youtubePlayerUrl(id, false));
+                loadYoutubePlayer(preloaded, id, false);
                 youtubePool.put(id, preloaded);
                 loaded++;
             }
@@ -2578,15 +2678,13 @@ public class MainActivity extends Activity {
             VideoStore.VideoItem video) {
         String videoId = youtubeEmbedId(video.uri);
         addThumbnailBehind(page, video, videoId);
-        // 0.47.12 — causa do "vídeo não disponível": o embed ia dentro
-        // de um iframe montado com loadDataWithBaseURL, sem identidade
-        // de quem incorpora; o YouTube recusa esse embed (erro de
-        // configuração/indisponível) mesmo com o vídeo liberado para
-        // incorporação. Carregando a página do embed direto na
-        // WebView, o player oficial toca dentro do app.
+        // Embed direto na WebView, com referer/origem do aplicativo
+        // (0.47.13, correção do Erro 153): o player oficial toca
+        // dentro do app e o vigia pula vídeo que falhar.
         currentYoutubeId = videoId;
         WebView webView = obtainYoutubeWebView(videoId, true);
         currentYoutubeWebView = webView;
+        watchYoutubePlayer(webView);
         page.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         preloadNextYoutubeVideos();

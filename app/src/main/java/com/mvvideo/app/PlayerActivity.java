@@ -39,12 +39,17 @@ public class PlayerActivity extends Activity {
             webView.getSettings().setDomStorageEnabled(true);
             webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
             webView.setWebChromeClient(new android.webkit.WebChromeClient());
-            // 0.47.12: embed direto na WebView. O iframe montado com
-            // loadDataWithBaseURL era recusado pelo YouTube e mostrava
-            // "vídeo não disponível" mesmo com incorporação liberada.
+            // 0.47.13: embed direto na WebView com referer/origem do
+            // aplicativo — sem isso o YouTube devolve o Erro 153
+            // (EMBEDDER_IDENTITY_MISSING_REFERRER).
             String sep = uri.contains("?") ? "&" : "?";
+            java.util.Map<String, String> headers =
+                    new java.util.HashMap<>();
+            headers.put("Referer", "https://com.mvvideo.app/");
             webView.loadUrl(uri + sep
-                    + "autoplay=1&playsinline=1&rel=0&modestbranding=1");
+                    + "autoplay=1&playsinline=1&rel=0&modestbranding=1"
+                    + "&enablejsapi=1&origin=https://com.mvvideo.app",
+                    headers);
             setContentView(webView);
             return;
         }
