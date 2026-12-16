@@ -220,6 +220,10 @@ public class MainActivity extends Activity {
     private int gameSeconds;
     private boolean gameRunning;
     private String profileTab = "videos";
+    // 0.47.28: perfil oficial Via Láxia (somente leitura).
+    private List<VideoStore.VideoItem> officialVideos = new ArrayList<>();
+    private int officialShown = 0;
+    private boolean officialLoading = false;
     private String selectedProfileOwner = "";
     private String selectedProfileReturn = "home";
     private String conversationOwner = "";
@@ -750,6 +754,7 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (profileFeedMode && "home".equals(section)) show(profileFeedReturn);
+        else if ("official_profile".equals(section)) show("profile");
         else if ("conversation".equals(section)) show(conversationReturn);
         else if ("public_profile".equals(section) || "remote_profile".equals(section)) show(selectedProfileReturn);
         else if (isSettingsSubpage(section)) show("settings");
@@ -995,7 +1000,8 @@ public class MainActivity extends Activity {
         feedContainer.setVisibility(home ? View.VISIBLE : View.GONE);
         contentScroll.setVisibility(home ? View.GONE : View.VISIBLE);
         if ("profile".equals(next) || "public_profile".equals(next)
-                || "remote_profile".equals(next)) {
+                || "remote_profile".equals(next)
+                || "official_profile".equals(next)) {
             // Só nos perfis: verde-pinho gelatina clarinho meio
             // escuro, vidro comprido sem fim e pedras preciosas
             // transparentes lapidadas de diversas cores/formatos.
@@ -1041,6 +1047,7 @@ public class MainActivity extends Activity {
         pauseCurrentVideo();
         content.removeAllViews();
         if ("profile".equals(next)) showProfile();
+        else if ("official_profile".equals(next)) showOfficialProfile();
         else if ("public_profile".equals(next)) showPublicProfile();
         else if ("remote_profile".equals(next)) showRemoteProfile();
         else if ("conversation".equals(next)) showConversation();
@@ -5807,6 +5814,12 @@ public class MainActivity extends Activity {
         buttons.addView(share);
         content.addView(buttons);
 
+        // 0.47.28: entrada óbvia para o perfil oficial (somente
+        // leitura), logo abaixo dos botões do próprio perfil.
+        Button official = button("⭐ Perfil oficial Via Láxia", true);
+        official.setOnClickListener(v -> show("official_profile"));
+        content.addView(official);
+
         // Abas estilo Kwai: Publicações / Privado / Curtidos / Salvos.
         // A aba actual mantém-se ao redesenhar (não volta a "videos").
         content.addView(kwaiTabsRow(() -> showProfile()));
@@ -6102,6 +6115,246 @@ public class MainActivity extends Activity {
             for (VideoStore.VideoItem video : buildFeedItems()) if (VideoStore.isSaved(this, video.id)) result.add(video);
         }
         return result;
+    }
+
+
+    // ---- 0.47.28: Perfil oficial Via Láxia (somente leitura) ----
+    // Vitrine oficial com os vídeos tocáveis do compartimento
+    // embutido (1.885) + os que já estão no aparelho/Firebase.
+    // Usuário entra, vê, toca, curte, comenta, baixa e
+    // compartilha pelas funções que já existem. NÃO edita nome,
+    // foto nem bio, NÃO apaga vídeo: não há nenhum botão de
+    // edição aqui — somente leitura para todos. A autoria real
+    // de cada vídeo continua visível ao assistir. Arquivos de
+    // vídeo inteiros não são embutidos (seriam GBs): a grade
+    // carrega miniaturas leves em páginas e o vídeo toca por
+    // streaming com a pré-carga do feed, miniatura sempre
+    // visível e indisponível pulando sozinho.
+    private void showOfficialProfile() {
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, dp(16), 0, dp(8));
+        TextView back = text("‹", "#FFFFFF", 40, true);
+        back.setGravity(Gravity.CENTER);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(52)));
+        back.setOnClickListener(v -> show("profile"));
+        top.addView(back);
+        TextView topName = text("Via Láxia ✓", "#FFFFFF", 24, true);
+        topName.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        top.addView(topName);
+        content.addView(top);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(10), 0, dp(6));
+        // Logo do app: quadrado vermelho "LÁXIA vídeos".
+        TextView logo = text("LÁXIA\nvídeos", "#000000", 20, true);
+        logo.setGravity(Gravity.CENTER);
+        GradientDrawable logoBg = new GradientDrawable();
+        logoBg.setColor(Color.rgb(230, 0, 0));
+        logoBg.setCornerRadius(dp(24));
+        logo.setBackground(logoBg);
+        logo.setLayoutParams(new LinearLayout.LayoutParams(dp(118), dp(118)));
+        header.addView(logo);
+        LinearLayout idBox = new LinearLayout(this);
+        idBox.setOrientation(LinearLayout.VERTICAL);
+        idBox.setPadding(dp(14), 0, 0, 0);
+        idBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        idBox.addView(text("Via Láxia ✓", "#FFFFFF", 22, true));
+        TextView handle = text("@vialaxia.oficial · Perfil oficial",
+                "#CFCFD8", 16, false);
+        handle.setPadding(0, dp(2), 0, 0);
+        idBox.addView(handle);
+        TextView bio = text("Aqui você brilha e tem toda a atenção "
+                + "do mundo ✨ Toque num vídeo para assistir, curtir, "
+                + "comentar e baixar. Perfil somente leitura.",
+                "#FFFFFF", 16, false);
+        bio.setPadding(0, dp(6), 0, 0);
+        idBox.addView(bio);
+        header.addView(idBox);
+        content.addView(header);
+
+        if (officialVideos.isEmpty() && !officialLoading) {
+            officialLoading = true;
+            addText("Carregando os vídeos oficiais...", "#CFCFD8", 16);
+            // Catálogo embutido fora da thread principal (sem ANR).
+            new Thread(() -> {
+                List<VideoStore.VideoItem> loaded =
+                        RemoteVideos.loadFeedCache(MainActivity.this);
+                runOnUiThread(() -> {
+                    officialLoading = false;
+                    java.util.LinkedHashMap<String, VideoStore.VideoItem>
+                            merged = new java.util.LinkedHashMap<>();
+                    if (loaded != null) {
+                        for (VideoStore.VideoItem v : loaded) {
+                            merged.put(v.id, v);
+                        }
+                    }
+                    for (VideoStore.VideoItem v : remoteVideos) {
+                        if (!merged.containsKey(v.id)) {
+                            merged.put(v.id, v);
+                        }
+                    }
+                    officialVideos = new ArrayList<>();
+                    for (VideoStore.VideoItem v : merged.values()) {
+                        if (v.uri == null || v.uri.isEmpty()) continue;
+                        if (v.filePending) continue;
+                        if (v.durationSeconds > 60) continue;
+                        officialVideos.add(v);
+                    }
+                    if ("official_profile".equals(section)) {
+                        content.removeAllViews();
+                        showOfficialProfile();
+                    }
+                });
+            }).start();
+            return;
+        }
+        if (officialLoading) {
+            addText("Carregando os vídeos oficiais...", "#CFCFD8", 16);
+            return;
+        }
+
+        java.util.Set<String> authors = new HashSet<>();
+        long likes = 0;
+        for (VideoStore.VideoItem v : officialVideos) {
+            if (v.ownerName != null && !v.ownerName.isEmpty()) {
+                authors.add(v.ownerName);
+            }
+            likes += v.baseLikes;
+        }
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        stats.setPadding(0, dp(10), 0, dp(4));
+        stats.addView(profileStat(
+                formatCount(officialVideos.size()), "Vídeos"));
+        stats.addView(profileStat(
+                formatCount(authors.size()), "Criadores"));
+        stats.addView(profileStat(
+                formatCount((int) Math.min(Integer.MAX_VALUE, likes)),
+                "Curtidas"));
+        content.addView(stats);
+
+        addSectionTitle("Vídeos oficiais");
+        officialShown = 0;
+        appendOfficialPage();
+    }
+
+    // Grade paginada: 60 miniaturas por vez, para não travar nem
+    // estourar a memória com 1.885 vídeos de uma vez.
+    private void appendOfficialPage() {
+        int from = officialShown;
+        int to = Math.min(officialVideos.size(), from + 60);
+        LinearLayout row = null;
+        for (int i = from; i < to; i++) {
+            if ((i - from) % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, dp(3), 0, dp(3));
+                content.addView(row);
+            }
+            row.addView(officialGridItem(i));
+        }
+        int remainder = (to - from) % 3;
+        if (row != null && remainder != 0) {
+            for (int i = remainder; i < 3; i++) {
+                View spacer = new View(this);
+                spacer.setLayoutParams(
+                        new LinearLayout.LayoutParams(0, dp(190), 1));
+                row.addView(spacer);
+            }
+        }
+        officialShown = to;
+        if (officialShown < officialVideos.size()) {
+            Button more = button("Mostrar mais vídeos ("
+                    + officialShown + " de " + officialVideos.size()
+                    + ")", false);
+            more.setOnClickListener(v -> {
+                content.removeView(more);
+                appendOfficialPage();
+            });
+            content.addView(more);
+        } else if (!officialVideos.isEmpty()) {
+            addText("Você viu todos os " + officialVideos.size()
+                    + " vídeos oficiais ⭐", "#CFCFD8", 15);
+        }
+    }
+
+    private FrameLayout officialGridItem(int index) {
+        VideoStore.VideoItem video = officialVideos.get(index);
+        FrameLayout frame = new FrameLayout(this);
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(0, dp(190), 1);
+        params.setMargins(dp(2), 0, dp(2), 0);
+        frame.setLayoutParams(params);
+        ImageView image = new ImageView(this);
+        image.setBackgroundResource(R.drawable.bg_video_placeholder);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        frame.addView(image, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        // Miniatura leve (480px) em segundo plano, com cache:
+        // aparece rápido mesmo em rede lenta, sem pesar.
+        String thumbUrl = video.thumbnailUrl != null
+                && video.thumbnailUrl.startsWith("https://")
+                ? video.thumbnailUrl : "";
+        if (!thumbUrl.isEmpty()) {
+            Bitmap cached = thumbCache.get(thumbUrl);
+            if (cached != null) {
+                setSharpBitmap(image, cached);
+            } else {
+                new Thread(() -> {
+                    Bitmap bitmap = downloadBitmap(thumbUrl);
+                    if (bitmap == null) return;
+                    synchronized (thumbCache) {
+                        thumbCache.put(thumbUrl, bitmap);
+                        while (thumbCache.size() > 30) {
+                            thumbCache.remove(
+                                    thumbCache.keySet().iterator().next());
+                        }
+                    }
+                    runOnUiThread(() -> setSharpBitmap(image, bitmap));
+                }).start();
+            }
+        } else if (video.uri != null && !video.uri.isEmpty()) {
+            loadThumbnail(image, Uri.parse(video.uri));
+        }
+        TextView author = text(video.ownerName == null
+                ? "" : video.ownerName, "#FFFFFF", 12, true);
+        author.setShadowLayer(7, 0, 1, Color.BLACK);
+        author.setMaxLines(1);
+        author.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        author.setPadding(dp(8), dp(6), dp(8), dp(6));
+        frame.addView(author, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START));
+        TextView views = text("▶ " + formatCount(
+                VideoStore.viewCount(this, video)), "#FFFFFF", 15, true);
+        views.setShadowLayer(7, 0, 1, Color.BLACK);
+        views.setPadding(dp(8), dp(6), dp(8), dp(6));
+        frame.addView(views, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.START));
+        // Tocar abre em tela cheia igual ao feed: curtir, comentar,
+        // compartilhar, baixar e deslizar para o próximo oficial.
+        // Voltar retorna ao perfil oficial. Sem edição nem apagar.
+        frame.setOnClickListener(v -> {
+            VideoStore.addView(this, video);
+            feedItems = new ArrayList<>(officialVideos);
+            feedIndex = index;
+            feedTotal = officialVideos.size();
+            profileFeedReturn = "official_profile";
+            profileFeedMode = true;
+            userPausedVideo = false;
+            show("home");
+        });
+        return frame;
     }
 
     private void addProfileGrid(List<VideoStore.VideoItem> videos) {
