@@ -4,214 +4,156 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-import com.google.firebase.firestore.DocumentSnapshot;
-import com.google.firebase.firestore.FieldValue;
-import com.google.firebase.firestore.FirebaseFirestore;
-import com.google.firebase.firestore.ListenerRegistration;
-import com.google.firebase.firestore.Query;
-import com.google.firebase.firestore.WriteBatch;
-
-import java.util.HashMap;
-import java.util.Map;
-
-/**
- * Conversa com um usuário do Via Láxia: histórico em tempo real e,
- * embaixo, o campo com teclado para o Marco responder.
- */
+/** Conversa individual de um usuário, teclado embaixo. */
 public class ChatActivity extends Activity {
-    private String chatId, userName, userEmail;
+    private String chatId = "", userName = "Usuário";
     private TextView messages, status;
     private EditText input;
-    private Button send;
-    private ListenerRegistration reg;
     private ScrollView scroll;
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean alive = true;
 
-    @Override protected void onCreate(Bundle b) {
-        super.onCreate(b);
-        try { buildUi(); }
-        catch (Throwable t) {
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        try {
+            chatId = getIntent().getStringExtra("chatId");
+            if (chatId == null) chatId = "";
+            String n = getIntent().getStringExtra("userName");
+            if (n != null && !n.isEmpty()) userName = n;
+            build();
+            refresh();
+        } catch (Throwable t) {
             ApoioApp.saveError(this, t);
             TextView tv = new TextView(this);
-            tv.setText("Apoio FIREBASE\n\nErro ao abrir a conversa: " + t.getMessage()
-                + "\nVolte e toque no usuário de novo.");
-            tv.setTextSize(18); tv.setPadding(48, 48, 48, 48);
+            tv.setText("Erro: " + t.getMessage());
+            tv.setTextColor(Color.WHITE); tv.setPadding(48, 96, 48, 48);
             setContentView(tv);
         }
     }
 
-    private void buildUi() {
-        chatId = getIntent().getStringExtra("chatId");
-        userName = getIntent().getStringExtra("userName");
-        userEmail = getIntent().getStringExtra("userEmail");
-        if (chatId != null) ApoioApp.markSeen(this, chatId);
-
+    private void build() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(36, 48, 36, 36);
-        root.setBackgroundColor(Color.rgb(24, 10, 38));
-        TextView header = new TextView(this);
-        header.setText(userName == null || userName.isEmpty()
-            ? "Usuário do Via Láxia" : userName);
-        header.setTextSize(24); header.setTextColor(Color.WHITE);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(header);
-        if (userEmail != null && !userEmail.isEmpty()) {
-            TextView em = new TextView(this);
-            em.setText(userEmail);
-            em.setTextSize(15); em.setTextColor(Color.rgb(200, 225, 255));
-            root.addView(em);
-        }
-        status = new TextView(this);
-        status.setTextSize(14); status.setTextColor(Color.rgb(255, 220, 120));
-        root.addView(status);
+        Ui.bg(root);
+        root.setPadding(0, 36, 0, 24);
+        setContentView(root);
+
+        TextView titulo = Ui.label(this, userName, 24, Color.WHITE);
+        titulo.setTypeface(Typeface.DEFAULT_BOLD);
+        root.addView(titulo, Ui.lp());
+        status = Ui.label(this, "Conversa individual — só você e este usuário.",
+            14, Color.rgb(255, 220, 120));
+        root.addView(status, Ui.lp());
 
         scroll = new ScrollView(this);
         messages = new TextView(this);
-        messages.setTextSize(17); messages.setTextColor(Color.WHITE);
-        messages.setPadding(8, 24, 8, 24);
+        messages.setTextColor(Color.WHITE);
+        messages.setTextSize(17);
+        messages.setPadding(40, 24, 40, 24);
+        messages.setText("Carregando conversa…");
         scroll.addView(messages);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        root.addView(scroll, sp);
 
-        // Embaixo: campo de texto (teclado) + botão enviar.
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(24, 8, 24, 8);
         input = new EditText(this);
-        input.setHint("Responder para o usuário…");
-        input.setTextSize(18);
-        input.setTextColor(Color.WHITE); input.setHintTextColor(Color.LTGRAY);
-        bar.addView(input, new LinearLayout.LayoutParams(0,
-            LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        send = new Button(this);
-        send.setText("Enviar ➤");
-        send.setTextSize(18);
-        send.setOnClickListener(v -> safe(this::reply));
-        bar.addView(send);
-        root.addView(bar);
-        setContentView(root);
-        listen();
+        input.setHint("Escreva sua resposta…");
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.LTGRAY);
+        input.setBackgroundColor(Color.argb(200, 30, 20, 55));
+        input.setPadding(28, 26, 28, 26);
+        bottom.addView(input, new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button enviar = Ui.button(this, "Enviar");
+        enviar.setOnClickListener(v -> send());
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        ep.setMargins(16, 0, 0, 0);
+        bottom.addView(enviar, ep);
+        root.addView(bottom);
     }
 
-    private interface SafeRun { void run() throws Throwable; }
-    private void safe(SafeRun r) {
-        try { r.run(); } catch (Throwable t) {
-            ApoioApp.saveError(this, t);
-            try { status.setText("Erro: " + t.getMessage()); } catch (Throwable ignored) {}
-            try { Toast.makeText(this, "Erro: " + t.getMessage(),
-                Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {}
-        }
+    private void refresh() {
+        if (chatId.isEmpty()) { status.setText("Usuário sem código."); return; }
+        io.execute(() -> {
+            try {
+                List<Rest.Msg> msgs = Rest.messages(this, chatId);
+                StringBuilder sb = new StringBuilder();
+                long lastWhen = 0;
+                for (Rest.Msg m : msgs) {
+                    String name = "admin".equals(m.from) ? "Você (suporte)"
+                        : (m.sender.isEmpty() ? userName : m.sender);
+                    sb.append(name).append(":\n").append(m.text).append("\n\n");
+                    if (m.when > lastWhen) lastWhen = m.when;
+                }
+                if (sb.length() == 0)
+                    sb.append("Nenhuma mensagem ainda. Você pode mandar a primeira, "
+                        + "por exemplo: “Surgiu uma atualização nova do Via Láxia!”");
+                final String text = sb.toString();
+                final long lw = lastWhen;
+                ui.post(() -> {
+                    if (!alive) return;
+                    messages.setText(text);
+                    ApoioApp.markSeen(this, chatId,
+                        Math.max(lw, System.currentTimeMillis()));
+                    scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
+                });
+            } catch (Throwable t) {
+                ui.post(() -> { if (alive)
+                    status.setText("Não carregou: " + Rest.friendly(t)); });
+            }
+            ui.postDelayed(() -> { if (alive) refresh(); }, 8000);
+        });
     }
 
-    private void listen() {
-        if (!ApoioApp.firebaseReady || chatId == null) {
-            messages.setText("Firebase não configurado.");
+    private void send() {
+        String text = input.getText().toString().trim();
+        if (text.isEmpty()) { status.setText("Escreva a mensagem primeiro."); return; }
+        if (!Rest.loggedIn(this)) {
+            status.setText("Você não está logado. Volte e entre de novo.");
             return;
         }
-        try {
-            reg = FirebaseFirestore.getInstance()
-                .collection("support_chats").document(chatId)
-                .collection("messages").orderBy("createdAt", Query.Direction.ASCENDING)
-                .limit(200)
-                .addSnapshotListener((snap, err) -> safe(() -> {
-                    if (err != null) {
-                        messages.setText("O Firebase recusou a leitura: " + err.getMessage()
-                            + "\nSe for permissão, falta supportAdmins/{seu UID} no Firebase.");
-                        return;
-                    }
-                    if (snap == null) return;
-                    ApoioApp.markSeen(this, chatId);
-                    StringBuilder sb = new StringBuilder();
-                    for (DocumentSnapshot d : snap.getDocuments()) {
-                        String from = str(d, "from");
-                        String name = "admin".equals(from) ? "Você (suporte)"
-                            : str(d, "senderName");
-                        if (name.isEmpty()) name = "Usuário";
-                        sb.append(name).append(":\n").append(str(d, "text"))
-                            .append("\n\n");
-                    }
-                    messages.setText(sb.length() == 0
-                        ? "Nenhuma mensagem ainda. Escreva embaixo e toque em Enviar."
-                        : sb.toString());
-                    scroll.post(() -> { try { scroll.fullScroll(ScrollView.FOCUS_DOWN); }
-                        catch (Throwable ignored) {} });
-                }));
-        } catch (Throwable t) {
-            messages.setText("Erro ao abrir a conversa: " + t.getMessage());
-        }
-    }
-
-    private static String str(DocumentSnapshot d, String k) {
-        Object v = d.get(k);
-        return v == null ? "" : String.valueOf(v);
-    }
-
-    private void reply() {
-        final String text = input.getText().toString().trim();
-        if (text.isEmpty() || chatId == null) return;
-        if (!ApoioApp.firebaseReady) {
-            status.setText("Firebase não ligou: " + ApoioApp.firebaseError);
-            return;
-        }
-        send.setEnabled(false);
         status.setText("Enviando…");
-        FirebaseFirestore db = FirebaseFirestore.getInstance();
-        // Se a conversa já existe, atualiza também o resumo (lastMessage).
-        // Se ainda não existe (usuário nunca chamou), grava só a mensagem,
-        // porque as regras não deixam o admin criar a conversa pelo usuário.
-        db.collection("support_chats").document(chatId).get()
-            .addOnSuccessListener(doc -> safe(() -> sendNow(db, text, doc.exists())))
-            .addOnFailureListener(e -> safe(() -> sendNow(db, text, false)));
-    }
-
-    private void sendNow(FirebaseFirestore db, String text, boolean chatExists) {
-        Map<String, Object> m = new HashMap<>();
-        m.put("from", "admin");
-        m.put("senderName", "Marco (suporte)");
-        m.put("text", text);
-        m.put("createdAt", FieldValue.serverTimestamp());
-        WriteBatch batch = db.batch();
-        batch.set(db.collection("support_chats").document(chatId)
-            .collection("messages").document(), m);
-        if (chatExists) {
-            Map<String, Object> upd = new HashMap<>();
-            upd.put("lastMessage", text);
-            upd.put("updatedAt", FieldValue.serverTimestamp());
-            upd.put("status", "open");
-            batch.update(db.collection("support_chats").document(chatId), upd);
-        }
-        batch.commit()
-            .addOnSuccessListener(r -> safe(() -> {
-                send.setEnabled(true);
-                input.setText("");
-                ApoioApp.markSeen(this, chatId);
-                status.setText("Resposta enviada! Já aparece no Via Láxia do usuário.");
-            }))
-            .addOnFailureListener(e -> safe(() -> {
-                send.setEnabled(true);
-                status.setText("Resposta NÃO enviada: " + e.getMessage()
-                    + "\nSe for permissão, falta supportAdmins/{seu UID} no Firebase. "
-                    + "Seu texto continua no campo, é só tentar de novo.");
-                Toast.makeText(this, "Não enviou: " + e.getMessage(),
-                    Toast.LENGTH_LONG).show();
-            }));
-    }
-
-    @Override protected void onPause() {
-        if (chatId != null) ApoioApp.markSeen(this, chatId);
-        try { super.onPause(); } catch (Throwable ignored) {}
+        io.execute(() -> {
+            try {
+                String warn = Rest.send(this, chatId, text);
+                ui.post(() -> {
+                    if (!alive) return;
+                    input.setText("");
+                    status.setText(warn.isEmpty()
+                        ? "Resposta enviada! Já aparece no Via Láxia do usuário."
+                        : warn);
+                    refresh();
+                });
+            } catch (Throwable t) {
+                ApoioApp.saveError(this, t);
+                ui.post(() -> { if (alive) status.setText(
+                    "Resposta NÃO enviada: " + Rest.friendly(t)); });
+            }
+        });
     }
 
     @Override protected void onDestroy() {
-        try { if (reg != null) reg.remove(); } catch (Throwable ignored) {}
-        try { super.onDestroy(); } catch (Throwable ignored) {}
+        alive = false;
+        super.onDestroy();
     }
 }

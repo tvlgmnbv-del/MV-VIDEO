@@ -1,15 +1,12 @@
 package com.vialaxia.apoio;
 
 import android.app.Application;
+import android.content.Context;
 import android.content.SharedPreferences;
-import com.google.firebase.FirebaseApp;
-import com.google.firebase.FirebaseOptions;
 
-/** Apoio 1.1.0 — ligado só ao Firebase mv-video-d3ed0, sem interferir no Via Láxia. */
+/** Apoio 2.0.0 — Android puro, sem bibliotecas Firebase.
+ *  Fala com o Firebase por HTTPS direto (Auth/Firestore REST). */
 public class ApoioApp extends Application {
-    public static boolean firebaseReady = false;
-    public static String firebaseError = "";
-
     @Override public void onCreate() {
         super.onCreate();
         final Thread.UncaughtExceptionHandler prev =
@@ -18,53 +15,37 @@ public class ApoioApp extends Application {
             saveError(this, e);
             if (prev != null) prev.uncaughtException(t, e);
         });
-        try {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseOptions opts = new FirebaseOptions.Builder()
-                    .setApiKey(BuildConfig.FIREBASE_API_KEY)
-                    .setApplicationId(BuildConfig.FIREBASE_APP_ID)
-                    .setProjectId(BuildConfig.FIREBASE_PROJECT_ID)
-                    .setGcmSenderId("819591083381")
-                    .build();
-                FirebaseApp.initializeApp(this, opts);
-            }
-            firebaseReady = true;
-        } catch (Throwable e) {
-            firebaseReady = false;
-            firebaseError = String.valueOf(e.getMessage());
-        }
+        Notify.criarCanal(this);
     }
 
-    public static void saveError(android.content.Context c, Throwable e) {
+    public static void saveError(Context c, Throwable e) {
         try {
             String msg = e == null ? "" : String.valueOf(e);
             if (msg.length() > 600) msg = msg.substring(0, 600);
-            c.getSharedPreferences("apoio", MODE_PRIVATE).edit()
-                .putString("last_error", msg).commit();
+            prefs(c).edit().putString("last_error", msg).commit();
         } catch (Throwable ignored) {}
     }
 
-    public static String lastError(android.content.Context c) {
+    public static String lastError(Context c) {
         try {
-            SharedPreferences p = c.getSharedPreferences("apoio", MODE_PRIVATE);
+            SharedPreferences p = prefs(c);
             String s = p.getString("last_error", "");
             if (s != null && !s.isEmpty()) p.edit().remove("last_error").apply();
             return s == null ? "" : s;
         } catch (Throwable ignored) { return ""; }
     }
 
-    /** Marca conversa como vista (apaga o pontinho verde). */
-    public static void markSeen(android.content.Context c, String chatId) {
-        try {
-            c.getSharedPreferences("apoio", MODE_PRIVATE).edit()
-                .putLong("seen_" + chatId, System.currentTimeMillis()).apply();
-        } catch (Throwable ignored) {}
+    public static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences("apoio", MODE_PRIVATE);
     }
 
-    public static long seenAt(android.content.Context c, String chatId) {
-        try {
-            return c.getSharedPreferences("apoio", MODE_PRIVATE)
-                .getLong("seen_" + chatId, 0L);
-        } catch (Throwable ignored) { return 0L; }
+    public static void markSeen(Context c, String chatId, long when) {
+        try { prefs(c).edit().putLong("seen_" + chatId, when).apply(); }
+        catch (Throwable ignored) {}
+    }
+
+    public static long seenAt(Context c, String chatId) {
+        try { return prefs(c).getLong("seen_" + chatId, 0L); }
+        catch (Throwable ignored) { return 0L; }
     }
 }
