@@ -7,6 +7,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
@@ -54,10 +61,10 @@ public class ChatActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         Ui.bg(root);
         root.setPadding(0, 36, 0, 24);
-        // Folga extra bem visivel: barra de digitar totalmente acima
-        // dos comandos do celular, tambem com o teclado aberto.
-        Ui.insets(root, 96);
         setContentView(root);
+        // Barra de escrita fixa logo acima do teclado (e acima dos
+        // comandos do celular quando o teclado esta fechado).
+        aplicarInsetsConversa(root);
 
         TextView titulo = Ui.label(this, userName, 24, Color.WHITE);
         titulo.setTypeface(Typeface.DEFAULT_BOLD);
@@ -80,28 +87,91 @@ public class ChatActivity extends Activity {
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
-        bottom.setPadding(24, 8, 24, 8);
+        int dp8 = Math.round(8 * getResources().getDisplayMetrics().density);
+        bottom.setPadding(dp8 * 2, dp8, dp8 * 2, dp8);
+        GradientDrawable barraBg = new GradientDrawable();
+        barraBg.setColor(Color.argb(235, 32, 20, 58));
+        barraBg.setCornerRadius(dp8 * 3);
+        barraBg.setStroke(2, Ui.DOURADO);
+        bottom.setBackground(barraBg);
         input = new EditText(this);
         input.setHint("Escreva sua resposta…");
         input.setTextColor(Color.WHITE);
         input.setHintTextColor(Color.LTGRAY);
-        input.setBackgroundColor(Color.argb(200, 30, 20, 55));
-        input.setPadding(28, 26, 28, 26);
+        input.setTextSize(17);
+        input.setBackgroundColor(Color.TRANSPARENT);
+        input.setPadding(dp8 * 2, dp8 * 2, dp8, dp8 * 2);
+        input.setSingleLine(false);
+        input.setMaxLines(4);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND) { send(); return true; }
+            return false;
+        });
         bottom.addView(input, new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button enviar = Ui.button(this, "Enviar");
+        // Setinha de enviar no canto direito da barra, perto do
+        // microfone do teclado.
+        Button enviar = new Button(this);
+        enviar.setText("➤");
+        enviar.setTextSize(22);
+        enviar.setTextColor(Color.WHITE);
+        enviar.setTypeface(Typeface.DEFAULT_BOLD);
+        enviar.setContentDescription("Enviar mensagem");
+        GradientDrawable setaBg = new GradientDrawable();
+        setaBg.setShape(GradientDrawable.OVAL);
+        setaBg.setColor(Color.rgb(245, 124, 0));
+        setaBg.setStroke(2, Ui.DOURADO);
+        enviar.setBackground(setaBg);
+        enviar.setPadding(0, 0, 0, 0);
         enviar.setOnClickListener(v -> send());
-        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT);
-        ep.setMargins(16, 0, 0, 0);
+        int setaTam = Math.round(54 * getResources().getDisplayMetrics().density);
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(setaTam, setaTam);
+        ep.setMargins(dp8, 0, 0, 0);
         bottom.addView(enviar, ep);
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT);
-        bp.setMargins(0, 0, 0, Math.round(14
-            * getResources().getDisplayMetrics().density));
+        bp.setMargins(dp8, dp8, dp8, dp8);
         root.addView(bottom, bp);
+        // Ao abrir a conversa: foco na barra e teclado abre sozinho.
+        input.requestFocus();
+        input.postDelayed(() -> {
+            try {
+                InputMethodManager imm = (InputMethodManager)
+                    getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) imm.showSoftInput(input,
+                    InputMethodManager.SHOW_IMPLICIT);
+            } catch (Throwable ignored) {}
+        }, 350);
+    }
+
+    /** Mantem a barra de escrita logo acima do teclado aberto; sem
+     *  teclado, acima dos comandos do celular. */
+    private void aplicarInsetsConversa(final View root) {
+        final int baseTop = root.getPaddingTop();
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top = 0, bottom = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars());
+                android.graphics.Insets ime = insets.getInsets(
+                    WindowInsets.Type.ime());
+                top = bars.top;
+                bottom = Math.max(bars.bottom, ime.bottom);
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            int folga = Math.round(6
+                * view.getResources().getDisplayMetrics().density);
+            view.setPadding(0, baseTop + top, 0, bottom + folga);
+            if (scroll != null) scroll.post(() ->
+                scroll.fullScroll(ScrollView.FOCUS_DOWN));
+            return insets;
+        });
+        root.requestApplyInsets();
+        root.post(root::requestApplyInsets);
     }
 
     @Override protected void onResume() {

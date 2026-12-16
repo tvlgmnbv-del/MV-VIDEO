@@ -12,6 +12,10 @@ import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.media.RingtoneManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.tts.TextToSpeech;
+import java.util.Locale;
 
 /** Notificação local com som do Apoio. */
 public final class Notify {
@@ -55,6 +59,59 @@ public final class Notify {
             c.getSystemService(NotificationManager.class)
                 .notify((int) (System.currentTimeMillis() % 100000), n);
             sino(c);
+            falarMensagemDeUsuario(c);
+        } catch (Throwable ignored) {}
+    }
+
+    private static TextToSpeech voz;
+    private static boolean vozPronta = false;
+    private static boolean vozPendente = false;
+
+    /** Voz do aparelho: depois do sino, fala em voz alta
+     *  "mensagem de usuário, mensagem de usuário", respeitando
+     *  o volume de notificacao do celular. */
+    public static void falarMensagemDeUsuario(final Context c) {
+        try {
+            AudioManager am = c.getSystemService(AudioManager.class);
+            if (am != null && am.getStreamVolume(
+                    AudioManager.STREAM_NOTIFICATION) == 0) return;
+            final Context app = c.getApplicationContext();
+            // Espera as tres repicadas do sino terminarem.
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    if (voz == null) {
+                        vozPendente = true;
+                        voz = new TextToSpeech(app, status -> {
+                            if (status == TextToSpeech.SUCCESS && voz != null) {
+                                try {
+                                    voz.setLanguage(new Locale("pt", "BR"));
+                                    voz.setAudioAttributes(
+                                        new AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes
+                                                .USAGE_NOTIFICATION)
+                                            .setContentType(AudioAttributes
+                                                .CONTENT_TYPE_SPEECH)
+                                            .build());
+                                } catch (Throwable ignored) {}
+                                vozPronta = true;
+                                if (vozPendente) { vozPendente = false; falarAgora(); }
+                            }
+                        });
+                    } else if (vozPronta) {
+                        falarAgora();
+                    } else {
+                        vozPendente = true;
+                    }
+                } catch (Throwable ignored) {}
+            }, 1900);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void falarAgora() {
+        try {
+            if (voz != null) voz.speak(
+                "mensagem de usuário, mensagem de usuário",
+                TextToSpeech.QUEUE_FLUSH, null, "apoio-msg-usuario");
         } catch (Throwable ignored) {}
     }
 
