@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Regras fechadas do MV Vídeo. 0.47.9: suporte grava pela própria conversa (support_chats/{uid} do dono, mesmo se o documento antigo estiver sem o campo uid) e feed público aprovado continua legível para conta logada/anônima. 0.47.8: sincronização de perfil não pode
+// Regras fechadas do MV Vídeo. 0.47.11: apagar reserva antiga com dono em ownerUid, dono sempre lê o próprio perfil e vídeo semeado sem ownerUid continua legível. 0.47.9: suporte grava pela própria conversa (support_chats/{uid} do dono, mesmo se o documento antigo estiver sem o campo uid) e feed público aprovado continua legível para conta logada/anônima. 0.47.8: sincronização de perfil não pode
 // cair por dado antigo (reserva de @ órfã, campo do servidor nulo/omitido,
 // leitura de documento que ainda não existe) — ver unchangedOrOmitted e
 // o reparo de reserva em usernames. Segurança mantida: ninguém grava no
@@ -105,7 +105,8 @@ service cloud.firestore {
             || resource.data.get('uid', '') == request.auth.uid)
         && (resource.data.get('ownerUid', '') == ''
             || resource.data.get('ownerUid', '') == request.auth.uid);
-      allow delete: if isOwner(resource.data.get('uid', ''));
+      allow delete: if isOwner(resource.data.get('uid', ''))
+        || isOwner(resource.data.get('ownerUid', ''));
     }
 
     // Perfil PÚBLICO mínimo. Nunca guardar e-mail, telefone ou senha aqui.
@@ -159,7 +160,8 @@ service cloud.firestore {
       // nunca entram aqui. Abrir o perfil de quem bloqueou você continua
       // negado na leitura individual (get).
       allow list: if signedIn();
-      allow get: if signedIn() && (resource == null || !blockedDoc(uid, request.auth.uid));
+      allow get: if signedIn() && (resource == null || uid == request.auth.uid
+        || !blockedDoc(uid, request.auth.uid));
       allow create: if isOwner(uid)
         && validPublicProfile()
         && usernameClaimed()
@@ -280,11 +282,15 @@ service cloud.firestore {
       }
 
       function canReadVideoData(data) {
+        // Vídeo semeado (servidor) pode não ter ownerUid: campo ausente
+        // não pode derrubar a leitura com erro de regra.
         return signedIn()
-          && (data.ownerUid == request.auth.uid
-              || (data.visibility == 'public'
-                  && (data.status == 'approved' || data.status == 'pending_review')
-                  && !blockedBetween(request.auth.uid, data.ownerUid)));
+          && (data.get('ownerUid', '') == request.auth.uid
+              || (data.get('visibility', '') == 'public'
+                  && (data.get('status', '') == 'approved'
+                      || data.get('status', '') == 'pending_review')
+                  && (data.get('ownerUid', '') == ''
+                      || !blockedBetween(request.auth.uid, data.ownerUid))));
       }
 
       function validVideoFields() {
@@ -375,7 +381,7 @@ service cloud.firestore {
         && unchanged('likeCount')
         && unchanged('commentCount') && unchanged('viewCount')
         && unchanged('createdAt');
-      allow delete: if isOwner(resource.data.ownerUid);
+      allow delete: if isOwner(resource.data.get('ownerUid', ''));
 
       match /likes/{uid} {
         allow read: if canReadVideoData(videoData());

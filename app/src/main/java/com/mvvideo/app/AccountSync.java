@@ -471,10 +471,24 @@ final class AccountSync {
      * nada é gravado. Trocar de @ apaga a reserva antiga na mesma transação.
      */
     static void syncProfile(Context context, Callback callback) {
-        syncProfileAttempt(context, callback, 0, 0);
+        syncProfileAttempt(context, callback, 0, 0, false);
     }
 
-    private static void syncProfileAttempt(Context context, Callback callback, int attempt, int compatLevel) {
+    // 0.47.11: sincronização em ETAPAS, sem transação gigante. Antes,
+    // reserva do @ + perfil + contador + apagar reserva antiga iam numa
+    // transação só: qualquer recusa (ex.: reserva antiga com o dono em
+    // ownerUid, que as regras não deixavam apagar; contador com tipo
+    // inesperado) derrubava TUDO e o perfil nunca sincronizava, em
+    // todos os níveis de compatibilidade. Agora só o essencial pode
+    // travar (reserva do @ e perfil público, nesta ordem); contador de
+    // identificação, dados privados e apagar a reserva antiga são
+    // melhor-esforço depois do perfil gravado. Recusa de permissão
+    // tenta renovar o token da sessão uma vez (sessão velha/revogada
+    // também volta PERMISSION_DENIED) e o erro final diz a etapa e o
+    // código real, sem culpar "regras não publicadas" genericamente.
+    private static void syncProfileAttempt(Context context, Callback callback,
+                                           int attempt, int compatLevel,
+                                           boolean tokenRefreshed) {
         FirebaseUser user = currentUser();
         if (user == null) {
             callback.onError("Perfil salvo neste aparelho; sincroniza quando a identidade do servidor estiver pronta.");
@@ -487,9 +501,6 @@ final class AccountSync {
         String rawUsername = prefs.getString("profile_username", "");
         String username = ProfileStore.normalizeUsername(rawUsername);
         if (ProfileStore.usernameError(username, null) != null) {
-            // Nunca travar a sincronização por falta de @: gera um @ a
-            // partir do nome/e-mail + pedaço da conta. A pessoa pode
-            // trocar depois em Editar perfil.
             String base = ProfileStore.usernameForOwner(displayName);
             if (base.length() < 3 || ProfileStore.usernameError(base, null) != null) {
                 String emailPrefix = currentEmail().split("@")[0];
@@ -501,14 +512,17 @@ final class AccountSync {
             if (suffix.length() > 4) suffix = suffix.substring(0, 4);
             username = base + "_" + suffix;
             if (username.length() > 30) username = username.substring(0, 30);
+            username = username.replaceAll("[._]+$", "");
         }
         if (attempt > 0) {
             String suffix = user.getUid().replaceAll("[^a-zA-Z0-9]", "")
                     .toLowerCase(java.util.Locale.ROOT);
             if (suffix.length() > 4) suffix = suffix.substring(0, 4);
             String base = username.length() > 25 ? username.substring(0, 25) : username;
+            base = base.replaceAll("[._]+$", "");
             username = (base + "_" + suffix + attempt);
             if (username.length() > 30) username = username.substring(0, 30);
+            username = username.replaceAll("[._]+$", "");
         }
         final String syncUsername = username;
         final String syncDisplayName = displayName;
@@ -516,8 +530,6 @@ final class AccountSync {
         if (bio.length() > 300) bio = bio.substring(0, 300);
         String instagram = prefs.getString("profile_instagram", "").trim().replace("@", "");
         if (!instagram.matches("[A-Za-z0-9._]*") || instagram.length() > 30) instagram = "";
-        // Foto local (content://) não vai para o perfil público: photoUrl só
-        // aceita https e o Storage está pendente (Blaze). Fica vazio por ora.
         Map<String, Object> publicProfile = FirebaseBackend.userProfilePayload(
                 user.getUid(), displayName, syncUsername, bio, "", instagram,
                 prefs.getString("profile_twitter", "").trim().replace("@", ""),
@@ -526,8 +538,6 @@ final class AccountSync {
                 prefs.getString("profile_identification", "").trim(),
                 prefs.getLong("profile_member_number", 0));
         if (compatLevel >= 1) {
-            // Regras publicadas antes podem recusar campos novos e derrubar
-            // a transação inteira. O perfil essencial vai sem eles.
             publicProfile.remove("searchName");
             publicProfile.remove("twitter");
             publicProfile.remove("facebook");
@@ -550,153 +560,251 @@ final class AccountSync {
                 prefs.getString("profile_sign", "").trim(),
                 prefs.getString("profile_nickname", "").trim(),
                 prefs.getString("profile_age", "").trim());
-        // Data de nascimento e foto do perfil também ficam na conta no
-        // Firebase (documento privado do dono), para voltarem ao
-        // desinstalar, instalar de novo e entrar com o mesmo e-mail.
-        // A foto vai pequena (JPEG reduzido) porque o Storage de arquivos
-        // ainda não está ligado; sem foto local, mantém a que já está lá.
-        privateAccount.put("birthDate",
-                prefs.getString("profile_birth_date", "").trim());
+        String birthDate = prefs.getString("profile_birth_date", "").trim();
+        if (birthDate.length() > 20) birthDate = birthDate.substring(0, 20);
+        privateAccount.put("birthDate", birthDate);
         String photoData = profilePhotoData(context,
                 prefs.getString("profile_photo", ""));
         if (!photoData.isEmpty()) privateAccount.put("photoData", photoData);
 
-        FirebaseFirestore db = FirebaseBackend.firestore();
         DocumentReference userDoc = FirebaseBackend.userDocument(user.getUid());
         DocumentReference privateDoc = FirebaseBackend.privateAccountDocument(user.getUid());
         DocumentReference usernameDoc = FirebaseBackend.usernameDocument(syncUsername);
-        DocumentReference counterDoc = db.collection("config").document("userCounter");
-        final String[] assignedIdentification = {""};
-        final long[] assignedMemberNumber = {0};
 
-        db.runTransaction(transaction -> {
-            DocumentSnapshot existingUser = transaction.get(userDoc);
-            DocumentSnapshot existingUsername = transaction.get(usernameDoc);
-            // Contador de entrada: só na primeira sincronização com as
-            // regras novas. Regras antigas recusam e o compatLevel>=1
-            // sincroniza sem identificação, sem travar o perfil.
-            DocumentSnapshot counter = compatLevel == 0
-                    ? transaction.get(counterDoc) : null;
-            boolean usernameNeedsRepair = false;
-            if (existingUsername.exists()) {
-                Object owner = existingUsername.get("uid");
-                Object legacyOwner = existingUsername.get("ownerUid");
-                String ownerUid = owner == null ? "" : String.valueOf(owner).trim();
-                String legacyOwnerUid = legacyOwner == null
-                        ? "" : String.valueOf(legacyOwner).trim();
-                if ((!ownerUid.isEmpty() && !user.getUid().equals(ownerUid))
-                        || (!legacyOwnerUid.isEmpty()
-                            && !user.getUid().equals(legacyOwnerUid))) {
-                    throw new UsernameTakenException();
-                }
-                // Reserva antiga sem uid (órfã): as regras exigem
-                // usernames/{@}.uid == dono para liberar o perfil.
-                // Sem reparar aqui, a transação inteira era recusada
-                // ("perfil ainda não sincronizou") em todos os níveis
-                // de compatibilidade. Repara na mesma transação.
-                usernameNeedsRepair = ownerUid.isEmpty();
-            }
-            Map<String, Object> profile = new HashMap<>(publicProfile);
-            if (existingUser.exists()) {
-                // Contadores/distintivo/verificado/createdAt são do servidor:
-                // preservar os valores atuais (regras exigem unchanged).
-                copyIfPresent(existingUser, profile, "badge");
-                copyIfPresent(existingUser, profile, "verified");
-                copyIfPresent(existingUser, profile, "followerCount");
-                copyIfPresent(existingUser, profile, "followingCount");
-                copyIfPresent(existingUser, profile, "likeCount");
-                copyIfPresent(existingUser, profile, "createdAt");
-                String oldUsername = existingUser.getString("username");
-                if (oldUsername != null && !oldUsername.isEmpty()
-                        && !oldUsername.equals(syncUsername)) {
-                    DocumentReference oldUsernameDoc = FirebaseBackend.usernameDocument(oldUsername);
-                    DocumentSnapshot oldReservation = transaction.get(oldUsernameDoc);
-                    if (oldReservation.exists()
-                            && (user.getUid().equals(String.valueOf(oldReservation.get("uid")))
-                                || user.getUid().equals(
-                                    String.valueOf(oldReservation.get("ownerUid"))))) {
-                        transaction.delete(oldUsernameDoc);
+        // Etapa 1 (essencial): reserva do @.
+        usernameDoc.get()
+                .addOnSuccessListener(existingUsername -> {
+                    boolean needsWrite = true;
+                    if (existingUsername.exists()) {
+                        String ownerUid = textField(existingUsername, "uid");
+                        String legacyOwnerUid = textField(existingUsername, "ownerUid");
+                        if ((!ownerUid.isEmpty() && !user.getUid().equals(ownerUid))
+                                || (!legacyOwnerUid.isEmpty()
+                                    && !user.getUid().equals(legacyOwnerUid))) {
+                            if (attempt < 3) {
+                                syncProfileAttempt(context, callback, attempt + 1,
+                                        compatLevel, tokenRefreshed);
+                            } else {
+                                prefs.edit().putString("profile_sync_uid", user.getUid())
+                                        .putString("profile_sync_state", "pending").apply();
+                                callback.onError("Perfil ainda não sincronizou: o @"
+                                        + syncUsername + " já é de outra conta. "
+                                        + "Escolha outro @ em Editar perfil.");
+                            }
+                            return;
+                        }
+                        needsWrite = ownerUid.isEmpty()
+                                || !syncUsername.equals(
+                                        existingUsername.getString("username"));
                     }
-                }
-            } else {
-                profile.put("badge", "Novo criador");
-                profile.put("verified", false);
-                profile.put("followerCount", 0);
-                profile.put("followingCount", 0);
-                profile.put("likeCount", 0);
-                profile.put("createdAt", FieldValue.serverTimestamp());
-            }
-            if (compatLevel == 0) {
-                String existingIdentification = existingUser.exists()
-                        ? existingUser.getString("identification") : null;
-                Long existingNumber = existingUser.exists()
-                        ? existingUser.getLong("memberNumber") : null;
-                if (existingIdentification != null
-                        && !existingIdentification.trim().isEmpty()
-                        && existingNumber != null && existingNumber > 0) {
-                    assignedIdentification[0] = existingIdentification.trim();
-                    assignedMemberNumber[0] = existingNumber;
-                } else {
-                    long next = 1;
-                    if (counter != null && counter.exists()
-                            && counter.getLong("count") != null) {
-                        next = Math.max(1, counter.getLong("count") + 1);
+                    if (!needsWrite) {
+                        writePublicProfile(context, callback, attempt, compatLevel,
+                                tokenRefreshed, prefs, user, syncUsername,
+                                syncDisplayName, publicProfile, privateAccount,
+                                userDoc, privateDoc);
+                        return;
                     }
-                    assignedMemberNumber[0] = next;
-                    assignedIdentification[0] =
-                            ProfileStore.identificationFor(syncDisplayName, next);
-                    java.util.Map<String, Object> counterData =
-                            new HashMap<>();
-                    counterData.put("count", next);
-                    counterData.put("updatedAt", FieldValue.serverTimestamp());
-                    transaction.set(counterDoc, counterData);
+                    usernameDoc.set(FirebaseBackend.usernamePayload(
+                                    user.getUid(), syncUsername))
+                            .addOnSuccessListener(done -> writePublicProfile(
+                                    context, callback, attempt, compatLevel,
+                                    tokenRefreshed, prefs, user, syncUsername,
+                                    syncDisplayName, publicProfile, privateAccount,
+                                    userDoc, privateDoc))
+                            .addOnFailureListener(e -> handleSyncFailure(
+                                    context, callback, attempt, compatLevel,
+                                    tokenRefreshed, prefs, user,
+                                    "a reserva do @" + syncUsername, e));
+                })
+                .addOnFailureListener(e -> handleSyncFailure(
+                        context, callback, attempt, compatLevel, tokenRefreshed,
+                        prefs, user, "a leitura da reserva do @" + syncUsername, e));
+    }
+
+    private static String textField(DocumentSnapshot doc, String field) {
+        Object value = doc.get(field);
+        return value == null ? "" : String.valueOf(value).trim();
+    }
+
+    // Etapa 2 (essencial): perfil público, preservando campos do servidor.
+    private static void writePublicProfile(Context context, Callback callback,
+                                           int attempt, int compatLevel,
+                                           boolean tokenRefreshed,
+                                           SharedPreferences prefs, FirebaseUser user,
+                                           String syncUsername, String syncDisplayName,
+                                           Map<String, Object> publicProfile,
+                                           Map<String, Object> privateAccount,
+                                           DocumentReference userDoc,
+                                           DocumentReference privateDoc) {
+        userDoc.get()
+                .addOnSuccessListener(existingUser -> {
+                    Map<String, Object> profile = new HashMap<>(publicProfile);
+                    String oldUsername = "";
+                    String existingIdentification = "";
+                    long existingNumber = 0;
+                    if (existingUser.exists()) {
+                        copyIfPresent(existingUser, profile, "badge");
+                        copyIfPresent(existingUser, profile, "verified");
+                        copyIfPresent(existingUser, profile, "followerCount");
+                        copyIfPresent(existingUser, profile, "followingCount");
+                        copyIfPresent(existingUser, profile, "likeCount");
+                        copyIfPresent(existingUser, profile, "createdAt");
+                        oldUsername = textField(existingUser, "username");
+                        existingIdentification = textField(existingUser, "identification");
+                        Long number = null;
+                        try { number = existingUser.getLong("memberNumber"); }
+                        catch (Exception ignored) { }
+                        if (number != null) existingNumber = number;
+                        if (compatLevel == 0 && !existingIdentification.isEmpty()
+                                && existingNumber > 0) {
+                            String identification = existingIdentification.length() > 40
+                                    ? existingIdentification.substring(0, 40)
+                                    : existingIdentification;
+                            profile.put("identification", identification);
+                            profile.put("identificationKey",
+                                    ProfileStore.identificationKey(identification));
+                            profile.put("memberNumber", existingNumber);
+                        }
+                    } else {
+                        profile.put("badge", "Novo criador");
+                        profile.put("verified", false);
+                        profile.put("followerCount", 0);
+                        profile.put("followingCount", 0);
+                        profile.put("likeCount", 0);
+                        profile.put("createdAt", FieldValue.serverTimestamp());
+                    }
+                    final String previousUsername = oldUsername;
+                    final String keptIdentification = existingIdentification;
+                    final long keptNumber = existingNumber;
+                    userDoc.set(profile)
+                            .addOnSuccessListener(done -> {
+                                // Melhor-esforço, nunca trava o perfil já gravado:
+                                // apagar reserva antiga, contador/identificação
+                                // e dados privados.
+                                deleteOldReservation(user, previousUsername, syncUsername);
+                                if (compatLevel == 0 && keptIdentification.isEmpty()) {
+                                    assignIdentification(prefs, user, syncDisplayName, userDoc);
+                                }
+                                privateDoc.set(privateAccount)
+                                        .addOnSuccessListener(ignored -> finishProfileSync(
+                                                prefs, user, syncUsername,
+                                                keptIdentification, keptNumber, callback))
+                                        .addOnFailureListener(privateError -> {
+                                            Map<String, Object> corePrivate = new HashMap<>();
+                                            corePrivate.put("email", privateAccount.get("email"));
+                                            corePrivate.put("phone", privateAccount.get("phone"));
+                                            corePrivate.put("gender", privateAccount.get("gender"));
+                                            corePrivate.put("sign", privateAccount.get("sign"));
+                                            corePrivate.put("updatedAt",
+                                                    FieldValue.serverTimestamp());
+                                            privateDoc.set(corePrivate)
+                                                    .addOnCompleteListener(ignored ->
+                                                            finishProfileSync(prefs, user,
+                                                                    syncUsername,
+                                                                    keptIdentification,
+                                                                    keptNumber, callback));
+                                        });
+                            })
+                            .addOnFailureListener(e -> handleSyncFailure(
+                                    context, callback, attempt, compatLevel,
+                                    tokenRefreshed, prefs, user,
+                                    "o perfil público", e));
+                })
+                .addOnFailureListener(e -> handleSyncFailure(
+                        context, callback, attempt, compatLevel, tokenRefreshed,
+                        prefs, user, "a leitura do perfil público", e));
+    }
+
+    private static void deleteOldReservation(FirebaseUser user, String oldUsername,
+                                             String syncUsername) {
+        if (oldUsername == null || oldUsername.isEmpty()
+                || oldUsername.equals(syncUsername)) return;
+        try {
+            DocumentReference oldDoc = FirebaseBackend.usernameDocument(oldUsername);
+            oldDoc.get().addOnSuccessListener(snap -> {
+                if (snap.exists()
+                        && (user.getUid().equals(textField(snap, "uid"))
+                            || user.getUid().equals(textField(snap, "ownerUid")))) {
+                    oldDoc.delete();
                 }
-                profile.put("identification", assignedIdentification[0]);
-                profile.put("identificationKey", ProfileStore
-                        .identificationKey(assignedIdentification[0]));
-                profile.put("memberNumber", assignedMemberNumber[0]);
-            }
-            if (!existingUsername.exists() || usernameNeedsRepair) {
-                transaction.set(usernameDoc, FirebaseBackend.usernamePayload(user.getUid(), syncUsername));
-            }
-            transaction.set(userDoc, profile);
-            return null;
-        }).addOnSuccessListener(unused -> {
-            // Dados privados (idade/apelido etc.) vão depois e não podem
-            // travar o perfil público se as regras publicadas forem antigas.
-            privateDoc.set(privateAccount)
-                    .addOnSuccessListener(done -> finishProfileSync(prefs, user, syncUsername, assignedIdentification[0], assignedMemberNumber[0], callback))
-                    .addOnFailureListener(privateError -> {
-                        Map<String, Object> corePrivate = new HashMap<>();
-                        corePrivate.put("email", privateAccount.get("email"));
-                        corePrivate.put("phone", privateAccount.get("phone"));
-                        corePrivate.put("gender", privateAccount.get("gender"));
-                        corePrivate.put("sign", privateAccount.get("sign"));
-                        corePrivate.put("updatedAt", FieldValue.serverTimestamp());
-                        privateDoc.set(corePrivate)
-                                .addOnSuccessListener(done -> finishProfileSync(prefs, user, syncUsername, assignedIdentification[0], assignedMemberNumber[0], callback))
-                                .addOnFailureListener(coreError -> finishProfileSync(prefs, user, syncUsername, assignedIdentification[0], assignedMemberNumber[0], callback));
-                    });
-        }).addOnFailureListener(e -> {
-            boolean taken = e instanceof UsernameTakenException
-                    || (e != null && e.getCause() instanceof UsernameTakenException);
-            if (taken && attempt < 2) {
-                syncProfileAttempt(context, callback, attempt + 1, compatLevel);
+            });
+        } catch (Exception ignored) { }
+    }
+
+    // Contador de entrada + identificação, melhor-esforço: se o contador
+    // estiver com tipo inesperado ou as regras recusarem, o perfil já
+    // sincronizado não volta atrás.
+    private static void assignIdentification(SharedPreferences prefs, FirebaseUser user,
+                                             String displayName,
+                                             DocumentReference userDoc) {
+        try {
+            DocumentReference counterDoc = FirebaseBackend.firestore()
+                    .collection("config").document("userCounter");
+            FirebaseBackend.firestore().runTransaction(transaction -> {
+                DocumentSnapshot counter = transaction.get(counterDoc);
+                long next = 1;
+                if (counter.exists()) {
+                    Long count = null;
+                    try { count = counter.getLong("count"); }
+                    catch (Exception ignored) { }
+                    if (count != null) next = Math.max(1, count + 1);
+                }
+                Map<String, Object> counterData = new HashMap<>();
+                counterData.put("count", next);
+                counterData.put("updatedAt", FieldValue.serverTimestamp());
+                transaction.set(counterDoc, counterData);
+                return next;
+            }).addOnSuccessListener(next -> {
+                String identification =
+                        ProfileStore.identificationFor(displayName, next);
+                if (identification.length() > 40) {
+                    identification = identification.substring(0, 40);
+                }
+                Map<String, Object> update = new HashMap<>();
+                update.put("identification", identification);
+                update.put("identificationKey",
+                        ProfileStore.identificationKey(identification));
+                update.put("memberNumber", next);
+                update.put("updatedAt", FieldValue.serverTimestamp());
+                final String assigned = identification;
+                userDoc.update(update).addOnSuccessListener(done -> prefs.edit()
+                        .putString("profile_identification", assigned)
+                        .putLong("profile_member_number", next).apply());
+            });
+        } catch (Exception ignored) { }
+    }
+
+    private static void handleSyncFailure(Context context, Callback callback,
+                                          int attempt, int compatLevel,
+                                          boolean tokenRefreshed,
+                                          SharedPreferences prefs, FirebaseUser user,
+                                          String stage, Exception e) {
+        boolean denied = e instanceof FirebaseFirestoreException
+                && (((FirebaseFirestoreException) e).getCode()
+                        == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    || ((FirebaseFirestoreException) e).getCode()
+                        == FirebaseFirestoreException.Code.UNAUTHENTICATED);
+        if (denied && !tokenRefreshed) {
+            // Sessão velha/revogada também volta PERMISSION_DENIED:
+            // renova o token uma vez e tenta a sincronização de novo.
+            try {
+                user.getIdToken(true)
+                        .addOnSuccessListener(done -> syncProfileAttempt(
+                                context, callback, attempt, compatLevel, true))
+                        .addOnFailureListener(refreshError -> handleSyncFailure(
+                                context, callback, attempt, compatLevel, true,
+                                prefs, user, stage, e));
                 return;
-            }
-            boolean denied = e instanceof FirebaseFirestoreException
-                    && ((FirebaseFirestoreException) e).getCode()
-                    == FirebaseFirestoreException.Code.PERMISSION_DENIED;
-            if (denied && compatLevel < 2) {
-                // Tenta de novo só com campos essenciais aceitos pelas
-                // regras já publicadas, sem exigir republicar regras.
-                syncProfileAttempt(context, callback, attempt, compatLevel + 1);
-                return;
-            }
-            prefs.edit().putString("profile_sync_uid", user.getUid())
-                    .putString("profile_sync_state", "pending").apply();
-            callback.onError(friendlyFirestoreError(e));
-        });
+            } catch (Exception ignored) { }
+        }
+        if (denied && compatLevel < 2) {
+            syncProfileAttempt(context, callback, attempt, compatLevel + 1,
+                    tokenRefreshed);
+            return;
+        }
+        prefs.edit().putString("profile_sync_uid", user.getUid())
+                .putString("profile_sync_state", "pending").apply();
+        callback.onError(friendlyFirestoreError(e, stage));
     }
 
     private static void finishProfileSync(SharedPreferences prefs, FirebaseUser user,
@@ -704,13 +812,14 @@ final class AccountSync {
                                           long memberNumber, Callback callback) {
         SharedPreferences.Editor editor = prefs.edit()
                 .putString("profile_username", "@" + syncUsername)
-                .putString("profile_identification",
-                        identification == null ? "" : identification)
-                .putLong("profile_member_number", memberNumber)
                 .putString("profile_owner_uid", user.getUid())
                 .putString("profile_completed_uid", user.getUid())
                 .putString("profile_sync_uid", user.getUid())
                 .putString("profile_sync_state", "synced");
+        if (identification != null && !identification.isEmpty()) {
+            editor.putString("profile_identification", identification)
+                    .putLong("profile_member_number", memberNumber);
+        }
         cacheProfileForUid(editor, prefs, user.getUid());
         editor.apply();
         callback.onSuccess("Perfil sincronizado na sua conta Via Láxia (@"
@@ -1005,6 +1114,11 @@ final class AccountSync {
     }
 
     static String friendlyFirestoreError(Exception e) {
+        return friendlyFirestoreError(e, "o perfil");
+    }
+
+    // Motivo real, com a etapa que o Firebase recusou e o código dele.
+    static String friendlyFirestoreError(Exception e, String stage) {
         if (e instanceof UsernameTakenException
                 || (e != null && e.getCause() instanceof UsernameTakenException)) {
             return "Esse @ já é de outra conta. Escolha outro @ em Editar perfil.";
@@ -1012,23 +1126,31 @@ final class AccountSync {
         if (e instanceof FirebaseFirestoreException) {
             FirebaseFirestoreException.Code code = ((FirebaseFirestoreException) e).getCode();
             if (code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                return "Conta entrou, mas o perfil ainda não sincronizou: as regras de segurança do "
-                        + "Firestore ainda precisam ser publicadas no Firebase (firestore.rules). "
-                        + "Seu perfil continua salvo neste aparelho.";
+                return "Perfil ainda não sincronizou: o Firebase recusou "
+                        + stage + " (PERMISSION_DENIED). Seu perfil continua "
+                        + "salvo neste aparelho e a sincronização tenta de novo.";
+            }
+            if (code == FirebaseFirestoreException.Code.UNAUTHENTICATED) {
+                return "Perfil ainda não sincronizou: a sessão da conta venceu "
+                        + "(UNAUTHENTICATED) ao gravar " + stage
+                        + ". Feche e abra o aplicativo para entrar de novo.";
             }
             if (code == FirebaseFirestoreException.Code.UNAVAILABLE) {
-                return "Sem internet para sincronizar agora. Seu perfil fica salvo neste aparelho e sincroniza depois.";
+                return "Sem internet para sincronizar agora (" + stage
+                        + "). Seu perfil fica salvo neste aparelho e sincroniza depois.";
             }
             if (code == FirebaseFirestoreException.Code.ALREADY_EXISTS) {
                 return "Esse @ já é de outra conta. Escolha outro @ em Editar perfil.";
             }
+            return "Perfil ainda não sincronizou: o Firebase recusou " + stage
+                    + " (" + code + "). Seu perfil continua salvo neste aparelho.";
         }
         String message = e == null ? "" : String.valueOf(e.getMessage());
         if (message.contains("PERMISSION_DENIED")) {
-            return "Conta entrou, mas o perfil ainda não sincronizou: as regras de segurança do "
-                    + "Firestore ainda precisam ser publicadas no Firebase (firestore.rules). "
-                    + "Seu perfil continua salvo neste aparelho.";
+            return "Perfil ainda não sincronizou: o Firebase recusou " + stage
+                    + " (PERMISSION_DENIED). Seu perfil continua salvo neste aparelho.";
         }
-        return "Não deu para sincronizar o perfil agora. Ele continua salvo neste aparelho.";
+        return "Não deu para sincronizar o perfil agora (" + stage
+                + "). Ele continua salvo neste aparelho.";
     }
 }

@@ -229,6 +229,7 @@ public class MainActivity extends Activity {
     private boolean ownProfileSyncTried = false;
     private boolean profileSyncInFlight = false;
     private String profileLoadTriedUid = "";
+    private String profileLoadDoneUid = "";
     private int profileSyncRetryCount = 0;
     private boolean profileSyncFailureShown = false;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -685,25 +686,36 @@ public class MainActivity extends Activity {
         AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
         String username = VideoStore.prefs(this).getString("profile_username", "");
         if (ProfileStore.usernameError(username, null) != null) {
-            // Primeira abertura depois de trocar de conta/atualizar: baixa
-            // o perfil que já existe no servidor antes de pedir completar.
+            // 0.47.11: @ local inválido/vazio não pode travar a
+            // sincronização para sempre. Baixa o perfil do servidor uma
+            // vez; depois disso sincroniza de qualquer jeito (o
+            // AccountSync gera um @ válido se continuar sem @), em vez
+            // de só tentar quando nome+@+e-mail estivessem completos.
             String uid = AccountSync.currentUid();
+            if (uid.equals(profileLoadDoneUid)) {
+                startProfileSync(notify);
+                return;
+            }
             if (!uid.equals(profileLoadTriedUid)) {
                 profileLoadTriedUid = uid;
                 AccountSync.loadProfile(this, new AccountSync.Callback() {
                     @Override public void onSuccess(String message) {
-                        if (profileGatePassed()) {
-                            autoSyncProfile(false);
-                            show(section);
-                        }
+                        profileLoadDoneUid = uid;
+                        startProfileSync(notify);
+                        show(section);
                     }
                     @Override public void onError(String message) {
-                        // Sem perfil no servidor ainda: completar perfil resolve.
+                        profileLoadDoneUid = uid;
                     }
                 });
             }
             return;
         }
+        startProfileSync(notify);
+    }
+
+    private void startProfileSync(boolean notify) {
+        if (!AccountSync.isSignedIn() || profileSyncInFlight) return;
         profileSyncInFlight = true;
         AccountSync.syncProfile(this, new AccountSync.Callback() {
             @Override public void onSuccess(String message) {

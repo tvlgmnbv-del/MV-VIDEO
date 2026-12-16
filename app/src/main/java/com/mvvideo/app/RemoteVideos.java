@@ -289,6 +289,16 @@ final class RemoteVideos {
         if (ownerName.isEmpty()) ownerName = "Criador Via Láxia";
         String playbackUrl = text(doc, "playbackUrl");
         if (!playbackUrl.startsWith("https://")) playbackUrl = "";
+        // 0.47.11: vídeo semeado guarda playbackUrl como página de
+        // assistir (youtube.com/watch?v=...) e o tocável em embedUrl.
+        // Sem preferir o embed, o feed tentava tocar a página no
+        // VideoView e o vídeo semeado aparecia preto/sem tocar.
+        String embedUrl = text(doc, "embedUrl");
+        if (embedUrl.startsWith("https://www.youtube.com/embed/")) {
+            playbackUrl = embedUrl;
+        } else {
+            playbackUrl = youtubeEmbedUrl(playbackUrl);
+        }
         long createdAt = createdAtMillis(doc);
         VideoStore.VideoItem video = new VideoStore.VideoItem(
                 doc.getId(), playbackUrl,
@@ -315,12 +325,53 @@ final class RemoteVideos {
         video.filePending = playbackUrl.isEmpty();
         video.status = text(doc, "status");
         String category = text(doc, "category");
-        if (!category.isEmpty()) video.category = category;
+        if (!category.isEmpty()) video.category = displayCategory(category);
         String coverIcon = text(doc, "coverIcon");
         if (!coverIcon.isEmpty()) video.coverIcon = coverIcon;
         Long coverColor = doc.getLong("coverColor");
         if (coverColor != null && coverColor != 0) video.coverColor = coverColor.intValue();
         return video;
+    }
+
+
+    // watch/shorts/youtu.be -> embed tocável no mini-player do feed.
+    private static String youtubeEmbedUrl(String url) {
+        if (url == null || url.isEmpty()) return "";
+        String id = "";
+        int watch = url.indexOf("watch?v=");
+        int shorts = url.indexOf("/shorts/");
+        int shortHost = url.indexOf("youtu.be/");
+        if (watch >= 0) id = url.substring(watch + 8);
+        else if (shorts >= 0) id = url.substring(shorts + 8);
+        else if (shortHost >= 0) id = url.substring(shortHost + 9);
+        else return url;
+        int cut = id.length();
+        for (char sep : new char[]{'&', '?', '#', '/'}) {
+            int at = id.indexOf(sep);
+            if (at >= 0 && at < cut) cut = at;
+        }
+        id = id.substring(0, cut).trim();
+        return id.isEmpty() ? url : "https://www.youtube.com/embed/" + id;
+    }
+
+    // Categoria semeada vem minúscula/sem acento (alegria, musica):
+    // mostra com o nome que o aplicativo usa nas telas.
+    private static String displayCategory(String category) {
+        String clean = category.trim().toLowerCase(java.util.Locale.ROOT);
+        switch (clean) {
+            case "alegria": return "Alegria";
+            case "tristeza": return "Tristeza";
+            case "saudade": return "Saudade";
+            case "musica": case "música": case "musicas": case "músicas":
+                return "Músicas";
+            case "comedia": case "comédia": return "Comédia";
+            case "drama": return "Drama";
+            case "paz": return "Paz";
+            case "emocao": case "emoção": return "Emoção";
+            default:
+                return clean.isEmpty() ? category
+                        : Character.toUpperCase(clean.charAt(0)) + clean.substring(1);
+        }
     }
 
     // createdAt pode vir como Timestamp (servidor) ou número (milissegundos,
