@@ -1,0 +1,136 @@
+package com.vialaxia.central;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.google.firebase.firestore.DocumentSnapshot;
+import com.google.firebase.firestore.FieldValue;
+import com.google.firebase.firestore.FirebaseFirestore;
+import com.google.firebase.firestore.ListenerRegistration;
+import com.google.firebase.firestore.Query;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Caixa de suporte: uma conversa com um usuário do Via Láxia.
+ *
+ * As mensagens chegam aqui porque o usuário mandou mensagem no botão
+ * "Suporte ao cliente" do Via Láxia (ver
+ * VIA_LAXIA_SUPPORT_WIRING.md). Cada mensagem do usuário fica em
+ * support_chats/{chatId}/messages, com nome e e-mail de quem mandou.
+ * O Marco responde por aqui; a resposta volta para o Via Láxia, que
+ * lê a mesma coleção. É para não ficar mandando mensagem para o Muse
+ * 24 horas: o atendimento é direto Marco <-> usuário, pela central.
+ */
+public class SupportChatActivity extends Activity {
+    private String chatId;
+    private ArrayAdapter<String> adapter;
+    private final List<String> lines = new ArrayList<>();
+    private ListenerRegistration reg;
+    private TextView header;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        chatId = getIntent().getStringExtra("chatId");
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#0B1E3A"));
+        root.setPadding(24, 24, 24, 24);
+
+        header = new TextView(this);
+        header.setTextColor(Color.WHITE);
+        header.setTextSize(18);
+        root.addView(header);
+
+        ListView list = new ListView(this);
+        list.setBackgroundColor(Color.WHITE);
+        adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, lines);
+        list.setAdapter(adapter);
+        root.addView(list, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        EditText input = new EditText(this);
+        input.setHint("Responder ao usuário...");
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.GRAY);
+        row.addView(input, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button send = new Button(this);
+        send.setText("Enviar");
+        row.addView(send);
+        root.addView(row);
+
+        Button helpBtn = new Button(this);
+        helpBtn.setText("Ajuda remota (ver tela do usuário)");
+        helpBtn.setOnClickListener(v -> {
+            Intent i = new Intent(this, RemoteHelpActivity.class);
+            i.putExtra("chatId", chatId);
+            startActivity(i);
+        });
+        root.addView(helpBtn);
+
+        send.setOnClickListener(v -> {
+            String text = input.getText().toString().trim();
+            if (text.isEmpty() || !CentralApp.isFirebaseReady()) return;
+            Map<String, Object> m = new HashMap<>();
+            m.put("from", "admin");
+            m.put("senderName", "Marco (suporte)");
+            m.put("text", text);
+            m.put("createdAt", FieldValue.serverTimestamp());
+            FirebaseFirestore db = FirebaseFirestore.getInstance();
+            db.collection("support_chats").document(chatId)
+                    .collection("messages").add(m);
+            db.collection("support_chats").document(chatId).update(
+                    "lastMessage", text,
+                    "updatedAt", FieldValue.serverTimestamp(),
+                    "status", "open");
+            input.setText("");
+        });
+
+        setContentView(root);
+        if (!CentralApp.isFirebaseReady()) {
+            header.setText("Firebase não configurado.");
+            return;
+        }
+        FirebaseFirestore db = FirebaseFirestore.getInstance();
+        db.collection("support_chats").document(chatId).get()
+                .addOnSuccessListener(d -> header.setText(
+                        str(d, "userName") + " — " + str(d, "userEmail")));
+        reg = db.collection("support_chats").document(chatId)
+                .collection("messages").orderBy("createdAt", Query.Direction.ASCENDING)
+                .addSnapshotListener((snap, err) -> {
+                    if (err != null || snap == null) return;
+                    lines.clear();
+                    for (DocumentSnapshot d : snap.getDocuments()) {
+                        lines.add(("admin".equals(str(d, "from")) ? "Você: " : str(d, "senderName") + ": ")
+                                + str(d, "text"));
+                    }
+                    adapter.notifyDataSetChanged();
+                });
+    }
+
+    private String str(DocumentSnapshot d, String f) {
+        Object v = d.get(f);
+        return v == null ? "" : String.valueOf(v);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (reg != null) reg.remove();
+    }
+}
