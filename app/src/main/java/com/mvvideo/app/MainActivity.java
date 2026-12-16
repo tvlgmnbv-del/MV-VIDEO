@@ -2617,8 +2617,35 @@ public class MainActivity extends Activity {
                 : "https://www.youtube.com/embed/") + videoId
                 + "?autoplay=" + (autoplay ? "1" : "0")
                 + "&playsinline=1&rel=0&modestbranding=1&controls=0"
-                + "&fs=0"
+                + "&fs=0&vq=" + suggestedVideoQuality()
                 + "&enablejsapi=1&origin=" + YOUTUBE_ORIGIN;
+    }
+
+    // 0.47.26 (nitidez): pede ao player a maior qualidade que a
+    // tela realmente mostra, em tempo real, sem forçar uma
+    // qualidade pesada que trave o vídeo. No Wi-Fi (rede não
+    // medida) e tela grande pede 1080p; nos dados móveis limita
+    // a 720p para não engasgar nem gastar o pacote do usuário.
+    // É sugestão ao player: se a rede cair, ele reduz sozinho
+    // em vez de congelar (qualidade adaptativa continua ativa).
+    private String suggestedVideoQuality() {
+        try {
+            android.util.DisplayMetrics metrics =
+                    getResources().getDisplayMetrics();
+            int maiorLado = Math.max(metrics.widthPixels,
+                    metrics.heightPixels);
+            boolean medida = true;
+            ConnectivityManager manager = (ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            if (manager != null) {
+                medida = manager.isActiveNetworkMetered();
+            }
+            if (!medida && maiorLado >= 1600) return "hd1080";
+            if (maiorLado >= 1100) return "hd720";
+            return "large";
+        } catch (Exception ignored) {
+            return "hd720";
+        }
     }
 
     private java.util.Map<String, String> youtubeHeaders() {
@@ -2745,8 +2772,14 @@ public class MainActivity extends Activity {
         // Sem isto o autoplay do embed fica esperando um toque que
         // nunca vem no feed e o vídeo parece indisponível.
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setLoadWithOverviewMode(true);
-        settings.setUseWideViewPort(true);
+        // 0.47.26 (nitidez): renderiza o player no tamanho exato
+        // da tela do aparelho, pixel a pixel. Antes a página era
+        // montada numa largura larga genérica e depois esticada/
+        // encolhida para caber, o que borrava a imagem. Sem zoom
+        // de texto: 100% é o tamanho real.
+        settings.setLoadWithOverviewMode(false);
+        settings.setUseWideViewPort(false);
+        settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         webView.setBackgroundColor(Color.TRANSPARENT);
         webView.setWebChromeClient(new WebChromeClient());
@@ -2882,36 +2915,36 @@ public class MainActivity extends Activity {
         if (thumbUrl.isEmpty()) return thumb;
         Bitmap cached = thumbCache.get(thumbUrl);
         if (cached != null) {
-            thumb.setImageBitmap(cached);
+            setSharpBitmap(thumb, cached);
             return thumb;
         }
         new Thread(() -> {
             try {
                 // 0.47.17: miniatura guardada no aparelho — ao abrir
                 // de novo ela aparece na hora, sem baixar de novo.
+                // 0.47.26 (nitidez): nome novo "_hd" para não reusar
+                // a miniatura pequena/borrada guardada antes.
                 java.io.File thumbFile = new java.io.File(
                         new java.io.File(getCacheDir(), "thumbs"),
-                        Math.abs(thumbUrl.hashCode()) + ".jpg");
+                        Math.abs(thumbUrl.hashCode()) + "_hd.jpg");
                 Bitmap bitmap = null;
                 if (thumbFile.isFile() && thumbFile.length() > 0) {
                     bitmap = android.graphics.BitmapFactory
                             .decodeFile(thumbFile.getAbsolutePath());
                 }
                 if (bitmap == null) {
-                    java.net.HttpURLConnection conn =
-                            (java.net.HttpURLConnection)
-                                    new java.net.URL(thumbUrl).openConnection();
-                    conn.setConnectTimeout(4000);
-                    conn.setReadTimeout(4000);
-                    bitmap = android.graphics.BitmapFactory.decodeStream(
-                            conn.getInputStream());
-                    conn.disconnect();
+                    // 0.47.26 (nitidez): baixa a miniatura na maior
+                    // resolução que existe (1280px em vez de 480px),
+                    // para ela não esticar borrada na tela inteira
+                    // enquanto o vídeo carrega. Se o vídeo não tiver
+                    // versão grande, volta para a miniatura comum.
+                    bitmap = downloadSharpThumbnail(thumbUrl);
                     if (bitmap != null) {
                         try {
                             thumbFile.getParentFile().mkdirs();
                             java.io.FileOutputStream out =
                                     new java.io.FileOutputStream(thumbFile);
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out);
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out);
                             out.close();
                         } catch (Exception ignored) { }
                     }
@@ -2925,11 +2958,73 @@ public class MainActivity extends Activity {
                     }
                 }
                 final Bitmap shown = bitmap;
-                runOnUiThread(() -> thumb.setImageBitmap(shown));
+                runOnUiThread(() -> setSharpBitmap(thumb, shown));
             } catch (Exception ignored) {
             }
         }).start();
         return thumb;
+    }
+
+    // 0.47.26 (nitidez): versão grande da miniatura do YouTube.
+    // A comum (hqdefault) tem 480px e borra esticada na tela
+    // inteira; a maxresdefault tem 1280px. Só troca o nome do
+    // arquivo na mesma URL — nenhuma outra fonte é inventada.
+    static String sharpThumbnailUrl(String thumbUrl) {
+        if (thumbUrl == null
+                || !thumbUrl.contains("i.ytimg.com/vi/")) {
+            return thumbUrl;
+        }
+        return thumbUrl
+                .replace("/hqdefault.jpg", "/maxresdefault.jpg")
+                .replace("/mqdefault.jpg", "/maxresdefault.jpg")
+                .replace("/sddefault.jpg", "/maxresdefault.jpg")
+                .replace("/default.jpg", "/maxresdefault.jpg");
+    }
+
+    // Baixa a miniatura grande; se ela não existir para este
+    // vídeo (erro ou imagem-placeholder minúscula), baixa a
+    // comum. Roda fora da tela (thread), sem travar o feed.
+    static Bitmap downloadSharpThumbnail(String thumbUrl) {
+        String sharpUrl = sharpThumbnailUrl(thumbUrl);
+        if (sharpUrl != null && !sharpUrl.equals(thumbUrl)) {
+            Bitmap sharp = downloadBitmap(sharpUrl);
+            if (sharp != null && sharp.getWidth() >= 640) {
+                return sharp;
+            }
+        }
+        return downloadBitmap(thumbUrl);
+    }
+
+    private static Bitmap downloadBitmap(String url) {
+        java.net.HttpURLConnection conn = null;
+        try {
+            conn = (java.net.HttpURLConnection)
+                    new java.net.URL(url).openConnection();
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            if (conn.getResponseCode() != 200) return null;
+            return android.graphics.BitmapFactory.decodeStream(
+                    conn.getInputStream());
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    // 0.47.26 (nitidez): ao encaixar a miniatura na tela, usa
+    // filtragem de verdade na escala (sem serrilhado nem borrão
+    // extra). Custo zero: é o desenho normal do Android.
+    private void setSharpBitmap(ImageView image, Bitmap bitmap) {
+        image.setImageBitmap(bitmap);
+        if (image.getDrawable()
+                instanceof android.graphics.drawable.BitmapDrawable) {
+            android.graphics.drawable.BitmapDrawable drawable =
+                    (android.graphics.drawable.BitmapDrawable)
+                            image.getDrawable();
+            drawable.setFilterBitmap(true);
+            drawable.setAntiAlias(true);
+        }
     }
 
     // 0.47.22: some a miniatura só quando o vídeo já está tocando.

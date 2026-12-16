@@ -116,27 +116,23 @@ public class FeedPreloadJobService extends JobService {
             if (stopped || done >= limit) return;
             String thumbUrl = thumbnailUrl(video);
             if (thumbUrl.isEmpty()) continue;
+            // 0.47.26 (nitidez): mesmo nome "_hd" e mesma
+            // miniatura grande que o feed usa, para o cache já
+            // nascer nítido e nunca guardar a versão borrada.
             File file = new File(dir,
-                    Math.abs(thumbUrl.hashCode()) + ".jpg");
+                    Math.abs(thumbUrl.hashCode()) + "_hd.jpg");
             if (file.isFile() && file.length() > 0) { done++; continue; }
-            HttpURLConnection conn = null;
             try {
-                conn = (HttpURLConnection)
-                        new URL(thumbUrl).openConnection();
-                conn.setConnectTimeout(4000);
-                conn.setReadTimeout(4000);
-                Bitmap bitmap = BitmapFactory
-                        .decodeStream(conn.getInputStream());
+                Bitmap bitmap =
+                        MainActivity.downloadSharpThumbnail(thumbUrl);
                 if (bitmap != null) {
                     dir.mkdirs();
                     FileOutputStream out = new FileOutputStream(file);
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out);
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out);
                     out.close();
                     done++;
                 }
             } catch (Exception ignored) {
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         }
     }
