@@ -197,6 +197,8 @@ public class MainActivity extends Activity {
             new HashMap<>();
     private int consecutiveYoutubeSkips = 0;
     private int youtubeLoadingChecks = 0;
+    // 0.47.15: relógio do vigia — troca/recuperação em até ~4 s.
+    private long youtubeWatchStartedAt = 0L;
     private static final java.util.Map<String, Bitmap> thumbCache =
             new java.util.LinkedHashMap<>();
     private List<VideoStore.VideoItem> searchResults = new ArrayList<>();
@@ -2480,6 +2482,10 @@ public class MainActivity extends Activity {
     // travar na tela de erro. Teto de pulos seguidos para não
     // varrer o feed inteiro quando o problema é a internet.
     private void watchYoutubePlayer(WebView webView) {
+        // 0.47.15: primeira conferência em ~1 s (antes 2,8 s) e
+        // prazo total de ~4 s por vídeo: se não tocar nesse tempo,
+        // pula para o próximo em vez de deixar o usuário esperando.
+        final long startedAt = youtubeWatchStartedAt;
         handler.postDelayed(() -> {
             if (webView != currentYoutubeWebView
                     || !"home".equals(section)) return;
@@ -2499,11 +2505,13 @@ public class MainActivity extends Activity {
                             youtubeLoadingChecks = 0;
                             return;
                         }
+                        long elapsed = System.currentTimeMillis()
+                                - startedAt;
                         if (!"error".equals(state)
-                                && ++youtubeLoadingChecks < 5) {
-                            // Ainda carregando: confere de novo, com
-                            // teto de ~14 s para não esperar para
-                            // sempre num vídeo travado.
+                                && elapsed < 3400
+                                && ++youtubeLoadingChecks < 6) {
+                            // Ainda carregando dentro do prazo de
+                            // ~4 s: confere de novo rapidinho.
                             watchYoutubePlayer(webView);
                             return;
                         }
@@ -2511,7 +2519,9 @@ public class MainActivity extends Activity {
                         String videoId = String.valueOf(webView.getTag());
                         int attempt = youtubeAttempts.containsKey(videoId)
                                 ? youtubeAttempts.get(videoId) : 0;
-                        if (attempt < 1) {
+                        if (attempt < 1 && elapsed < 1800) {
+                            // Erro rápido: uma tentativa pelo domínio
+                            // nocookie ainda cabe nos ~4 s.
                             youtubeAttempts.put(videoId, 1);
                             loadYoutubePlayer(webView, videoId, true);
                             watchYoutubePlayer(webView);
@@ -2525,7 +2535,7 @@ public class MainActivity extends Activity {
                             renderFeedItem(feedItems.get(feedIndex));
                         }
                     });
-        }, 2800);
+        }, youtubeLoadingChecks == 0 ? 1000 : 600);
     }
 
     private WebView createYoutubeWebView() {
@@ -2576,6 +2586,8 @@ public class MainActivity extends Activity {
     // respeitando o teto de 5. Quem sai do pool é destruído.
     private WebView obtainYoutubeWebView(String videoId, boolean autoplay) {
         WebView webView = youtubePool.remove(videoId);
+        boolean preloaded = webView != null
+                && videoId.equals(String.valueOf(webView.getTag()));
         if (webView == null) webView = createYoutubeWebView();
         if (webView.getParent() instanceof ViewGroup) {
             ((ViewGroup) webView.getParent()).removeView(webView);
@@ -2588,7 +2600,18 @@ public class MainActivity extends Activity {
             destroyYoutubeWebView(youtubePool.remove(eldest));
         }
         webView.onResume();
-        loadYoutubePlayer(webView, videoId, autoplay);
+        if (preloaded) {
+            // 0.47.15: já estava pré-carregada — NÃO recarrega a
+            // página (era isso que fazia a troca demorar); só manda
+            // tocar. Se não tocar, o vigia de ~4 s pula/recupera.
+            webView.evaluateJavascript(
+                    "(function(){var v=document.querySelector('video');"
+                    + "if(v){v.muted=false;var p=v.play();"
+                    + "if(p&&p.catch)p.catch(function(){});}})()",
+                    null);
+        } else {
+            loadYoutubePlayer(webView, videoId, autoplay);
+        }
         return webView;
     }
 
@@ -2609,12 +2632,18 @@ public class MainActivity extends Activity {
     // Pré-carrega as próximas reproduções do feed (pausadas, sem som)
     // depois que a da tela já começou, para não competir com ela.
     private void preloadNextYoutubeVideos() {
+        // 0.47.15: pré-carga quase imediata (250 ms, antes 900 ms)
+        // e incluindo o vídeo anterior, para deslizar para baixo
+        // também ser instantâneo. Ordem: próximo, anterior,
+        // seguintes.
         handler.postDelayed(() -> {
             if (!"home".equals(section)) return;
             int loaded = 0;
-            for (int i = feedIndex + 1;
-                    i < feedItems.size() && loaded < YOUTUBE_POOL_MAX - 1;
-                    i++) {
+            int[] order = {feedIndex + 1, feedIndex - 1,
+                    feedIndex + 2, feedIndex + 3};
+            for (int i : order) {
+                if (loaded >= YOUTUBE_POOL_MAX - 1) break;
+                if (i < 0 || i >= feedItems.size()) continue;
                 VideoStore.VideoItem next = feedItems.get(i);
                 if (!isYoutubeEmbed(next.uri)) continue;
                 String id = youtubeEmbedId(next.uri);
@@ -2628,7 +2657,7 @@ public class MainActivity extends Activity {
                 youtubePool.put(id, preloaded);
                 loaded++;
             }
-        }, 900);
+        }, 250);
     }
 
     // Miniatura imediata atrás do player: o usuário vê o vídeo em
@@ -2684,6 +2713,8 @@ public class MainActivity extends Activity {
         currentYoutubeId = videoId;
         WebView webView = obtainYoutubeWebView(videoId, true);
         currentYoutubeWebView = webView;
+        youtubeLoadingChecks = 0;
+        youtubeWatchStartedAt = System.currentTimeMillis();
         watchYoutubePlayer(webView);
         page.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -5176,6 +5207,13 @@ public class MainActivity extends Activity {
         Button edit = profileButton("✎ Editar perfil");
         edit.setOnClickListener(v -> showEditProfile());
         buttons.addView(edit);
+        // 0.47.15 (pedido do Marco): no meio, entre Editar e
+        // Compartilhar perfil, o link do aplicativo para divulgar.
+        Button shareApp = profileButton("Compartilhar link do aplicativo");
+        shareApp.setTextSize(14);
+        shareApp.setMaxLines(2);
+        shareApp.setOnClickListener(v -> shareAppLink());
+        buttons.addView(shareApp);
         Button share = profileButton("➦ Compartilhar perfil");
         // "username" é reatribuído acima, por isso não pode ir direto
         // para dentro do clique: usam-se cópias finais dele e dos outros.
@@ -7514,6 +7552,24 @@ public class MainActivity extends Activity {
         intent.putExtra(Intent.EXTRA_TEXT, profileShareText(name, username, bio));
         try { startActivity(Intent.createChooser(intent, "Compartilhar perfil")); }
         catch (Exception e) { Toast.makeText(this, "Não encontrei aplicativo para compartilhar.", Toast.LENGTH_LONG).show(); }
+    }
+
+    // 0.47.15: compartilha o link oficial do Via Láxia (sempre a
+    // versão mais nova) pelo compartilhamento do Android —
+    // WhatsApp e demais aplicativos aparecem na lista.
+    private void shareAppLink() {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_SUBJECT, "Via Láxia");
+        intent.putExtra(Intent.EXTRA_TEXT,
+                "Baixe o Via Láxia, o aplicativo de vídeos curtos: "
+                + "https://github.com/tvlgmnbv-del/MV-VIDEO/releases/"
+                + "download/via-laxia-latest/via-laxia.apk");
+        try { startActivity(Intent.createChooser(intent,
+                "Compartilhar link do aplicativo")); }
+        catch (Exception e) { Toast.makeText(this,
+                "Não encontrei aplicativo para compartilhar.",
+                Toast.LENGTH_LONG).show(); }
     }
 
     private void copyMyProfileLink() {

@@ -19,7 +19,9 @@ import java.util.Calendar;
  * Papai Noel pequenininho num trenó puxado por renas, fazendo
  * voltas ao redor da tela inteira, por dentro (pedido do Marco:
  * no lugar do pisca-pisca, que foi removido). Um só Papai Noel,
- * um só trenó. Desenho vetorial leve, sem imagem externa.
+ * um só trenó, com um rastro de luzinhas coloridas piscando atrás
+ * dele, tipo rabiola de pipa (0.47.15). Desenho vetorial leve,
+ * sem imagem externa.
  * No topo, perto da câmera, o nome dourado passa sem parar:
  * "Marco Lopes, desenvolvedor da Via Láxia".
  * Fica por cima de tudo (feed, perfis e demais telas), mas nunca
@@ -40,6 +42,20 @@ public class ChristmasBorderLightsView extends View {
     private final PathMeasure borderMeasure = new PathMeasure();
     private final float[] pos = new float[2];
     private final float[] tan = new float[2];
+    private final float[] trailPos = new float[2];
+    private final float[] trailTan = new float[2];
+    /** Cores das luzinhas da rabiola atrás do trenó (0.47.15). */
+    private static final int[] TRAIL_COLORS = {
+            0xFF29B6F6, // azul
+            Color.WHITE, // branca
+            0xFFAB47BC, // violeta
+            0xFFFFCA28, // dourada
+            0xFF66BB6A, // verde
+            0xFFEC407A, // rosa
+            0xFFFF7043, // laranja
+            0xFF26C6DA, // ciano
+    };
+    private static final int TRAIL_LIGHTS = 12;
     private float borderLength = 0f;
     private float distance = 0f;
     private float bobPhase = 0f;
@@ -164,6 +180,8 @@ public class ChristmasBorderLightsView extends View {
         if (!borderMeasure.getPosTan(distance, pos, tan)) return;
         float angle = (float) Math.toDegrees(Math.atan2(tan[1], tan[0]));
 
+        drawLightTrail(canvas);
+
         canvas.save();
         canvas.translate(pos[0], pos[1] + (float) Math.sin(bobPhase) * dp(1.5f));
         canvas.rotate(angle);
@@ -266,13 +284,66 @@ public class ChristmasBorderLightsView extends View {
         canvas.drawLine(-12 * u, 3.5f * u, -12 * u, 8 * u, paint);
         paint.setStyle(Paint.Style.FILL);
 
-        // Brilhinhos dourados atrás do trenó.
-        paint.setColor(0xFFFFD700);
-        for (int i = 0; i < 4; i++) {
-            float sx = (-42 - i * 6) * u;
-            float sy = (float) Math.sin(bobPhase * 1.7f + i * 1.9f) * 4 * u;
-            paint.setAlpha(200 - i * 45);
-            canvas.drawCircle(sx, sy, (1.6f - i * 0.3f) * u, paint);
+    }
+
+
+    /**
+     * Rastro de luzinhas atrás do trenó, tipo rabiola de pipa
+     * (pedido do Marco na 0.47.15): pelo menos seis luzinhas
+     * piscando de cores diferentes (azul, branca, violeta e
+     * outras bonitas), acompanhando o trenó por uns 3 cm, de
+     * fora a fora atrás dele. As luzinhas seguem o mesmo caminho
+     * ao redor da tela (amostrado atrás da posição do trenó, por
+     * isso viram junto nas esquinas), ligadas por um fiozinho e
+     * balançando de leve como rabiola.
+     */
+    private void drawLightTrail(Canvas canvas) {
+        // ~3 cm físicos atrás do trenó.
+        float trailLength = 30f * getResources().getDisplayMetrics().ydpi / 25.4f;
+        float start = dp(40); // logo atrás do trenó/saco de presentes
+        float[] xs = new float[TRAIL_LIGHTS];
+        float[] ys = new float[TRAIL_LIGHTS];
+        for (int i = 0; i < TRAIL_LIGHTS; i++) {
+            float back = start + trailLength * i / (TRAIL_LIGHTS - 1f);
+            float d = ((distance - back) % borderLength + borderLength)
+                    % borderLength;
+            if (!borderMeasure.getPosTan(d, trailPos, trailTan)) return;
+            float len = (float) Math.hypot(trailTan[0], trailTan[1]);
+            float nx = len > 0 ? -trailTan[1] / len : 0f;
+            float ny = len > 0 ? trailTan[0] / len : 0f;
+            // Balanço de rabiola: cresce para a ponta do rastro.
+            float sway = (float) Math.sin(bobPhase * 1.6f - i * 0.85f)
+                    * dp(2 + i * 0.9f);
+            xs[i] = trailPos[0] + nx * sway;
+            ys[i] = trailPos[1]
+                    + (float) Math.sin(bobPhase) * dp(1.5f) + ny * sway;
+        }
+        // Fiozinho ligando as luzinhas, de fora a fora.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(1.1f));
+        paint.setColor(0xAAFFFFFF);
+        Path wire = new Path();
+        wire.moveTo(xs[0], ys[0]);
+        for (int i = 1; i < TRAIL_LIGHTS; i++) wire.lineTo(xs[i], ys[i]);
+        canvas.drawPath(wire, paint);
+        // Luzinhas piscando, cada uma na sua cor e no seu ritmo.
+        paint.setStyle(Paint.Style.FILL);
+        for (int i = TRAIL_LIGHTS - 1; i >= 0; i--) {
+            float blink = 0.55f + 0.45f
+                    * (float) Math.sin(bobPhase * 3.2f + i * 1.7f);
+            int color = TRAIL_COLORS[i % TRAIL_COLORS.length];
+            float radius = dp(3.4f - i * 0.12f) * (0.8f + 0.35f * blink);
+            // Brilho ao redor da luzinha.
+            paint.setColor(color);
+            paint.setAlpha((int) (70 * blink));
+            canvas.drawCircle(xs[i], ys[i], radius * 2.1f, paint);
+            // Miolo aceso.
+            paint.setAlpha((int) (140 + 115 * blink));
+            canvas.drawCircle(xs[i], ys[i], radius, paint);
+            paint.setColor(Color.WHITE);
+            paint.setAlpha((int) (120 * blink));
+            canvas.drawCircle(xs[i] - radius * 0.3f,
+                    ys[i] - radius * 0.3f, radius * 0.4f, paint);
         }
         paint.setAlpha(255);
     }
