@@ -295,6 +295,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 0.47.24: clicou e entrou, o celular vibra leve em pulsos
+        // até o primeiro vídeo aparecer; para quando ele aparece.
+        startEntryVibration();
         setContentView(R.layout.activity_main);
         // Sem abertura (pedido do Marco): clicou no aplicativo,
         // entrou e já começa a mostrar os vídeos direto.
@@ -2936,7 +2939,40 @@ public class MainActivity extends Activity {
         preloadNextYoutubeVideos();
     }
 
+    private android.os.Vibrator entryVibrator;
+    private boolean entryVibrationDone;
+
+    private void startEntryVibration() {
+        try {
+            entryVibrator = (android.os.Vibrator)
+                    getSystemService(VIBRATOR_SERVICE);
+            if (entryVibrator == null || !entryVibrator.hasVibrator()) {
+                return;
+            }
+            long[] pattern = {0, 60, 140, 60, 140, 60, 140};
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                entryVibrator.vibrate(android.os.VibrationEffect
+                        .createWaveform(pattern, 0));
+            } else {
+                entryVibrator.vibrate(pattern, 0);
+            }
+            // Segurança: nunca vibra para sempre.
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(this::stopEntryVibration, 6000);
+        } catch (Exception ignored) { }
+    }
+
+    private void stopEntryVibration() {
+        if (entryVibrationDone) return;
+        entryVibrationDone = true;
+        try {
+            if (entryVibrator != null) entryVibrator.cancel();
+        } catch (Exception ignored) { }
+    }
+
     private void renderFeedItem(VideoStore.VideoItem video) {
+        // Primeiro vídeo apareceu: para a vibração de entrada.
+        stopEntryVibration();
         // 0.47.23: item do servidor sem URL reproduzível nunca
         // é exibido — pula direto para o próximo.
         if (video.remote
