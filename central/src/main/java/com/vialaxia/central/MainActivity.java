@@ -1,18 +1,28 @@
 package com.vialaxia.central;
 
 import android.app.Activity;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.core.app.NotificationCompat;
 
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
@@ -20,436 +30,379 @@ import com.google.firebase.firestore.DocumentSnapshot;
 import com.google.firebase.firestore.FirebaseFirestore;
 import com.google.firebase.firestore.ListenerRegistration;
 import com.google.firebase.firestore.Query;
-import com.google.firebase.messaging.FirebaseMessaging;
 
-import java.text.SimpleDateFormat;
-import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashMap;
-import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
- * Tela principal da central — ligada SÓ ao Firebase, separada do
- * Via Láxia (não interfere no aplicativo dos usuários).
- *
- * - Login de admin (e-mail/senha do Firebase Auth): o Marco digita a
- *   senha no aparelho; nada de senha no código. Sem login, nenhuma
- *   conversa é lida (as regras só deixam quem tem supportAdmins/{uid}).
- * - "Suporte": support_chats em tempo real; tocar abre a conversa e
- *   responder grava como admin — aparece no Via Láxia do usuário.
- * - "Entradas e saídas": admin_events (quando as funções existirem).
- * - Setinha de atualização lendo config/centralUpdate.
- *
- * A central NUNCA fecha sozinha: toda chamada ao Firebase vai dentro
- * de try/catch e qualquer erro aparece na tela (statusView), em vez
- * de derrubar o aplicativo (era o abre-e-fecha da 1.0.1: faltavam os
- * registradores de componentes do Firebase no manifest da montagem
- * manual, e o getInstance() quebrava sem tratamento).
+ * Central nova do Marco — ligada só ao Firebase, sem interferir no Via Láxia.
+ * Suporte, entradas e usuários chegam do Firebase em tempo real.
  */
 public class MainActivity extends Activity {
-    private ArrayAdapter<String> eventsAdapter;
-    private ArrayAdapter<String> chatsAdapter;
-    private final List<String> eventLines = new ArrayList<>();
-    private final List<String> chatLines = new ArrayList<>();
-    private final List<String> chatIds = new ArrayList<>();
-    private ListenerRegistration eventsReg;
-    private ListenerRegistration chatsReg;
-    private TextView statusView;
-    private ListView listView;
-    private LinearLayout loginBox;
-    private EditText emailInput;
-    private EditText passwordInput;
-    private Button loginBtn;
-    private Button logoutBtn;
-    private boolean showingSupport = true;
+    private TextView status, uidView, listTitle;
+    private LinearLayout listBox;
+    private EditText emailIn, passIn;
+    private Button loginBtn, arrowBtn;
+    private ListenerRegistration chatsReg, eventsReg, usersReg;
+    private final Map<String, String> seenLast = new HashMap<>();
+    private boolean firstChats = true;
+    private String tab = "suporte";
 
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        try { buildUi(); } catch (Throwable t) { fatal(t); return; }
         try {
-            buildUi();
-        } catch (Throwable t) {
-            showFatal(t);
-            return;
-        }
-        try {
-            start();
-        } catch (Throwable t) {
-            setStatus("Erro ao iniciar: " + msg(t) + "\nA central continua aberta — toque em Entrar para tentar de novo.");
-        }
+            if (Build.VERSION.SDK_INT >= 33)
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+            String last = CentralApp.lastError(this);
+            if (!last.isEmpty()) status.setText("Erro anterior registrado: " + last);
+            checkUpdate();
+            refreshAuth();
+        } catch (Throwable t) { showErr("Erro ao iniciar", t); }
+    }
+
+    private void fatal(Throwable t) {
+        TextView tv = new TextView(this);
+        tv.setText("Central\nFIREBASE\n\nErro ao abrir a tela: " + t.getMessage()
+            + "\nFeche e abra de novo. Se continuar, avise o suporte.");
+        tv.setTextSize(18); tv.setPadding(40, 40, 40, 40);
+        setContentView(tv);
+    }
+
+    private TextView label(String s, float size, int color, boolean bold) {
+        TextView tv = new TextView(this);
+        tv.setText(s); tv.setTextSize(size); tv.setTextColor(color);
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+    private Button btn(String s) {
+        Button bt = new Button(this); bt.setText(s); return bt;
+    }
+    private LinearLayout.LayoutParams lp() {
+        return new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
     }
 
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0B1E3A"));
-        root.setPadding(24, 24, 24, 24);
+        root.setPadding(36, 36, 36, 36);
+        root.setBackgroundColor(Color.rgb(8, 32, 92));
 
-        TextView title = new TextView(this);
-        title.setText("Central");
-        title.setTextSize(26);
-        title.setTextColor(Color.WHITE);
-        root.addView(title);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.addView(label("Central", 34, Color.WHITE, true));
+        // FIREBASE em azul brilhante meio dourado
+        TextView fb = label("FIREBASE", 22, Color.rgb(120, 210, 255), true);
+        fb.setShadowLayer(6, 0, 0, Color.rgb(255, 200, 40));
+        titles.addView(fb);
+        head.addView(titles, new LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        arrowBtn = btn("⬆");
+        arrowBtn.setTextSize(22);
+        arrowBtn.setTextColor(Color.WHITE);
+        arrowBtn.setBackgroundColor(Color.rgb(30, 90, 200));
+        arrowBtn.setOnClickListener(v -> checkUpdate());
+        head.addView(arrowBtn);
+        root.addView(head, lp());
 
-        final TextView updateArrow = new TextView(this);
-        updateArrow.setText("⬇ Atualização");
-        updateArrow.setTextSize(20);
-        updateArrow.setTextColor(Color.parseColor("#1565C0"));
-        updateArrow.setPadding(0, 8, 0, 8);
-        updateArrow.setOnClickListener(v -> {
-            try { checkCentralUpdate(updateArrow); }
-            catch (Throwable t) { setStatus("Erro ao verificar atualização: " + msg(t)); }
-        });
-        root.addView(updateArrow);
+        status = label(CentralApp.firebaseReady
+            ? "Ligada ao Firebase (mv-video-d3ed0). Entre para ver suporte, entradas e usuários."
+            : "Firebase não ligou: " + CentralApp.firebaseError, 15, Color.rgb(200, 225, 255), false);
+        root.addView(status, lp());
+        uidView = label("", 13, Color.rgb(255, 220, 120), false);
+        root.addView(uidView, lp());
 
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.parseColor("#9FB6D8"));
-        statusView.setTextSize(14);
-        root.addView(statusView);
-
-        // Login de admin.
-        loginBox = new LinearLayout(this);
-        loginBox.setOrientation(LinearLayout.VERTICAL);
-        emailInput = new EditText(this);
-        emailInput.setHint("E-mail do administrador");
-        emailInput.setText("marcolopesvanescaviera2@gmail.com");
-        emailInput.setTextColor(Color.WHITE);
-        emailInput.setHintTextColor(Color.GRAY);
-        emailInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        loginBox.addView(emailInput);
-        passwordInput = new EditText(this);
-        passwordInput.setHint("Senha");
-        passwordInput.setTextColor(Color.WHITE);
-        passwordInput.setHintTextColor(Color.GRAY);
-        passwordInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        loginBox.addView(passwordInput);
-        loginBtn = new Button(this);
-        loginBtn.setText("Entrar");
-        loginBtn.setOnClickListener(v -> doLogin());
-        loginBox.addView(loginBtn);
-        root.addView(loginBox);
-
-        logoutBtn = new Button(this);
-        logoutBtn.setText("Sair");
-        logoutBtn.setVisibility(View.GONE);
-        logoutBtn.setOnClickListener(v -> doLogout());
-        root.addView(logoutBtn);
+        emailIn = new EditText(this);
+        emailIn.setText("marcolopesvanescaviera2@gmail.com");
+        emailIn.setHint("Seu e-mail");
+        emailIn.setTextColor(Color.WHITE); emailIn.setHintTextColor(Color.LTGRAY);
+        root.addView(emailIn, lp());
+        passIn = new EditText(this);
+        passIn.setHint("Sua senha (só você digita, aqui no aparelho)");
+        passIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        passIn.setTextColor(Color.WHITE); passIn.setHintTextColor(Color.LTGRAY);
+        root.addView(passIn, lp());
+        loginBtn = btn("Entrar");
+        loginBtn.setOnClickListener(v -> toggleLogin());
+        root.addView(loginBtn, lp());
 
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
-        Button supportBtn = new Button(this);
-        supportBtn.setText("Suporte");
-        Button eventsBtn = new Button(this);
-        eventsBtn.setText("Entradas e saídas");
-        Button settingsBtn = new Button(this);
-        settingsBtn.setText("Configurações");
-        tabs.addView(supportBtn);
-        tabs.addView(eventsBtn);
-        tabs.addView(settingsBtn);
-        root.addView(tabs);
+        Button t1 = btn("SUPORTE"), t2 = btn("ENTRADAS"), t3 = btn("USUÁRIOS");
+        t1.setOnClickListener(v -> { tab = "suporte"; refreshAuth(); });
+        t2.setOnClickListener(v -> { tab = "entradas"; refreshAuth(); });
+        t3.setOnClickListener(v -> { tab = "usuarios"; refreshAuth(); });
+        tabs.addView(t1); tabs.addView(t2); tabs.addView(t3);
+        root.addView(tabs, lp());
 
-        listView = new ListView(this);
-        listView.setBackgroundColor(Color.WHITE);
-        root.addView(listView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        eventsAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, eventLines);
-        chatsAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, chatLines);
-        listView.setAdapter(chatsAdapter);
-
-        eventsBtn.setOnClickListener(v -> {
-            showingSupport = false;
-            listView.setAdapter(eventsAdapter);
-        });
-        supportBtn.setOnClickListener(v -> {
-            showingSupport = true;
-            listView.setAdapter(chatsAdapter);
-        });
-        settingsBtn.setOnClickListener(v -> {
-            try { startActivity(new Intent(this, SettingsActivity.class)); }
-            catch (Throwable t) { setStatus("Erro ao abrir Configurações: " + msg(t)); }
-        });
-
-        listView.setOnItemClickListener((parent, view, position, id) -> {
-            try {
-                if (showingSupport && position < chatIds.size()) {
-                    Intent i = new Intent(this, SupportChatActivity.class);
-                    i.putExtra("chatId", chatIds.get(position));
-                    startActivity(i);
-                }
-            } catch (Throwable t) {
-                setStatus("Erro ao abrir a conversa: " + msg(t));
-            }
-        });
-
+        listTitle = label("", 17, Color.WHITE, true);
+        root.addView(listTitle, lp());
+        ScrollView scroll = new ScrollView(this);
+        listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(listBox);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
     }
 
-    private void start() {
-        if (!CentralApp.isFirebaseReady()) {
-            setStatus("Firebase não configurado nesta versão da central. "
-                    + CentralApp.initError()
-                    + "\nNenhum dado é mostrado sem o Firebase.");
-            return;
-        }
-        String crash = CentralApp.lastCrash(this);
-        FirebaseUser user = null;
-        try { user = FirebaseAuth.getInstance().getCurrentUser(); }
-        catch (Throwable t) { setStatus("Erro no login guardado: " + msg(t)); }
-        if (user != null) {
-            onLoggedIn(user);
-        } else {
-            setStatus("Ligado ao Firebase (mv-video-d3ed0). Entre com o e-mail e a senha "
-                    + "do administrador para ver as mensagens de suporte."
-                    + (crash.isEmpty() ? "" : "\nÚltimo erro registrado: " + crash));
-        }
+    private void showErr(String where, Throwable t) {
+        try { status.setText(where + ": " + t.getMessage()); } catch (Throwable ignored) {}
+        Toast.makeText(this, where + ": " + t.getMessage(), Toast.LENGTH_LONG).show();
     }
 
-    private void doLogin() {
+    private FirebaseFirestore db() { return FirebaseFirestore.getInstance(); }
+
+    private void toggleLogin() {
         try {
-            if (!CentralApp.isFirebaseReady()) {
-                setStatus("Firebase não configurado — não dá para entrar.");
+            FirebaseUser u = FirebaseAuth.getInstance().getCurrentUser();
+            if (u != null) {
+                FirebaseAuth.getInstance().signOut();
+                stopListeners(); refreshAuth();
+                status.setText("Você saiu. Entre de novo para ver as mensagens.");
                 return;
             }
-            String email = emailInput.getText().toString().trim();
-            String password = passwordInput.getText().toString();
-            if (email.isEmpty() || password.isEmpty()) {
-                Toast.makeText(this, "Digite o e-mail e a senha.", Toast.LENGTH_LONG).show();
+            String email = emailIn.getText().toString().trim();
+            String pass = passIn.getText().toString();
+            if (email.isEmpty() || pass.isEmpty()) {
+                Toast.makeText(this, "Preencha e-mail e senha.", Toast.LENGTH_LONG).show();
                 return;
             }
             loginBtn.setEnabled(false);
-            setStatus("Entrando...");
-            FirebaseAuth.getInstance().signInWithEmailAndPassword(email, password)
-                    .addOnSuccessListener(r -> {
-                        loginBtn.setEnabled(true);
-                        passwordInput.setText("");
-                        if (r.getUser() != null) onLoggedIn(r.getUser());
-                    })
-                    .addOnFailureListener(e -> {
-                        loginBtn.setEnabled(true);
-                        setStatus("Não consegui entrar: " + msg(e)
-                                + "\nConfira o e-mail e a senha da conta dona do Firebase.");
-                    });
-        } catch (Throwable t) {
-            loginBtn.setEnabled(true);
-            setStatus("Erro ao entrar: " + msg(t));
-        }
+            status.setText("Entrando no Firebase…");
+            FirebaseAuth.getInstance().signInWithEmailAndPassword(email, pass)
+                .addOnSuccessListener(r -> {
+                    loginBtn.setEnabled(true); passIn.setText("");
+                    status.setText("Entrou! Carregando do Firebase…");
+                    refreshAuth();
+                })
+                .addOnFailureListener(e -> {
+                    loginBtn.setEnabled(true);
+                    status.setText("Não entrou: " + e.getMessage()
+                        + "\nConfira e-mail e senha da conta dona do Firebase.");
+                });
+        } catch (Throwable t) { showErr("Erro no login", t); }
     }
 
-    private void doLogout() {
+    private void stopListeners() {
+        if (chatsReg != null) { chatsReg.remove(); chatsReg = null; }
+        if (eventsReg != null) { eventsReg.remove(); eventsReg = null; }
+        if (usersReg != null) { usersReg.remove(); usersReg = null; }
+    }
+
+    private void refreshAuth() {
         try {
-            stopListening();
-            FirebaseAuth.getInstance().signOut();
-        } catch (Throwable t) {
-            setStatus("Erro ao sair: " + msg(t));
-        }
-        chatLines.clear(); chatIds.clear(); eventLines.clear();
-        chatsAdapter.notifyDataSetChanged();
-        eventsAdapter.notifyDataSetChanged();
-        loginBox.setVisibility(View.VISIBLE);
-        logoutBtn.setVisibility(View.GONE);
-        setStatus("Você saiu. Entre de novo para ver o suporte.");
+            FirebaseUser u = CentralApp.firebaseReady
+                ? FirebaseAuth.getInstance().getCurrentUser() : null;
+            if (u == null) {
+                loginBtn.setText("Entrar");
+                uidView.setText("");
+                listTitle.setText("Entre para ver o que chega do Via Láxia pelo Firebase.");
+                listBox.removeAllViews();
+                return;
+            }
+            loginBtn.setText("Sair (" + u.getEmail() + ")");
+            uidView.setText("Seu código (UID): " + u.getUid());
+            checkAdmin(u);
+            startListeners();
+        } catch (Throwable t) { showErr("Erro", t); }
     }
 
-    private void onLoggedIn(FirebaseUser user) {
-        loginBox.setVisibility(View.GONE);
-        logoutBtn.setVisibility(View.VISIBLE);
-        setStatus("Entrou como " + user.getEmail() + ".\nSeu código de administrador (UID): "
-                + user.getUid() + "\nCarregando o suporte...");
+    private void checkAdmin(FirebaseUser u) {
         try {
-            CentralMessagingService.ensureChannel(this);
-            FirebaseMessaging.getInstance().subscribeToTopic(CentralApp.ADMIN_TOPIC);
-            FirebaseMessaging.getInstance().getToken().addOnSuccessListener(token -> {
-                try {
-                    Map<String, Object> d = new HashMap<>();
-                    d.put("token", token);
-                    d.put("topic", CentralApp.ADMIN_TOPIC);
-                    d.put("updatedAt", com.google.firebase.firestore.FieldValue.serverTimestamp());
-                    FirebaseFirestore.getInstance().collection("admin_devices")
-                            .document(user.getUid()).set(d);
-                } catch (Throwable ignored) { }
-            });
-        } catch (Throwable t) {
-            // Notificação é acessório: nunca derruba a central.
-        }
-        checkAdminDoc(user);
-        listen(user);
+            db().collection("supportAdmins").document(u.getUid()).get()
+                .addOnSuccessListener(d -> {
+                    if (!d.exists())
+                        status.setText("Falta a liberação: crie no Firebase o documento supportAdmins/"
+                            + u.getUid() + " — sem ele as regras recusam a leitura do suporte.");
+                    else status.setText("Liberado! Suporte, entradas e usuários chegam do Firebase em tempo real.");
+                })
+                .addOnFailureListener(e -> status.setText("Não deu para conferir a liberação: " + e.getMessage()));
+        } catch (Throwable t) { showErr("Erro ao conferir liberação", t); }
     }
 
-    /** Confere supportAdmins/{uid}: sem esse documento as regras recusam a leitura. */
-    private void checkAdminDoc(FirebaseUser user) {
+    private void startListeners() {
+        stopListeners();
+        firstChats = true; seenLast.clear();
+        if ("suporte".equals(tab)) listenChats();
+        else if ("entradas".equals(tab)) listenEvents();
+        else listenUsers();
+    }
+
+    private TextView row(String text, View.OnClickListener click) {
+        TextView tv = label(text, 16, Color.WHITE, false);
+        tv.setPadding(20, 24, 20, 24);
+        tv.setBackgroundColor(Color.rgb(16, 54, 130));
+        LinearLayout.LayoutParams p = lp(); p.setMargins(0, 8, 0, 8);
+        tv.setLayoutParams(p);
+        if (click != null) tv.setOnClickListener(click);
+        return tv;
+    }
+
+    private static String s(DocumentSnapshot d, String... keys) {
+        for (String k : keys) {
+            Object v = d.get(k);
+            if (v != null && !String.valueOf(v).isEmpty()) return String.valueOf(v);
+        }
+        return "";
+    }
+
+    private void listenChats() {
+        listTitle.setText("SUPORTE — mensagens dos usuários (tempo real)");
         try {
-            FirebaseFirestore.getInstance().collection("supportAdmins")
-                    .document(user.getUid()).get()
-                    .addOnSuccessListener(d -> {
-                        if (d.exists()) {
-                            setStatus("Entrou como " + user.getEmail()
-                                    + ". Administrador confirmado — suporte em tempo real abaixo.");
-                        } else {
-                            setStatus("Entrou como " + user.getEmail()
-                                    + ", mas ainda falta liberar este administrador no Firebase.\n"
-                                    + "Crie o documento supportAdmins/" + user.getUid()
-                                    + " no Firestore (qualquer campo, ex.: admin=true). "
-                                    + "Sem ele, as mensagens não aparecem.");
-                        }
-                    })
-                    .addOnFailureListener(e -> setStatus("Entrou como " + user.getEmail()
-                            + ". Não consegui conferir a liberação de administrador: " + msg(e)));
-        } catch (Throwable t) {
-            setStatus("Erro ao conferir administrador: " + msg(t));
-        }
+            chatsReg = db().collection("support_chats")
+                .orderBy("updatedAt", Query.Direction.DESCENDING).limit(50)
+                .addSnapshotListener((snap, err) -> {
+                    if (err != null) { chatsError(err); return; }
+                    if (snap == null) return;
+                    listBox.removeAllViews();
+                    if (snap.isEmpty())
+                        listBox.addView(row("Nenhuma mensagem de suporte ainda.", null));
+                    for (DocumentSnapshot d : snap.getDocuments()) {
+                        String rawName = s(d, "userName", "name", "senderName");
+                        final String name = rawName.isEmpty() ? "Usuário" : rawName;
+                        String last = s(d, "lastMessage");
+                        String email = s(d, "userEmail", "email");
+                        String id = d.getId();
+                        listBox.addView(row(name + (email.isEmpty() ? "" : "  •  " + email)
+                            + "\n" + (last.isEmpty() ? "(abrir conversa)" : last),
+                            v -> openChat(id, name)));
+                        String prev = seenLast.put(id, last);
+                        if (!firstChats && prev != null && !prev.equals(last) && !last.isEmpty())
+                            notifyNew("Suporte Via Láxia — " + name, last);
+                    }
+                    firstChats = false;
+                });
+        } catch (Throwable t) { showErr("Erro ao ouvir o suporte", t); }
     }
 
-    private void listen(FirebaseUser user) {
-        stopListening();
+    private void chatsError(Exception err) {
+        listBox.removeAllViews();
+        FirebaseUser u = FirebaseAuth.getInstance().getCurrentUser();
+        listBox.addView(row("O Firebase recusou a leitura do suporte: " + err.getMessage()
+            + (u != null ? "\n\nProvavelmente falta o documento supportAdmins/" + u.getUid()
+            + " no Firebase. Crie esse documento e abra a central de novo." : ""), null));
+    }
+
+    private void listenEvents() {
+        listTitle.setText("ENTRADAS E INFORMAÇÕES — quem entrou, saiu e postou");
         try {
-            FirebaseFirestore db = FirebaseFirestore.getInstance();
-            chatsReg = db.collection("support_chats")
-                    .orderBy("updatedAt", Query.Direction.DESCENDING).limit(100)
-                    .addSnapshotListener((snap, err) -> {
-                        try {
-                            if (err != null) {
-                                setStatus("O Firebase recusou ler o suporte: " + msg(err)
-                                        + "\nSe for permissão, falta o documento supportAdmins/"
-                                        + user.getUid() + " no Firestore.");
-                                return;
-                            }
-                            if (snap == null) return;
-                            chatLines.clear();
-                            chatIds.clear();
-                            for (DocumentSnapshot d : snap.getDocuments()) {
-                                chatIds.add(d.getId());
-                                chatLines.add(str(d, "userName") + " (" + str(d, "userEmail")
-                                        + ") — " + str(d, "status") + "\n" + str(d, "lastMessage"));
-                            }
-                            if (chatLines.isEmpty()) {
-                                chatLines.add("Nenhuma mensagem de suporte ainda.");
-                            }
-                            chatsAdapter.notifyDataSetChanged();
-                        } catch (Throwable t) {
-                            setStatus("Erro ao mostrar o suporte: " + msg(t));
-                        }
-                    });
-            eventsReg = db.collection("admin_events")
-                    .orderBy("createdAt", Query.Direction.DESCENDING).limit(200)
-                    .addSnapshotListener((snap, err) -> {
-                        try {
-                            if (err != null || snap == null) return;
-                            eventLines.clear();
-                            for (DocumentSnapshot d : snap.getDocuments()) {
-                                eventLines.add(formatEvent(d));
-                            }
-                            eventsAdapter.notifyDataSetChanged();
-                        } catch (Throwable ignored) { }
-                    });
-        } catch (Throwable t) {
-            setStatus("Erro ao ligar no Firebase: " + msg(t)
-                    + "\nA central continua aberta; feche e abra de novo se persistir.");
-        }
+            eventsReg = db().collection("admin_events")
+                .orderBy("createdAt", Query.Direction.DESCENDING).limit(50)
+                .addSnapshotListener((snap, err) -> {
+                    if (err != null) {
+                        listBox.removeAllViews();
+                        listBox.addView(row("Sem entradas para mostrar: " + err.getMessage()
+                            + "\n\nAs entradas automáticas dependem das funções do Firebase"
+                            + " (plano Blaze, adiado). O suporte já funciona sem elas.", null));
+                        return;
+                    }
+                    if (snap == null) return;
+                    listBox.removeAllViews();
+                    if (snap.isEmpty())
+                        listBox.addView(row("Nenhuma entrada registrada ainda.\n"
+                            + "Entradas automáticas dependem das funções do Firebase (Blaze, adiado).", null));
+                    for (DocumentSnapshot d : snap.getDocuments())
+                        listBox.addView(row(s(d, "title", "type", "event") + "\n"
+                            + s(d, "message", "userName", "name", "email"), null));
+                });
+        } catch (Throwable t) { showErr("Erro ao ouvir entradas", t); }
     }
 
-    private void stopListening() {
-        try { if (eventsReg != null) eventsReg.remove(); } catch (Throwable ignored) { }
-        try { if (chatsReg != null) chatsReg.remove(); } catch (Throwable ignored) { }
-        eventsReg = null;
-        chatsReg = null;
+    private void listenUsers() {
+        listTitle.setText("USUÁRIOS do Via Láxia");
+        try {
+            usersReg = db().collection("users").limit(50)
+                .addSnapshotListener((snap, err) -> {
+                    if (err != null) {
+                        listBox.removeAllViews();
+                        listBox.addView(row("O Firebase recusou a lista de usuários: "
+                            + err.getMessage()
+                            + "\n\nAs regras atuais podem não liberar essa leitura para a central.", null));
+                        return;
+                    }
+                    if (snap == null) return;
+                    listBox.removeAllViews();
+                    if (snap.isEmpty())
+                        listBox.addView(row("Nenhum usuário encontrado nessa lista.", null));
+                    for (DocumentSnapshot d : snap.getDocuments()) {
+                        String name = s(d, "name", "displayName", "fullName", "username");
+                        String email = s(d, "email");
+                        listBox.addView(row((name.isEmpty() ? "Usuário" : name)
+                            + (email.isEmpty() ? "" : "\n" + email), null));
+                    }
+                });
+        } catch (Throwable t) { showErr("Erro ao ouvir usuários", t); }
     }
 
-    /** Setinha de atualização da central: azul; verde se tiver nova; vermelha piscando se não. */
-    private void checkCentralUpdate(TextView arrow) {
-        if (!CentralApp.isFirebaseReady()) {
-            Toast.makeText(this, "Firebase não configurado — não dá para verificar atualização.",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        FirebaseFirestore.getInstance().document("config/centralUpdate").get()
+    private void openChat(String id, String name) {
+        try {
+            Intent i = new Intent(this, ChatActivity.class);
+            i.putExtra("chatId", id); i.putExtra("userName", name);
+            startActivity(i);
+        } catch (Throwable t) { showErr("Erro ao abrir conversa", t); }
+    }
+
+    private void notifyNew(String title, String text) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26)
+                nm.createNotificationChannel(new NotificationChannel(
+                    "suporte", "Suporte Via Láxia", NotificationManager.IMPORTANCE_HIGH));
+            Intent i = new Intent(this, MainActivity.class);
+            PendingIntent pi = PendingIntent.getActivity(this, 0, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            nm.notify((int) (System.currentTimeMillis() % 100000),
+                new NotificationCompat.Builder(this, "suporte")
+                    .setSmallIcon(android.R.drawable.ic_dialog_email)
+                    .setContentTitle(title).setContentText(text)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                    .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+                    .setAutoCancel(true).setContentIntent(pi).build());
+            Toast.makeText(this, title + ": " + text, Toast.LENGTH_LONG).show();
+        } catch (Throwable ignored) {}
+    }
+
+    /** Setinha: verde se há versão nova, vermelha pisca 2x e volta azul se não há. */
+    private void checkUpdate() {
+        try {
+            if (!CentralApp.firebaseReady) return;
+            db().document("config/centralUpdate").get()
                 .addOnSuccessListener(d -> {
                     try {
-                        long latest = BuildConfig.VERSION_CODE;
-                        Object v = d.get("latestVersionCode");
-                        if (v instanceof Number) latest = ((Number) v).longValue();
-                        if (latest > BuildConfig.VERSION_CODE) {
-                            arrow.setTextColor(Color.parseColor("#00C853"));
-                            arrow.setText("⬇ Atualização disponível — baixando...");
-                            String url = str(d, "downloadUrl");
-                            if (!url.isEmpty()) {
-                                startActivity(new Intent(Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(url)));
-                            } else {
-                                Toast.makeText(this, "Atualização sem link de download.",
-                                        Toast.LENGTH_LONG).show();
-                            }
+                        Long code = d.getLong("latestVersionCode");
+                        String name = d.getString("latestVersionName");
+                        String url = d.getString("downloadUrl");
+                        if (code != null && code > BuildConfig.VERSION_CODE
+                                && url != null && !url.isEmpty()) {
+                            arrowBtn.setBackgroundColor(Color.rgb(20, 160, 60));
+                            status.setText("Tem central nova: " + name + ". Toque na setinha verde para baixar.");
+                            arrowBtn.setOnClickListener(v -> {
+                                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+                                catch (Throwable t) { showErr("Erro ao abrir o download", t); }
+                            });
                         } else {
-                            arrow.setTextColor(Color.parseColor("#D32F2F"));
-                            arrow.setText("⬇ Sem atualização");
-                            android.os.Handler h = new android.os.Handler(getMainLooper());
-                            h.postDelayed(() -> arrow.setVisibility(View.INVISIBLE), 300);
-                            h.postDelayed(() -> arrow.setVisibility(View.VISIBLE), 600);
-                            h.postDelayed(() -> arrow.setVisibility(View.INVISIBLE), 900);
-                            h.postDelayed(() -> {
-                                arrow.setVisibility(View.VISIBLE);
-                                arrow.setTextColor(Color.parseColor("#1565C0"));
-                                arrow.setText("⬇ Atualização");
-                            }, 1200);
+                            arrowBtn.setOnClickListener(v -> checkUpdate());
+                            blinkRed();
+                            status.setText("Central atualizada (versão " + BuildConfig.VERSION_NAME + ").");
                         }
-                    } catch (Throwable t) {
-                        setStatus("Erro na atualização: " + msg(t));
-                    }
+                    } catch (Throwable t) { showErr("Erro na atualização", t); }
                 })
-                .addOnFailureListener(e -> Toast.makeText(this,
-                        "Não consegui verificar a atualização: " + msg(e), Toast.LENGTH_LONG).show());
+                .addOnFailureListener(e -> status.setText(
+                    "Não deu para conferir atualização: " + e.getMessage()));
+        } catch (Throwable t) { showErr("Erro na atualização", t); }
     }
 
-    private String formatEvent(DocumentSnapshot d) {
-        String type = str(d, "type");
-        String label = "entered".equals(type) ? "ENTROU"
-                : "left".equals(type) ? "SAIU"
-                : "linked".equals(type) ? "VINCULOU A CONTA"
-                : "support".equals(type) ? "PEDIU SUPORTE" : type;
-        String when = "";
-        Object ts = d.get("createdAt");
-        if (ts instanceof com.google.firebase.Timestamp) {
-            when = new SimpleDateFormat("dd/MM HH:mm", Locale.forLanguageTag("pt-BR"))
-                    .format(new Date(((com.google.firebase.Timestamp) ts).toDate().getTime()));
-        }
-        return label + " — " + str(d, "userName") + " (" + str(d, "userEmail") + ") " + when;
-    }
-
-    private String str(DocumentSnapshot d, String f) {
-        try {
-            Object v = d.get(f);
-            return v == null ? "" : String.valueOf(v);
-        } catch (Throwable t) {
-            return "";
+    private void blinkRed() {
+        Handler h = new Handler(getMainLooper());
+        for (int i = 0; i < 2; i++) {
+            h.postDelayed(() -> arrowBtn.setBackgroundColor(Color.rgb(200, 30, 30)), i * 600L);
+            h.postDelayed(() -> arrowBtn.setBackgroundColor(Color.rgb(30, 90, 200)), i * 600L + 300);
         }
     }
 
-    private void setStatus(String s) {
-        try { if (statusView != null) statusView.setText(s); } catch (Throwable ignored) { }
-    }
-
-    private void showFatal(Throwable t) {
-        try {
-            TextView tv = new TextView(this);
-            tv.setText("A central encontrou um erro, mas continua aberta.\n\n" + msg(t)
-                    + "\n\nFeche e abra de novo. Se repetir, mande uma foto desta tela.");
-            tv.setTextSize(16);
-            tv.setPadding(32, 32, 32, 32);
-            setContentView(tv);
-        } catch (Throwable ignored) { }
-    }
-
-    static String msg(Throwable t) {
-        if (t == null) return "erro desconhecido";
-        String m = t.getMessage();
-        return (m == null || m.isEmpty()) ? t.getClass().getSimpleName() : m;
-    }
-
-    @Override
-    protected void onDestroy() {
-        stopListening();
-        super.onDestroy();
-    }
+    @Override protected void onDestroy() { stopListeners(); super.onDestroy(); }
 }

@@ -1,5 +1,2 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Nome vazio de propósito: a central não tem nome no launcher. -->
-    <string name="app_name"></string>
-</resources>
+<resources><string name="app_name">Central</string></resources>
