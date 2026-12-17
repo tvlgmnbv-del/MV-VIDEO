@@ -195,6 +195,15 @@ public class MainActivity extends Activity {
     private ListenerRegistration diamondWalletListener;
     private ListenerRegistration supportChatListener;
     private String supportChatSignature = "";
+    // 0.47.64 (ANR): ouvintes/animacoes de uma tela nao podem
+    // continuar vivos atras do video. Guardar para remover.
+    private ListenerRegistration giftShopBalanceListener;
+    private ListenerRegistration pixPacksBalanceListener;
+    private ObjectAnimator voiceSearchAnimator;
+    private TextView voiceSearchMic;
+    private Runnable remoteProfileRefreshRunnable;
+    private Runnable remoteProfileRedrawRunnable;
+    private String conversationRenderSignature = "";
 
     private FrameLayout feedContainer;
     private FrameLayout currentFeedPage;
@@ -1315,8 +1324,10 @@ public class MainActivity extends Activity {
             currentYoutubeWebView = null;
         }
         if (diamondBilling != null) diamondBilling.end();
-        if (diamondWalletListener != null) diamondWalletListener.remove();
-        if (supportChatListener != null) supportChatListener.remove();
+        stopDiamondBalanceListeners();
+        stopSupportChatListener();
+        stopVoiceSearchAnimator();
+        cancelRemoteProfileRefresh();
         handler.removeCallbacksAndMessages(null);
         try {
             ConnectivityManager manager =
@@ -1589,6 +1600,17 @@ public class MainActivity extends Activity {
         if (!"support".equals(next)) {
             closeSupportPhotoCapture();
             cancelSupportRecording();
+            // 0.47.64 (ANR concreto): antes o ouvinte do suporte
+            // ficava vivo no feed. Mensagem/foto/audio novo
+            // entregava ate 100 documentos pesados e reconstruia
+            // baloes fora da tela com o video tocando.
+            stopSupportChatListener();
+        }
+        if (!"gifts".equals(next)) {
+            stopDiamondBalanceListeners();
+        }
+        if (!"remote_profile".equals(next)) {
+            cancelRemoteProfileRefresh();
         }
         section = next;
         updateOpenScreenPrefs();
@@ -1922,21 +1944,25 @@ public class MainActivity extends Activity {
                         int unread = 0;
                         for (RealMessages.Conversation conversation : list) {
                             if (conversation.lastMessageText.isEmpty()) continue;
+                            String seenKey = "conv_seen_" + myUid
+                                    + "_" + conversation.id;
+                            long seen = prefs.getLong(seenKey, 0L);
                             if (myUid.equals(conversation.lastSenderUid)) {
-                                editor.putLong("conv_seen_" + myUid
-                                        + "_" + conversation.id,
-                                        conversation.updatedAt);
-                                editorDirty = true;
+                                if (seen != conversation.updatedAt) {
+                                    editor.putLong(seenKey,
+                                            conversation.updatedAt);
+                                    editorDirty = true;
+                                }
                                 continue;
                             }
-                            long seen = prefs.getLong(
-                                    "conv_seen_" + myUid + "_" + conversation.id, 0L);
                             boolean openHere = "conversation".equals(section)
                                     && conversation.otherUid.equals(conversationUid);
                             if (openHere || "messages".equals(section)) {
-                                editor.putLong("conv_seen_" + myUid + "_"
-                                        + conversation.id, conversation.updatedAt);
-                                editorDirty = true;
+                                if (seen != conversation.updatedAt) {
+                                    editor.putLong(seenKey,
+                                            conversation.updatedAt);
+                                    editorDirty = true;
+                                }
                             } else if (conversation.updatedAt > seen) {
                                 unread++;
                             }
@@ -2002,7 +2028,10 @@ public class MainActivity extends Activity {
                     if (capped.size() > 300) {
                         capped = capped.subList(capped.size() - 300, capped.size());
                     }
-                    prefs.edit().putString(seenKey, String.join(",", capped)).apply();
+                    String cappedValue = String.join(",", capped);
+                    if (!cappedValue.equals(stored)) {
+                        prefs.edit().putString(seenKey, cappedValue).apply();
+                    }
                     if (firstTime) return;
                     for (com.google.firebase.firestore.DocumentSnapshot doc : fresh) {
                         String ownerUid = doc.getString("ownerUid");
@@ -2096,7 +2125,15 @@ public class MainActivity extends Activity {
                         if (!seen.contains(uid) && !uid.equals(myUid)) fresh.add(uid);
                         seen.add(uid);
                     }
-                    prefs.edit().putString(seenKey, String.join(",", seen)).apply();
+                    List<String> cappedSeen = new ArrayList<>(seen);
+                    if (cappedSeen.size() > 500) {
+                        cappedSeen = cappedSeen.subList(
+                                cappedSeen.size() - 500, cappedSeen.size());
+                    }
+                    String seenValue = String.join(",", cappedSeen);
+                    if (!seenValue.equals(stored)) {
+                        prefs.edit().putString(seenKey, seenValue).apply();
+                    }
                     if (!firstTime) {
                         for (String likerUid : fresh) {
                             PublicProfileSearch.findByUid(likerUid,
@@ -2175,8 +2212,17 @@ public class MainActivity extends Activity {
                                 }
                                 seen.add(comment.id);
                             }
-                            prefs.edit().putString(seenKey,
-                                    String.join(",", seen)).apply();
+                            List<String> cappedSeen = new ArrayList<>(seen);
+                            if (cappedSeen.size() > 500) {
+                                cappedSeen = cappedSeen.subList(
+                                        cappedSeen.size() - 500,
+                                        cappedSeen.size());
+                            }
+                            String seenValue = String.join(",", cappedSeen);
+                            if (!seenValue.equals(stored)) {
+                                prefs.edit().putString(seenKey, seenValue)
+                                        .apply();
+                            }
                             if (!firstTime) {
                                 for (RealComments.Comment comment : fresh) {
                                     PublicProfileSearch.findByUid(comment.authorUid,
@@ -2311,6 +2357,7 @@ public class MainActivity extends Activity {
     }
 
     private void closeSearchBar() {
+        stopVoiceSearchAnimator();
         searchBarOpen = false;
         if (searchBar != null) searchBar.setVisibility(View.GONE);
         if ("home".equals(section)) {
@@ -2333,17 +2380,17 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR");
         intent.putExtra(RecognizerIntent.EXTRA_PROMPT,
                 "Fale o que quer pesquisar no Via Láxia");
-        ObjectAnimator spin = ObjectAnimator.ofFloat(mic, "rotation", 0f, 360f);
-        spin.setDuration(900);
-        spin.setRepeatCount(ValueAnimator.INFINITE);
-        spin.start();
+        stopVoiceSearchAnimator();
+        voiceSearchMic = mic;
+        voiceSearchAnimator = ObjectAnimator.ofFloat(mic, "rotation", 0f, 360f);
+        voiceSearchAnimator.setDuration(900);
+        voiceSearchAnimator.setRepeatCount(ValueAnimator.INFINITE);
+        voiceSearchAnimator.start();
         mic.setText("🎙…");
         try {
             startActivityForResult(intent, REQ_SEARCH_VOICE);
         } catch (Exception e) {
-            spin.cancel();
-            mic.setRotation(0f);
-            mic.setText("🎙");
+            stopVoiceSearchAnimator();
             Toast.makeText(this, "Pesquisa por voz não disponível neste "
                     + "aparelho. Digite na barra e toque na lupa 🔍.",
                     Toast.LENGTH_LONG).show();
@@ -2351,7 +2398,15 @@ public class MainActivity extends Activity {
         }
         // A barra fecha para a tela de voz; o texto falado volta e a
         // pesquisa roda sozinha, mostrando os resultados.
-        closeSearchBar();
+        // Nao chama closeSearchBar aqui para nao cancelar a
+        // animacao antes da volta; onActivityResult cancela.
+        searchBarOpen = false;
+        if (searchBar != null) searchBar.setVisibility(View.GONE);
+        if ("home".equals(section)) {
+            topTabs.setVisibility(View.VISIBLE);
+            if (topNameMarquee != null) topNameMarquee.setVisibility(View.VISIBLE);
+            if (categoryTabs != null) categoryTabs.setVisibility(View.VISIBLE);
+        }
     }
 
     private int searchGeneration = 0;
@@ -3700,6 +3755,23 @@ public class MainActivity extends Activity {
 
     // 0.47.27: rede lenta de verdade (3G): celular com banda
     // estimada baixa. Wi-Fi e 4G/5G não entram aqui.
+    private boolean isWeakDeviceForPreload() {
+        try {
+            android.util.DisplayMetrics metrics =
+                    getResources().getDisplayMetrics();
+            int maiorLado = Math.max(metrics.widthPixels,
+                    metrics.heightPixels);
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                    getSystemService(ACTIVITY_SERVICE);
+            return maiorLado < 1100 || (am != null
+                    && (am.isLowRamDevice()
+                    || am.getMemoryClass() <= 128));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean isSlowNetwork() {
         try {
             ConnectivityManager manager = (ConnectivityManager)
@@ -3763,9 +3835,18 @@ public class MainActivity extends Activity {
                         () -> watchYoutubePlayer(webView), 900);
                 return;
             }
-            webView.evaluateJavascript(
-                    "(function(){var t=document.body?(document.body.innerText||'').slice(0,600):'';"
-                    + "var v=document.querySelector('video');"
+            // 0.47.64 (ANR): conferir so o <video> no caminho
+            // normal. Ler innerText a cada vigia forca layout da
+            // pagina pesada do YouTube; texto de erro so perto
+            // do prazo, quando ainda nao tocou.
+            boolean scanErrorText = youtubeLoadingChecks >= 3;
+            String watcherJs = "(function(){var v=document.querySelector('video');"
+                    + "if(v&&v.paused&&!v.ended){var p=v.play();"
+                    + "if(p&&p.catch)p.catch(function(){});}"
+                    + "if(v&&!v.paused&&v.currentTime>0.15"
+                    + "&&v.readyState>=3&&v.videoWidth>0)return 'ok';"
+                    + (scanErrorText
+                    ? "var t=document.body?(document.body.innerText||'').slice(0,600):'';"
                     + "if(/Erro 153|Error 153|não está disponível|"
                     + "indisponível|unavailable|não consegui tocar|"
                     + "não é possível reproduzir|video unavailable|"
@@ -3778,11 +3859,9 @@ public class MainActivity extends Activity {
                     + "watch on youtube|ver no youtube|"
                     + "idade|age-restricted/i.test(t))"
                     + "return 'error';"
-                    + "if(v&&v.paused&&!v.ended){var p=v.play();"
-                    + "if(p&&p.catch)p.catch(function(){});}"
-                    + "if(v&&!v.paused&&v.currentTime>0.15"
-                    + "&&v.readyState>=3&&v.videoWidth>0)return 'ok';"
-                    + "return 'loading';})()",
+                    : "")
+                    + "return 'loading';})()";
+            webView.evaluateJavascript(watcherJs,
                     value -> {
                         if (webView != currentYoutubeWebView
                                 || !"home".equals(section)) return;
@@ -4060,6 +4139,11 @@ public class MainActivity extends Activity {
         // da tela; no 3G, só o próximo e com respiro maior.
         if (!currentYoutubePlaying) return;
         boolean slow = isSlowNetwork();
+        // 0.47.64 (ANR concreto): no aparelho fraco ou 3G nao
+        // nasce um segundo player YouTube completo atras do
+        // video da tela. Deslizar carrega o proximo na hora,
+        // com miniatura visivel; o video atual fica leve.
+        if (slow || isWeakDeviceForPreload()) return;
         // 0.47.25 (ANR): pré-carga escalonada — um player por vez,
         // com respiro entre eles, para nunca travar toque/swipe.
         // Ordem: próximo, anterior, seguintes (deslizar para baixo
@@ -5955,14 +6039,19 @@ public class MainActivity extends Activity {
                                 .Direction.DESCENDING)
                 .limit(100)
                 .addSnapshotListener((snap, err) -> {
-                    if (snap == null) return;
-                    // 0.47.58 (ANR): snapshot igual não reconstrói
-                    // até 100 balões na tela principal de novo.
+                    if (snap == null || !"support".equals(section)) return;
+                    // 0.47.64 (ANR): assinatura leve, sem concatenar
+                    // texto e sem tocar foto/audio base64.
                     StringBuilder sig = new StringBuilder();
                     for (com.google.firebase.firestore.DocumentSnapshot d
                             : snap.getDocuments()) {
+                        Object rawText = d.get("text");
                         sig.append(d.getId()).append(':')
-                           .append(String.valueOf(d.get("text")))
+                           .append(String.valueOf(d.get("createdAt")))
+                           .append(':').append(String.valueOf(d.get("type")))
+                           .append(':').append(String.valueOf(d.get("from")))
+                           .append(':').append(rawText == null ? 0
+                                   : String.valueOf(rawText).length())
                            .append(';');
                     }
                     String signature = sig.toString();
@@ -8617,10 +8706,68 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void stopSupportChatListener() {
+        if (supportChatListener != null) supportChatListener.remove();
+        supportChatListener = null;
+        supportChatSignature = "";
+    }
+
+    private void stopDiamondBalanceListeners() {
+        if (diamondWalletListener != null) diamondWalletListener.remove();
+        diamondWalletListener = null;
+        if (giftShopBalanceListener != null) giftShopBalanceListener.remove();
+        giftShopBalanceListener = null;
+        if (pixPacksBalanceListener != null) pixPacksBalanceListener.remove();
+        pixPacksBalanceListener = null;
+    }
+
+    private void stopVoiceSearchAnimator() {
+        if (voiceSearchAnimator != null) {
+            voiceSearchAnimator.cancel();
+            voiceSearchAnimator = null;
+        }
+        if (voiceSearchMic != null) {
+            voiceSearchMic.setRotation(0f);
+            voiceSearchMic.setText("🎙");
+            voiceSearchMic = null;
+        }
+    }
+
+    private void cancelRemoteProfileRefresh() {
+        if (remoteProfileRefreshRunnable != null) {
+            handler.removeCallbacks(remoteProfileRefreshRunnable);
+            remoteProfileRefreshRunnable = null;
+        }
+        if (remoteProfileRedrawRunnable != null) {
+            handler.removeCallbacks(remoteProfileRedrawRunnable);
+            remoteProfileRedrawRunnable = null;
+        }
+    }
+
+    // Junta varios retornos do Firebase num redesenho so do
+    // perfil remoto, em vez de reconstruir a tela 4 vezes.
+    private void scheduleRemoteProfileRefresh(
+            PublicProfileSearch.PublicProfile profile) {
+        if (remoteProfileRedrawRunnable != null) {
+            handler.removeCallbacks(remoteProfileRedrawRunnable);
+        }
+        remoteProfileRedrawRunnable = () -> {
+            remoteProfileRedrawRunnable = null;
+            if ("remote_profile".equals(section)
+                    && selectedRemoteProfile != null
+                    && profile.uid.equals(selectedRemoteProfile.uid)) {
+                content.removeAllViews();
+                showRemoteProfile();
+            }
+        };
+        handler.postDelayed(remoteProfileRedrawRunnable, 250L);
+    }
+
     private void stopConversationListener() {
         if (conversationListener != null) conversationListener.remove();
         conversationListener = null;
         conversationListenerKey = "";
+        conversationRenderSignature = "";
     }
 
     private void stopConversationListListener() {
@@ -9547,7 +9694,11 @@ public class MainActivity extends Activity {
             if (cached != null) {
                 setSharpBitmap(image, cached);
             } else {
-                new Thread(() -> {
+                // 0.47.64 (ANR concreto): grade oficial usava uma
+                // thread nova por celula (60 por pagina), sem teto,
+                // continuando atras do video. Agora fila de 2.
+                THUMB_EXECUTOR.execute(() -> {
+                    if (!"official_profile".equals(section)) return;
                     // 0.47.31: miniatura da grade guardada no
                     // aparelho — reabrir o perfil oficial mostra
                     // as fotos na hora e a rede fica livre para
@@ -9585,9 +9736,13 @@ public class MainActivity extends Activity {
                         trimThumbCacheLocked();
                     }
                     final Bitmap shownBitmap = bitmap;
-                    runOnUiThread(
-                            () -> setSharpBitmap(image, shownBitmap));
-                }).start();
+                    runOnUiThread(() -> {
+                        if ("official_profile".equals(section)
+                                && image.getParent() != null) {
+                            setSharpBitmap(image, shownBitmap);
+                        }
+                    });
+                });
             }
         } else if (video.uri != null && !video.uri.isEmpty()) {
             loadThumbnail(image, Uri.parse(video.uri));
@@ -9829,22 +9984,22 @@ public class MainActivity extends Activity {
         selectedRemoteVideos = new ArrayList<>();
         selectedRemoteVideosMessage = "Procurando vídeos públicos aprovados desta pessoa...";
         show("remote_profile");
-        handler.postDelayed(() -> {
+        cancelRemoteProfileRefresh();
+        remoteProfileRefreshRunnable = () -> {
+            remoteProfileRefreshRunnable = null;
             if ("remote_profile".equals(section) && selectedRemoteProfile != null
                     && profile.uid.equals(selectedRemoteProfile.uid)) {
                 openRemoteProfile(profile, returnSection);
             }
-        }, 65_000L);
+        };
+        handler.postDelayed(remoteProfileRefreshRunnable, 65_000L);
         RemoteVideos.fetchApprovedByOwner(profile.uid, new RemoteVideos.FetchCallback() {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
                 selectedRemoteVideos = videos;
                 selectedRemoteVideosMessage = videos.isEmpty()
                         ? "Nenhuma publicação pública ainda."
                         : "";
-                if ("remote_profile".equals(section)) {
-                    content.removeAllViews();
-                    showRemoteProfile();
-                }
+                scheduleRemoteProfileRefresh(profile);
                 // Curtidas recebidas de verdade, somando os vídeos públicos.
                 final int[] remaining = {videos.size()};
                 final long[] totalLikes = {0};
@@ -9856,12 +10011,7 @@ public class MainActivity extends Activity {
                             if (--remaining[0] <= 0
                                     && profile.likeCount != totalLikes[0]) {
                                 profile.likeCount = totalLikes[0];
-                                if ("remote_profile".equals(section)
-                                        && selectedRemoteProfile != null
-                                        && profile.uid.equals(selectedRemoteProfile.uid)) {
-                                    content.removeAllViews();
-                                    showRemoteProfile();
-                                }
+                                scheduleRemoteProfileRefresh(profile);
                             }
                         }
                         @Override public void onError(String message) {
@@ -9874,10 +10024,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onError(String message) {
                 selectedRemoteVideosMessage = message;
-                if ("remote_profile".equals(section)) {
-                    content.removeAllViews();
-                    showRemoteProfile();
-                }
+                scheduleRemoteProfileRefresh(profile);
             }
         });
     }
@@ -9910,12 +10057,7 @@ public class MainActivity extends Activity {
                     remoteFollowingState = nowFollowing;
                     setLocalFollowingKeys(profile.displayName, profile.username,
                             profile.uid, nowFollowing);
-                    if ("remote_profile".equals(section)
-                            && selectedRemoteProfile != null
-                            && profile.uid.equals(selectedRemoteProfile.uid)) {
-                        content.removeAllViews();
-                        showRemoteProfile();
-                    }
+                    scheduleRemoteProfileRefresh(profile);
                 }
                 @Override public void onError(String message) {}
             });
@@ -9923,12 +10065,7 @@ public class MainActivity extends Activity {
                 @Override public void onResult(long followers, long followingCount) {
                     profile.followerCount = followers;
                     profile.followingCount = followingCount;
-                    if ("remote_profile".equals(section)
-                            && selectedRemoteProfile != null
-                            && profile.uid.equals(selectedRemoteProfile.uid)) {
-                        content.removeAllViews();
-                        showRemoteProfile();
-                    }
+                    scheduleRemoteProfileRefresh(profile);
                 }
                 @Override public void onError(String message) {
                     // Contadores antigos continuam; seguir/mensagem não dependem disso.
@@ -10899,7 +11036,18 @@ public class MainActivity extends Activity {
                                     || !listenerKey.equals(conversationListenerKey)
                                     || !myUid.equals(AccountSync.currentUid())
                                     || !otherUid.equals(conversationUid)) return;
+                            StringBuilder sig = new StringBuilder();
+                            for (RealMessages.Message m : messages) {
+                                sig.append(m.id).append(':')
+                                   .append(m.createdAt).append(':')
+                                   .append(m.pending ? 1 : 0).append(';');
+                            }
+                            String signature = sig.toString();
                             realMessages = messages;
+                            if (signature.equals(conversationRenderSignature)) {
+                                return;
+                            }
+                            conversationRenderSignature = signature;
                             renderRealConversation(messagesBox, owner, myUid, "");
                             scrollConversationToEnd();
                         }
@@ -11232,18 +11380,54 @@ public class MainActivity extends Activity {
             image.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(240)));
             bubble.addView(image);
-            new Thread(() -> {
-                try {
-                    byte[] bytes = android.util.Base64.decode(
-                            message.mediaData,
-                            android.util.Base64.DEFAULT);
-                    Bitmap bitmap = android.graphics.BitmapFactory
-                            .decodeByteArray(bytes, 0, bytes.length);
-                    if (bitmap != null) {
-                        runOnUiThread(() -> image.setImageBitmap(bitmap));
-                    }
-                } catch (Exception ignored) { }
-            }).start();
+            String cacheKey = "chat:" + message.id;
+            Bitmap cached;
+            synchronized (thumbCache) {
+                cached = thumbCache.get(cacheKey);
+            }
+            if (cached != null) {
+                image.setImageBitmap(cached);
+            } else {
+                // 0.47.64 (ANR): foto do chat decodifica na fila
+                // de 2, reduzida para a bolha, com cache. Antes
+                // era uma thread e bitmap cheio por foto, a cada
+                // snapshot da conversa.
+                THUMB_EXECUTOR.execute(() -> {
+                    try {
+                        if (!"conversation".equals(section)) return;
+                        byte[] bytes = android.util.Base64.decode(
+                                message.mediaData,
+                                android.util.Base64.DEFAULT);
+                        android.graphics.BitmapFactory.Options bounds =
+                                new android.graphics.BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        android.graphics.BitmapFactory.decodeByteArray(
+                                bytes, 0, bytes.length, bounds);
+                        int sample = 1;
+                        while (bounds.outWidth / sample > 720
+                                || bounds.outHeight / sample > 720) {
+                            sample *= 2;
+                        }
+                        android.graphics.BitmapFactory.Options options =
+                                new android.graphics.BitmapFactory.Options();
+                        options.inSampleSize = sample;
+                        Bitmap bitmap = android.graphics.BitmapFactory
+                                .decodeByteArray(bytes, 0, bytes.length,
+                                        options);
+                        if (bitmap == null) return;
+                        synchronized (thumbCache) {
+                            thumbCache.put(cacheKey, bitmap);
+                            trimThumbCacheLocked();
+                        }
+                        runOnUiThread(() -> {
+                            if ("conversation".equals(section)
+                                    && image.getParent() != null) {
+                                image.setImageBitmap(bitmap);
+                            }
+                        });
+                    } catch (Exception ignored) { }
+                });
+            }
         } else {
             TextView play = text("▶ Vídeo — toque para assistir",
                     "#FFFFFF", 17, true);
@@ -11459,7 +11643,18 @@ public class MainActivity extends Activity {
         today.setGravity(Gravity.CENTER);
         today.setPadding(0, dp(10), 0, dp(6));
         box.addView(today);
-        for (RealMessages.Message message : realMessages) {
+        // 0.47.64 (ANR): desenha as 100 mais recentes; conversa
+        // com 300 baloes/fotos nao reconstrói tudo a cada aviso.
+        int start = Math.max(0, realMessages.size() - 100);
+        if (start > 0) {
+            TextView older = text("Mensagens mais antigas guardadas no Firebase",
+                    "#CFCFD8", 13, false);
+            older.setGravity(Gravity.CENTER);
+            older.setPadding(0, dp(6), 0, dp(6));
+            box.addView(older);
+        }
+        for (int i = start; i < realMessages.size(); i++) {
+            RealMessages.Message message = realMessages.get(i);
             boolean mine = myUid.equals(message.senderUid);
             if ("audio".equals(message.kind)
                     && message.audioData != null
@@ -11796,10 +11991,7 @@ public class MainActivity extends Activity {
 
         // Saldo ao vivo: muda na tela assim que o pagamento Pix
         // confirmado é creditado na carteira.
-        if (diamondWalletListener != null) {
-            diamondWalletListener.remove();
-            diamondWalletListener = null;
-        }
+        stopDiamondBalanceListeners();
         LinearLayout balanceCard = lightCard();
         final TextView balanceView = text("💎 Seus diamantes: carregando…",
                 "#111111", 20, true);
@@ -12020,7 +12212,11 @@ public class MainActivity extends Activity {
         balance.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         bottom.addView(balance);
-        DiamondStore.listenBalance(myUid, (bal, received) ->
+        if (giftShopBalanceListener != null) {
+            giftShopBalanceListener.remove();
+        }
+        giftShopBalanceListener = DiamondStore.listenBalance(myUid,
+                (bal, received) ->
                 balance.setText("💎 " + formatCount((int) bal)));
         TextView minus = text(" − ", "#FFFFFF", 24, true);
         TextView qty = text("x" + giftQuantity, "#FFFFFF", 18, true);
@@ -12196,7 +12392,11 @@ public class MainActivity extends Activity {
         final TextView rechargeBalance = text("Saldo: 💎 …",
                 "#333333", 17, false);
         card.addView(rechargeBalance);
-        DiamondStore.listenBalance(myUid, (bal, received) ->
+        if (pixPacksBalanceListener != null) {
+            pixPacksBalanceListener.remove();
+        }
+        pixPacksBalanceListener = DiamondStore.listenBalance(myUid,
+                (bal, received) ->
                 rechargeBalance.setText("Saldo: 💎 "
                         + formatCount((int) bal)));
         card.addView(text("Escolha o pacote e confirme. Depois copie o "
@@ -15448,6 +15648,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQ_SEARCH_VOICE) {
+            stopVoiceSearchAnimator();
             String spoken = "";
             if (resultCode == RESULT_OK && data != null) {
                 java.util.ArrayList<String> results = data.getStringArrayListExtra(

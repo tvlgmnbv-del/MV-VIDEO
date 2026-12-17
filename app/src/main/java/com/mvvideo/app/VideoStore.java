@@ -352,13 +352,43 @@ final class VideoStore {
     // 0.47.48 (ANR): histórico fora da tela principal. Antes,
     // cada vídeo exibido lia/reescrevia o JSON do histórico
     // nas preferências na thread da interface.
-    private static final java.util.concurrent.ExecutorService
+    private static final java.util.concurrent.ScheduledExecutorService
             HISTORY_EXECUTOR =
-            java.util.concurrent.Executors.newSingleThreadExecutor();
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+    private static long lastHistoryWriteAt = 0L;
+    private static VideoItem pendingHistoryVideo;
+    private static Context pendingHistoryContext;
+    private static boolean historyWriteScheduled = false;
 
     static void addHistory(Context context, VideoItem video) {
         final Context appContext = context.getApplicationContext();
-        HISTORY_EXECUTOR.execute(() -> addHistoryNow(appContext, video));
+        // 0.47.64 (ANR): deslizar rapido nao enfileira uma
+        // reescrita completa das preferencias por video.
+        // Junta os ultimos e grava no maximo a cada 15 s.
+        synchronized (VideoStore.class) {
+            pendingHistoryContext = appContext;
+            pendingHistoryVideo = video;
+            if (historyWriteScheduled) return;
+            long delay = Math.max(0L,
+                    15_000L - (System.currentTimeMillis()
+                            - lastHistoryWriteAt));
+            historyWriteScheduled = true;
+            HISTORY_EXECUTOR.schedule(() -> {
+                Context ctx;
+                VideoItem item;
+                synchronized (VideoStore.class) {
+                    ctx = pendingHistoryContext;
+                    item = pendingHistoryVideo;
+                    pendingHistoryContext = null;
+                    pendingHistoryVideo = null;
+                    historyWriteScheduled = false;
+                    lastHistoryWriteAt = System.currentTimeMillis();
+                }
+                if (ctx != null && item != null) {
+                    addHistoryNow(ctx, item);
+                }
+            }, delay, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
     }
 
     private static void addHistoryNow(Context context, VideoItem video) {

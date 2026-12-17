@@ -375,12 +375,15 @@ final class ModerationStore {
             "crianca sexualizada", "crianca sexualizado"
     };
 
+    private static final java.util.regex.Pattern DIACRITICS =
+            java.util.regex.Pattern.compile("\\p{M}");
+
     private static String normalizeText(String text) {
         if (text == null) return "";
         String lowered = text.toLowerCase(Locale.ROOT);
-        return java.text.Normalizer.normalize(lowered,
-                        java.text.Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "");
+        return DIACRITICS.matcher(java.text.Normalizer.normalize(
+                        lowered, java.text.Normalizer.Form.NFD))
+                .replaceAll("");
     }
 
     /** Título/descrição com termo proibido não publica nem aparece. */

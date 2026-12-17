@@ -37,7 +37,7 @@ public class ChristmasBorderLightsView extends View {
     // 0.47.60 (ANR): ~3 quadros/s e redesenho só das faixas
     // onde o trenó/nome estão. Antes invalidava a tela
     // inteira 20x/s por cima do vídeo, sem parar, em dezembro.
-    private static final long TICK_MS = 300;
+    private static final long TICK_MS = 500;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint goldPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -79,7 +79,6 @@ public class ChristmasBorderLightsView extends View {
                         % borderLength;
             }
             bobPhase += dt * 6f;
-            nameOffset += dp(1.6f) * (dt * 1000f / 60f);
             // Só a faixa do nome dourado e a borda onde o trenó
             // passa; o meio da tela (o vídeo) não redesenha.
             int w = getWidth(), h = getHeight();
@@ -188,8 +187,8 @@ public class ChristmasBorderLightsView extends View {
         int height = getHeight();
         if (width <= 0 || height <= 0) return;
 
-        drawGoldName(canvas, width);
-
+        // 0.47.64 (ANR): nome dourado so no letreiro do topo;
+        // aqui ele era desenhado de novo por cima do video.
         if (borderLength <= 0f) return;
         if (!borderMeasure.getPosTan(distance, pos, tan)) return;
         float angle = (float) Math.toDegrees(Math.atan2(tan[1], tan[0]));

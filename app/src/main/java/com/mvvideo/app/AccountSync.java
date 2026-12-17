@@ -955,10 +955,30 @@ final class AccountSync {
     private static String profilePhotoData(Context context, String photoUri) {
         if (photoUri == null || photoUri.trim().isEmpty()
                 || photoUri.startsWith("https://")) return "";
-        try (InputStream in = context.getContentResolver()
-                .openInputStream(Uri.parse(photoUri))) {
-            if (in == null) return "";
-            Bitmap bitmap = BitmapFactory.decodeStream(in);
+        try {
+            // 0.47.64 (ANR): mede e reduz antes de decodificar.
+            // Foto de camera inteira na sincronizacao alocava
+            // dezenas de MB e disparava GC com o video tocando.
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = context.getContentResolver()
+                    .openInputStream(Uri.parse(photoUri))) {
+                if (in == null) return "";
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            int sample = 1;
+            while (bounds.outWidth / sample > 512
+                    || bounds.outHeight / sample > 512) {
+                sample *= 2;
+            }
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            Bitmap bitmap;
+            try (InputStream in = context.getContentResolver()
+                    .openInputStream(Uri.parse(photoUri))) {
+                if (in == null) return "";
+                bitmap = BitmapFactory.decodeStream(in, null, options);
+            }
             if (bitmap == null) return "";
             int max = 256;
             int w = bitmap.getWidth();
