@@ -37,8 +37,54 @@ final class RemoteVideos {
 
     private RemoteVideos() {}
 
+    // 0.47.65 (ANR perfil): video pendente ja sincronizado nao
+    // pode ser registrado de novo a cada 45 s. O set() renovava
+    // createdAt/status no Firebase, a liberacao era recusada e
+    // o ciclo repetia MediaMetadataRetriever + escrita sincrona
+    // de preferencias na tela principal para sempre.
+    private static final java.util.Set<String> REGISTER_IN_FLIGHT =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private static final java.util.Map<String, Long> REGISTER_LAST_TRY =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+    private static final java.util.concurrent.ExecutorService REGISTER_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
     /** Registra os metadados do vídeo publicado, se ainda não existirem. */
     static void registerPublished(Context context, VideoStore.VideoItem item,
+                                  RegisterCallback callback) {
+        if (item == null || item.draft) {
+            registerPublishedNow(context, item, callback);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long last = REGISTER_LAST_TRY.get(item.id);
+        if (!REGISTER_IN_FLIGHT.add(item.id)
+                || (last != null && now - last < 600_000L)) {
+            callback.onPending("Publicacao ja esta sendo sincronizada.");
+            return;
+        }
+        REGISTER_LAST_TRY.put(item.id, now);
+        Context appContext = context.getApplicationContext();
+        REGISTER_EXECUTOR.execute(() -> {
+            try {
+                registerPublishedNow(appContext, item, new RegisterCallback() {
+                    @Override public void onRegistered(String message) {
+                        REGISTER_IN_FLIGHT.remove(item.id);
+                        callback.onRegistered(message);
+                    }
+                    @Override public void onPending(String message) {
+                        REGISTER_IN_FLIGHT.remove(item.id);
+                        callback.onPending(message);
+                    }
+                });
+            } catch (Exception e) {
+                REGISTER_IN_FLIGHT.remove(item.id);
+                callback.onPending("Publicacao guardada neste aparelho.");
+            }
+        });
+    }
+
+    private static void registerPublishedNow(Context context, VideoStore.VideoItem item,
                                   RegisterCallback callback) {
         if (item == null || item.draft) {
             callback.onPending("Rascunho fica só neste aparelho.");
@@ -145,6 +191,12 @@ final class RemoteVideos {
         for (VideoStore.VideoItem item : VideoStore.loadForAccount(context, AccountSync.currentUid(), false)) {
             if (!item.own || item.draft) continue;
             if (!"pending_review".equals(item.status)) continue;
+            if ("synced".equals(item.syncState)) {
+                // Ja registrado: so tenta liberar, sem set() novo
+                // renovando createdAt e sem retriever/commit.
+                releaseIfDue(context, item);
+                continue;
+            }
             registerPublished(context, item, new RegisterCallback() {
                 @Override public void onRegistered(String message) {
                     releaseIfDue(context, item);
@@ -174,8 +226,8 @@ final class RemoteVideos {
         update.put("updatedAt", com.google.firebase.firestore.FieldValue.serverTimestamp());
         FirebaseBackend.videoDocument(item.id).update(update)
                 .addOnSuccessListener(ignored -> {
-                    VideoStore.updateStatus(context, item.id, "approved");
-                    VideoStore.updateSyncState(context, item.id, "synced");
+                    VideoStore.updateStatusAndSync(
+                            context, item.id, "approved", "synced");
                 })
                 .addOnFailureListener(error -> {
                     // Regra nova ainda não publicada ou bloqueio no servidor:

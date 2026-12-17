@@ -184,6 +184,8 @@ final class VideoStore {
                 item.syncState = obj.optString("syncState", "local");
                 item.remote = obj.optBoolean("remote", false);
                 item.filePending = obj.optBoolean("filePending", false);
+                item.thumbnailUrl = obj.optString("thumbnailUrl", "");
+                item.durationSeconds = obj.optLong("durationSeconds", -1L);
                 result.add(item);
             }
         } catch (JSONException ignored) {
@@ -259,6 +261,22 @@ final class VideoStore {
         if (changed) saveAll(context, all);
     }
 
+    static void updateStatusAndSync(Context context, String videoId,
+                                    String status, String syncState) {
+        List<VideoItem> all = load(context, true);
+        boolean changed = false;
+        for (VideoItem video : all) {
+            if (video.id.equals(videoId)
+                    && (!status.equals(video.status)
+                    || !syncState.equals(video.syncState))) {
+                video.status = status;
+                video.syncState = syncState;
+                changed = true;
+            }
+        }
+        if (changed) saveAll(context, all);
+    }
+
     static void saveAllPublic(Context context, List<VideoItem> all) {
         saveAll(context, all);
     }
@@ -281,6 +299,8 @@ final class VideoStore {
                 obj.put("syncState", video.syncState == null ? "local" : video.syncState);
                 obj.put("remote", video.remote);
                 obj.put("filePending", video.filePending);
+                obj.put("thumbnailUrl", video.thumbnailUrl == null ? "" : video.thumbnailUrl);
+                obj.put("durationSeconds", video.durationSeconds);
                 obj.put("ownerPhotoUri", video.ownerPhotoUri);
                 obj.put("own", video.own);
                 obj.put("allowDownload", video.allowDownload);
@@ -302,9 +322,11 @@ final class VideoStore {
             }
             array.put(obj);
         }
-        // commit() em vez de apply(): o vídeo publicado não pode sumir se o
-        // aplicativo fechar logo depois de publicar.
-        prefs(context).edit().putString("videos", array.toString()).commit();
+        // 0.47.65 (ANR perfil): commit() gravava o arquivo unico
+        // inteiro de preferencias de forma sincrona na tela
+        // principal a cada sincronizacao de video proprio.
+        // apply() atualiza a memoria na hora e grava atras.
+        prefs(context).edit().putString("videos", array.toString()).apply();
     }
 
     /** Status simples para a pessoa: onde o vídeo está agora. */

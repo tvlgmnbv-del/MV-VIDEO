@@ -2111,7 +2111,8 @@ public class MainActivity extends Activity {
             likesListeners.add(RealLikes.listen(video.id, new RealLikes.LikesCallback() {
                 @Override public void onResult(List<String> likerUids, boolean likedByMe) {
                     if (!myUid.equals(AccountSync.currentUid())) return;
-                    remoteLikeCounts.put(watched.id, likerUids.size());
+                    Integer previousLikeCount =
+                            remoteLikeCounts.put(watched.id, likerUids.size());
                     SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                     String seenKey = "likes_seen_" + myUid + "_" + watched.id;
                     boolean firstTime = !prefs.contains(seenKey);
@@ -2162,7 +2163,10 @@ public class MainActivity extends Activity {
                                     });
                         }
                     }
-                    scheduleProfileRefresh();
+                    if (previousLikeCount == null
+                            || previousLikeCount != likerUids.size()) {
+                        scheduleProfileRefresh();
+                    }
                 }
                 @Override public void onError(String message) {}
             }));
@@ -4437,6 +4441,7 @@ public class MainActivity extends Activity {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) > 0) {
+                if (bytes.size() + read > 2_000_000) return null;
                 bytes.write(buffer, 0, read);
             }
             in.close();
@@ -8786,14 +8791,19 @@ public class MainActivity extends Activity {
     // proprios) reconstruiam o perfil inteiro um atras do outro
     // na tela principal. Agora juntam num redesenho so.
     private boolean profileRefreshScheduled = false;
+    private long lastProfileRefreshAt = 0L;
 
     private void scheduleProfileRefresh() {
         if (profileRefreshScheduled) return;
+        // 0.47.65 (ANR perfil): snapshots espacados nao podem
+        // reconstruir a grade inteira em cascata.
+        if (System.currentTimeMillis() - lastProfileRefreshAt < 5_000L) return;
         if (!"profile".equals(section)
                 && !"creator".equals(section)) return;
         profileRefreshScheduled = true;
         handler.postDelayed(() -> {
             profileRefreshScheduled = false;
+            lastProfileRefreshAt = System.currentTimeMillis();
             if ("profile".equals(section)) {
                 content.removeAllViews();
                 showProfile();
@@ -15812,20 +15822,61 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static final java.util.Set<String> LOCAL_THUMB_IN_FLIGHT =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
     private void loadThumbnail(ImageView image, Uri uri) {
-        // 0.47.61 (ANR grade): embed nao e arquivo;
-        // MediaMetadataRetriever nele prendia threads sem limite.
+        // 0.47.65 (ANR perfil): frame local em resolucao cheia,
+        // sem cache e repetido a cada rebuild da grade, retinha
+        // varios MB por celula e enfileirava retrievers sem teto.
         String uriText = uri == null ? "" : uri.toString();
-        if (uriText.startsWith("http://")
+        if (uriText.isEmpty() || uriText.startsWith("http://")
                 || uriText.startsWith("https://")) return;
+        String cacheKey = "local:" + uriText;
+        image.setTag(cacheKey);
+        Bitmap cached;
+        synchronized (thumbCache) {
+            cached = thumbCache.get(cacheKey);
+        }
+        if (cached != null) {
+            image.setImageBitmap(cached);
+            return;
+        }
+        if (!LOCAL_THUMB_IN_FLIGHT.add(cacheKey)) return;
         THUMB_EXECUTOR.execute(() -> {
             MediaMetadataRetriever retriever = new MediaMetadataRetriever();
             try {
+                if (image.getParent() == null
+                        || !cacheKey.equals(image.getTag())) return;
                 retriever.setDataSource(this, uri);
-                Bitmap bitmap = retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                if (bitmap != null) runOnUiThread(() -> image.setImageBitmap(bitmap));
+                Bitmap bitmap;
+                if (Build.VERSION.SDK_INT >= 27) {
+                    bitmap = retriever.getScaledFrameAtTime(
+                            1_000_000,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            360, 570);
+                } else {
+                    Bitmap full = retriever.getFrameAtTime(
+                            1_000_000,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    bitmap = full == null ? null
+                            : Bitmap.createScaledBitmap(full, 360, 570, true);
+                    if (full != null && bitmap != full) full.recycle();
+                }
+                if (bitmap == null) return;
+                synchronized (thumbCache) {
+                    thumbCache.put(cacheKey, bitmap);
+                    trimThumbCacheLocked();
+                }
+                runOnUiThread(() -> {
+                    if (image.getParent() != null
+                            && cacheKey.equals(image.getTag())) {
+                        image.setImageBitmap(bitmap);
+                    }
+                });
             } catch (Exception ignored) {
             } finally {
+                LOCAL_THUMB_IN_FLIGHT.remove(cacheKey);
                 try { retriever.release(); } catch (Exception ignored) {}
             }
         });
