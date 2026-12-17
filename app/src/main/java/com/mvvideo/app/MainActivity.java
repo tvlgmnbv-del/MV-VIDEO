@@ -3104,7 +3104,7 @@ public class MainActivity extends Activity {
                 WebView preloaded = createYoutubeWebView();
                 loadYoutubePlayer(preloaded, preloadId, false);
                 youtubePool.put(preloadId, preloaded);
-            }, (slow ? 1500L : 350L) + slot * 650L);
+            }, (slow ? 900L : 150L) + slot * 400L);
             slot++;
         }
     }
@@ -3167,7 +3167,7 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> {
                 if (!"official_profile".equals(section)) return;
                 preloadOfficialVideo(preloadId);
-            }, 300L + slot * 650L);
+            }, 200L + slot * 450L);
             slot++;
         }
     }
@@ -3400,42 +3400,120 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    private android.os.Vibrator entryVibrator;
-    private boolean entryVibrationDone;
+    // 0.47.37: sem vibração de entrada — enquanto o primeiro
+    // vídeo não surge, o gatinho de pelúcia de fone DANÇA com a
+    // câmera na mão (balança, gira, pula e o flash pisca), leve
+    // e sem atrasar a abertura. Some assim que o vídeo toca.
+    private FrameLayout entryKittenOverlay;
+    private android.animation.AnimatorSet entryKittenDance;
+    private boolean entryKittenDone;
 
     private void startEntryVibration() {
         try {
-            entryVibrator = (android.os.Vibrator)
-                    getSystemService(VIBRATOR_SERVICE);
-            if (entryVibrator == null || !entryVibrator.hasVibrator()) {
-                return;
-            }
-            // Vibração forte repicando do toque no ícone até o
-            // primeiro vídeo começar a reproduzir de verdade.
-            long[] pattern = {0, 700, 120, 700, 120, 700, 120};
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                int[] amplitudes = {0, 255, 0, 255, 0, 255, 0};
-                entryVibrator.vibrate(android.os.VibrationEffect
-                        .createWaveform(pattern, amplitudes, 0));
-            } else {
-                entryVibrator.vibrate(pattern, 0);
-            }
-            // Segurança: nunca vibra para sempre.
+            if (entryKittenOverlay != null) return;
+            byte[] bytes = android.util.Base64.decode(
+                    KittenArt.JPEG_BASE64, android.util.Base64.DEFAULT);
+            Bitmap bitmap = android.graphics.BitmapFactory
+                    .decodeByteArray(bytes, 0, bytes.length);
+            if (bitmap == null) return;
+            FrameLayout overlay = new FrameLayout(this);
+            overlay.setBackgroundColor(Color.rgb(11, 11, 16));
+            overlay.setClickable(false);
+            overlay.setFocusable(false);
+            ImageView kitten = new ImageView(this);
+            kitten.setImageBitmap(bitmap);
+            kitten.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            FrameLayout.LayoutParams kittenParams =
+                    new FrameLayout.LayoutParams(dp(260), dp(325),
+                            Gravity.CENTER);
+            overlay.addView(kitten, kittenParams);
+            View flash = new View(this);
+            flash.setBackgroundColor(Color.WHITE);
+            flash.setAlpha(0f);
+            overlay.addView(flash, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            TextView label = text("Via Láxia ⭐", "#FFFFFF", 22, true);
+            label.setGravity(Gravity.CENTER);
+            label.setShadowLayer(8, 0, 2, Color.BLACK);
+            FrameLayout.LayoutParams labelParams =
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            labelParams.bottomMargin = dp(48);
+            overlay.addView(label, labelParams);
+            ViewGroup root = (ViewGroup) getWindow().getDecorView();
+            root.addView(overlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            entryKittenOverlay = overlay;
+            // Dança de verdade: balanço, giro e pulinhos, com o
+            // flash da câmera piscando no ritmo.
+            android.animation.ObjectAnimator sway =
+                    android.animation.ObjectAnimator.ofFloat(
+                            kitten, "rotation", -10f, 10f);
+            sway.setDuration(420);
+            sway.setRepeatCount(
+                    android.animation.ValueAnimator.INFINITE);
+            sway.setRepeatMode(
+                    android.animation.ValueAnimator.REVERSE);
+            android.animation.ObjectAnimator bounce =
+                    android.animation.ObjectAnimator.ofFloat(
+                            kitten, "translationY", 0f, -dp(26));
+            bounce.setDuration(300);
+            bounce.setRepeatCount(
+                    android.animation.ValueAnimator.INFINITE);
+            bounce.setRepeatMode(
+                    android.animation.ValueAnimator.REVERSE);
+            android.animation.ObjectAnimator pulse =
+                    android.animation.ObjectAnimator.ofFloat(
+                            kitten, "scaleX", 1f, 1.07f);
+            pulse.setDuration(300);
+            pulse.setRepeatCount(
+                    android.animation.ValueAnimator.INFINITE);
+            pulse.setRepeatMode(
+                    android.animation.ValueAnimator.REVERSE);
+            android.animation.ObjectAnimator pulseY =
+                    android.animation.ObjectAnimator.ofFloat(
+                            kitten, "scaleY", 1f, 1.07f);
+            pulseY.setDuration(300);
+            pulseY.setRepeatCount(
+                    android.animation.ValueAnimator.INFINITE);
+            pulseY.setRepeatMode(
+                    android.animation.ValueAnimator.REVERSE);
+            android.animation.ObjectAnimator flashAnim =
+                    android.animation.ObjectAnimator.ofFloat(
+                            flash, "alpha", 0f, 0.35f, 0f);
+            flashAnim.setDuration(840);
+            flashAnim.setRepeatCount(
+                    android.animation.ValueAnimator.INFINITE);
+            entryKittenDance = new android.animation.AnimatorSet();
+            entryKittenDance.playTogether(
+                    sway, bounce, pulse, pulseY, flashAnim);
+            entryKittenDance.start();
+            // Segurança: nunca fica dançando para sempre.
             new android.os.Handler(android.os.Looper.getMainLooper())
                     .postDelayed(this::stopEntryVibration, 10000);
         } catch (Exception ignored) { }
     }
 
     private void stopEntryVibration() {
-        if (entryVibrationDone) return;
-        entryVibrationDone = true;
+        if (entryKittenDone) return;
+        entryKittenDone = true;
         try {
-            if (entryVibrator != null) entryVibrator.cancel();
+            if (entryKittenDance != null) entryKittenDance.cancel();
+            if (entryKittenOverlay != null
+                    && entryKittenOverlay.getParent() instanceof ViewGroup) {
+                ((ViewGroup) entryKittenOverlay.getParent())
+                        .removeView(entryKittenOverlay);
+            }
+            entryKittenOverlay = null;
         } catch (Exception ignored) { }
     }
 
     private void renderFeedItem(VideoStore.VideoItem video) {
-        // 0.47.31: a vibração forte de entrada só para quando o
+        // 0.47.37: o gatinho dançando só some quando o
         // vídeo está TOCANDO de verdade (vigia do player ou
         // primeiro frame do vídeo direto), não só ao aparecer a
         // miniatura. Trava de segurança de 10 s continua valendo.

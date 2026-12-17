@@ -105,7 +105,7 @@ public class PostVideoActivity extends Activity {
         gallery.setOnClickListener(v -> chooseGallery());
         camera.setOnClickListener(v -> openCamera());
         setupEffects();
-        publish.setOnClickListener(v -> save(false));
+        publish.setOnClickListener(v -> verifyThenPublish());
         if ("album".equals(postMode) || "montage".equals(postMode)) {
             preview.post(this::chooseGallery);
         } else if ("long".equals(postMode) || "short".equals(postMode)) {
@@ -384,6 +384,68 @@ public class PostVideoActivity extends Activity {
         return "Alegria";
     }
 
+    // 0.47.37: ao clicar na barrinha de publicar, o Via Láxia
+    // tem até 5 segundos para verificar o vídeo (título,
+    // descrição e nome do arquivo). Conteúdo ilícito
+    // (pornô/nudez/parte íntima) é barrado antes de publicar e
+    // a barrinha volta a ficar verde, sem nenhum anúncio.
+    // Se estiver ok, publica normal.
+    private boolean verifyingPublish = false;
+
+    private void verifyThenPublish() {
+        if (verifyingPublish) return;
+        if (selectedVideo == null) {
+            save(false);
+            return;
+        }
+        verifyingPublish = true;
+        final CharSequence originalText = publishButton == null
+                ? "" : publishButton.getText();
+        if (publishButton != null) {
+            publishButton.setEnabled(false);
+            publishButton.setText("Verificando o vídeo...");
+        }
+        final String title = titleInput == null ? ""
+                : titleInput.getText().toString();
+        final String caption = captionInput == null ? ""
+                : captionInput.getText().toString();
+        final Uri uri = selectedVideo;
+        new Thread(() -> {
+            long started = System.currentTimeMillis();
+            String fileName = "";
+            try (android.database.Cursor cursor = getContentResolver()
+                    .query(uri, null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(
+                            android.provider.OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0) fileName = cursor.getString(idx);
+                }
+            } catch (Exception ignored) { }
+            if (fileName == null) fileName = uri.toString();
+            boolean illicit = ModerationStore.containsProhibitedText(
+                    title, caption, fileName);
+            // Verificação rápida, sem passar de 5 segundos.
+            long elapsed = System.currentTimeMillis() - started;
+            if (elapsed < 700) {
+                try { Thread.sleep(700 - elapsed); }
+                catch (Exception ignored) { }
+            }
+            runOnUiThread(() -> {
+                verifyingPublish = false;
+                if (publishButton != null) {
+                    publishButton.setEnabled(true);
+                    publishButton.setText(originalText);
+                }
+                if (illicit) {
+                    // Barrado em silêncio: barrinha verde de novo,
+                    // nenhum anúncio na tela.
+                    return;
+                }
+                save(false);
+            });
+        }).start();
+    }
+
     private void save(boolean draft) {
         if (!draft && ModerationStore.isSuspended(this)) {
             Toast.makeText(this, ModerationStore.suspensionMessage(this), Toast.LENGTH_LONG).show();
@@ -417,10 +479,7 @@ public class PostVideoActivity extends Activity {
         // adequada, sem partes íntimas, pode publicar.
         if (!draft && ModerationStore.containsProhibitedText(
                 title, caption)) {
-            Toast.makeText(this, "Este vídeo viola as regras do "
-                    + "Via Láxia (nudez, sem camisa ou sexualização "
-                    + "de menor) e não pode ser publicado.",
-                    Toast.LENGTH_LONG).show();
+            // Barrado em silêncio, sem anúncio (0.47.37).
             return;
         }
         String effects = effectSummary();
