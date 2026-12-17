@@ -845,8 +845,42 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        pauseCurrentVideo();
+        // 0.47.43: saiu/minimizou o Via Láxia, a reprodução para
+        // de verdade — nada de vídeo ou áudio tocando fora.
+        pauseAllPlayback();
         Presence.setOffline();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        pauseAllPlayback();
+    }
+
+    // Para TODOS os tocadores: o da tela, os pré-carregados do
+    // pool, o reserva e o tocador local. Ao voltar, o onResume
+    // redesenha a seção e o vídeo retoma limpo.
+    private void pauseAllPlayback() {
+        pauseCurrentVideo();
+        for (WebView webView : youtubePool.values()) {
+            try {
+                webView.evaluateJavascript(
+                        "var v=document.querySelector('video');"
+                        + "if(v){v.pause();v.muted=true;}", null);
+                webView.onPause();
+            } catch (Exception ignored) {
+            }
+        }
+        if (spareYoutubeWebView != null) {
+            try { spareYoutubeWebView.onPause(); }
+            catch (Exception ignored) { }
+        }
+        if (localPlayer != null) {
+            try {
+                if (localPlayer.isPlaying()) localPlayer.pause();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     /**
