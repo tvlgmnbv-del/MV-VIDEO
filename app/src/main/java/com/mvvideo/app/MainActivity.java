@@ -9730,10 +9730,14 @@ public class MainActivity extends Activity {
         java.util.Set<String> present = new HashSet<>();
         for (VideoStore.VideoItem v : officialVideos) {
             present.add(v.id);
+            present.add(feedVideoKey(v));
         }
         int added = 0;
         for (VideoStore.VideoItem v : videos) {
-            if (!present.add(v.id)) continue;
+            if (present.contains(v.id)
+                    || present.contains(feedVideoKey(v))) continue;
+            present.add(v.id);
+            present.add(feedVideoKey(v));
             if (v.filePending || v.durationSeconds > 60) continue;
             if (!RemoteVideos.isPlayableFeedUri(v.uri)) continue;
             if (isBrokenFeedVideo(v)) continue;
@@ -9764,6 +9768,23 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         top.addView(topName);
         content.addView(top);
+
+        // 0.47.67 (Marco): capa do Via Laxia no topo da conta
+        // oficial, sem contagem de seguidor.
+        Bitmap coverIcon = CoverImage.bitmap(this);
+        if (coverIcon != null) {
+            ImageView cover = new ImageView(this);
+            cover.setImageBitmap(coverIcon);
+            cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            cover.setContentDescription("Capa do Via Láxia");
+            LinearLayout.LayoutParams coverParams =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(180));
+            coverParams.setMargins(0, dp(4), 0, 0);
+            cover.setLayoutParams(coverParams);
+            content.addView(cover);
+        }
 
         // 0.47.30 (pedido do Marco): perfil igual ao de qualquer
         // usuário — foto do aplicativo redonda no centro, nome
@@ -9840,13 +9861,19 @@ public class MainActivity extends Activity {
                     officialLoading = false;
                     java.util.LinkedHashMap<String, VideoStore.VideoItem>
                             merged = new java.util.LinkedHashMap<>();
+                    java.util.Set<String> officialKeys =
+                            new HashSet<>();
                     if (loaded != null) {
                         for (VideoStore.VideoItem v : loaded) {
-                            merged.put(v.id, v);
+                            if (officialKeys.add(feedVideoKey(v))) {
+                                merged.put(v.id, v);
+                            }
                         }
                     }
                     for (VideoStore.VideoItem v : remoteVideos) {
-                        if (!merged.containsKey(v.id)) {
+                        if (!merged.containsKey(v.id)
+                                && officialKeys.add(
+                                        feedVideoKey(v))) {
                             merged.put(v.id, v);
                         }
                     }
@@ -9889,25 +9916,8 @@ public class MainActivity extends Activity {
             return;
         }
 
-        java.util.Set<String> authors = new HashSet<>();
-        long likes = 0;
-        for (VideoStore.VideoItem v : officialVideos) {
-            if (v.ownerName != null && !v.ownerName.isEmpty()) {
-                authors.add(v.ownerName);
-            }
-            likes += v.baseLikes;
-        }
-        LinearLayout stats = new LinearLayout(this);
-        stats.setOrientation(LinearLayout.HORIZONTAL);
-        stats.setPadding(0, dp(10), 0, dp(4));
-        stats.addView(profileStat(
-                formatCount(officialVideos.size()), "Vídeos"));
-        stats.addView(profileStat(
-                formatCount(authors.size()), "Criadores"));
-        stats.addView(profileStat(
-                formatCount((int) Math.min(Integer.MAX_VALUE, likes)),
-                "Curtidas"));
-        content.addView(stats);
+        // 0.47.67 (Marco): sem mostrar seguidor nem contagem
+        // na conta oficial. So o botao Seguir, para quem quiser.
 
         // Botões iguais aos de um perfil comum: Seguir (guardado
         // no aparelho) e Compartilhar perfil. Sem Editar perfil:
@@ -9936,12 +9946,6 @@ public class MainActivity extends Activity {
             showOfficialProfile();
         });
         buttons.addView(follow);
-        Button shareOfficial = profileButton("Compartilhar perfil");
-        shareOfficial.setOnClickListener(v -> shareProfile(
-                "Via Láxia", "@vialaxia.oficial",
-                "Conta oficial do Via Láxia — aqui você brilha e tem "
-                        + "toda a atenção do mundo ✨"));
-        buttons.addView(shareOfficial);
         content.addView(buttons);
 
         // 0.47.37: perfil só dela — uma aba só, Publicações,
@@ -9998,22 +10002,80 @@ public class MainActivity extends Activity {
             }
         }
         officialShown = to;
+        prefetchOfficialThumbnails(to,
+                Math.min(officialVideos.size(), to + 60));
         // 0.47.31: os primeiros vídeos desta página já ficam
         // pré-carregados para o toque tocar em ~0,5-1 s.
         preloadOfficialVideos(from);
         if (officialShown < officialVideos.size()) {
-            Button more = button("Mostrar mais vídeos ("
-                    + officialShown + " de " + officialVideos.size()
-                    + ")", false);
+            Button more = button("Mostrar mais vídeos", false);
             more.setOnClickListener(v -> {
                 content.removeView(more);
                 appendOfficialPage();
             });
             content.addView(more);
         } else if (!officialVideos.isEmpty()) {
-            addText("Você viu todos os " + officialVideos.size()
-                    + " vídeos oficiais ⭐", "#CFCFD8", 15);
+            addText("Você viu todos os vídeos oficiais ⭐",
+                    "#CFCFD8", 15);
         }
+    }
+
+    // Previas da proxima pagina oficial prontas no cache,
+    // fora da tela principal e sem criar players.
+    private void prefetchOfficialThumbnails(int from, int to) {
+        if (from >= to) return;
+        java.util.List<String> urls = new ArrayList<>();
+        for (int i = from; i < to; i++) {
+            VideoStore.VideoItem v = officialVideos.get(i);
+            String url = v.thumbnailUrl != null
+                    && v.thumbnailUrl.startsWith("https://")
+                    ? v.thumbnailUrl : "";
+            if (url.isEmpty() && isYoutubeEmbed(v.uri)) {
+                String id = youtubeEmbedId(v.uri);
+                if (!id.isEmpty()) {
+                    url = "https://i.ytimg.com/vi/" + id
+                            + "/hqdefault.jpg";
+                }
+            }
+            if (!url.isEmpty()) urls.add(url);
+        }
+        if (urls.isEmpty()) return;
+        THUMB_EXECUTOR.execute(() -> {
+            for (String url : urls) {
+                try {
+                    synchronized (thumbCache) {
+                        if (thumbCache.containsKey(url)) continue;
+                    }
+                    java.io.File dir = new java.io.File(
+                            getCacheDir(), "thumbs");
+                    java.io.File file = new java.io.File(dir,
+                            Math.abs(url.hashCode()) + "_grid.jpg");
+                    Bitmap bitmap = null;
+                    if (file.isFile() && file.length() > 0) {
+                        bitmap = android.graphics.BitmapFactory
+                                .decodeFile(file.getAbsolutePath());
+                    }
+                    if (bitmap == null) {
+                        bitmap = downloadBitmap(url);
+                        if (bitmap != null) {
+                            dir.mkdirs();
+                            java.io.FileOutputStream out =
+                                    new java.io.FileOutputStream(file);
+                            bitmap.compress(
+                                    Bitmap.CompressFormat.JPEG, 92, out);
+                            out.close();
+                            pruneThumbDiskCache(dir);
+                        }
+                    }
+                    if (bitmap != null) {
+                        synchronized (thumbCache) {
+                            thumbCache.put(url, bitmap);
+                            trimThumbCacheLocked();
+                        }
+                    }
+                } catch (Exception ignored) { }
+            }
+        });
     }
 
     private FrameLayout officialGridItem(int index) {
@@ -10109,14 +10171,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
-        TextView views = text("▶ " + formatCount(
-                VideoStore.viewCount(this, video)), "#FFFFFF", 15, true);
-        views.setShadowLayer(7, 0, 1, Color.BLACK);
-        views.setPadding(dp(8), dp(6), dp(8), dp(6));
-        frame.addView(views, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.START));
         // Tocar abre em tela cheia igual ao feed: curtir, comentar,
         // compartilhar, baixar e deslizar para o próximo oficial.
         // Voltar retorna ao perfil oficial. Sem edição nem apagar.
