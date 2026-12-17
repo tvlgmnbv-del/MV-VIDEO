@@ -76,6 +76,15 @@ final class PixDiamonds {
     // ainda válido.
     static final long ORDER_VALIDITY_MS = 30L * 60L * 1000L;
 
+    // 0.47.53: depois de copiar, o pagamento fica "em análise"
+    // por 10 minutos — tempo de o Marco ver o Pix cair no Inter
+    // e liberar pelo Apoio. Copiar NÃO prova pagamento.
+    static final long ANALYSIS_MS = 10L * 60L * 1000L;
+
+    static long analysisDeadlineAt(long copiedAt) {
+        return copiedAt > 0 ? copiedAt + ANALYSIS_MS : 0L;
+    }
+
     static void createOrder(String uid, long memberNumber, String userName,
                             int diamonds, String clientOrderId,
                             OrderCallback callback) {
@@ -87,6 +96,10 @@ final class PixDiamonds {
         order.put("diamonds", diamonds);
         order.put("amountReais", amountReais(diamonds));
         order.put("status", "aguardando");
+        // Evento para o Apoio avisar uma vez só: "fulano comprou
+        // Y diamantes por R$ Z — em análise". Não prova Pix pago.
+        order.put("eventType", "compra_diamantes");
+        order.put("analysisStatus", "em_analise");
         order.put("createdAt", now);
         order.put("expiresAt", now + ORDER_VALIDITY_MS);
         // Id determinístico da tentativa: tocar duas vezes, dar

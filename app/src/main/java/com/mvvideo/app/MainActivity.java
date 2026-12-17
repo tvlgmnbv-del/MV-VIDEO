@@ -856,9 +856,12 @@ public class MainActivity extends Activity {
         // a tela branca, código verde de novo ou contagem reiniciada.
         // O ouvinte do pedido continua vivo atrás e avisa uma vez
         // só quando o pagamento confirmar.
+        restorePixAnalysisIfNeeded();
         if ("pix_payment".equals(section) && pixCopied
                 && pixOrderId != null) {
             show("home");
+            Toast.makeText(this, pixAnalysisSummary(),
+                    Toast.LENGTH_LONG).show();
         } else if ("pix_payment".equals(section)) {
             resumePixPaymentScreen();
         } else if ("home".equals(section)) {
@@ -1406,6 +1409,10 @@ public class MainActivity extends Activity {
             // vivo para avisar uma vez quando confirmar, mesmo com
             // a pessoa já de volta nos vídeos.
             stopPixCountdown();
+            if (pixAnalysisCountdown != null) {
+                pixAnalysisCountdown.cancel();
+                pixAnalysisCountdown = null;
+            }
             if (pixPaymentInFlight && !pixCopied) {
                 // Saiu enquanto preparava, sem código na mão:
                 // invalida a tentativa para resposta atrasada não
@@ -10434,6 +10441,14 @@ public class MainActivity extends Activity {
     private boolean pixEmailMissing;
     private boolean pixConfirmedNotified;
     private String pixClientOrderId;
+    // 0.47.53: análise de 10 minutos depois de copiar. O aviso
+    // de fim do prazo roda mesmo com a pessoa nos vídeos; o
+    // ouvinte do pedido continua e confirma antes se o Marco
+    // liberar pelo Apoio.
+    private android.os.CountDownTimer pixAnalysisCountdown;
+    private Runnable pixAnalysisDeadlineRunnable;
+    private boolean pixAnalysisDeadlineNotified;
+    private boolean pixAnalysisRestored;
 
     private void addPixDiamondPacks(final String myUid) {
         // 0.47.47: tela branca "Recarregar diamantes" (amostra das
@@ -10451,6 +10466,13 @@ public class MainActivity extends Activity {
                 + "código Pix e pague em até 4 minutos. Pagamento "
                 + "confirmado, os diamantes entram na sua carteira.",
                 "#555555", 15, false));
+        if (pixCopied && pixOrderId != null
+                && !pixConfirmedNotified) {
+            TextView analysis = text(pixAnalysisSummary(),
+                    "#1565C0", 17, true);
+            analysis.setPadding(0, dp(8), 0, dp(8));
+            card.addView(analysis);
+        }
         final java.util.List<Button> packButtons = new ArrayList<>();
         LinearLayout row = null;
         for (int i = 0; i < PixDiamonds.PACK_DIAMONDS.length; i++) {
@@ -10548,6 +10570,8 @@ public class MainActivity extends Activity {
         pixVisualDeadlineAt = 0L;
         pixServerExpiresAt = 0L;
         pixConfirmedNotified = false;
+        pixAnalysisDeadlineNotified = false;
+        stopPixAnalysisTimers();
         pixUid = myUid;
         pixOrderId = null; pixOrderDiamonds = diamonds;
         pixOrderKey = null; pixOrderName = null; pixOrderCity = null;
@@ -10816,6 +10840,7 @@ public class MainActivity extends Activity {
 
     private void stopPixPaymentWatch() {
         stopPixCountdown();
+        stopPixAnalysisTimers();
         if (pixOrderListener != null) {
             pixOrderListener.remove();
             pixOrderListener = null;
@@ -10843,6 +10868,8 @@ public class MainActivity extends Activity {
                     pixConfirmedNotified = true;
                     pixCopied = false;
                     stopPixCountdown();
+                    stopPixAnalysisTimers();
+                    clearPixAnalysisPrefs();
                     Toast.makeText(this, "✅ Pagamento confirmado! +"
                             + diamonds + " 💎 na sua conta!",
                             Toast.LENGTH_LONG).show();
@@ -11030,9 +11057,11 @@ public class MainActivity extends Activity {
                 "#B00020", 17, true);
         card.addView(timerView);
         final TextView statusView = text(
-                "Aguardando pagamento… assim que for confirmado, "
-                + "os diamantes entram na sua conta.",
-                "#333333", 16, false);
+                pixCopied ? pixAnalysisSummary()
+                        : "Aguardando pagamento… depois de copiar e "
+                        + "pagar no banco, fica em análise e daqui "
+                        + "a 10 minutos damos um retorno.",
+                pixCopied ? "#1565C0" : "#333333", 16, pixCopied);
         card.addView(statusView);
         Button copy = button("Copiar código Pix", true);
         card.addView(copy);
@@ -11045,6 +11074,7 @@ public class MainActivity extends Activity {
 
         if (pixCopied && pixVisualDeadlineAt > 0) {
             startPixVisualCountdown(timerView);
+            startPixAnalysisCountdown(statusView);
         }
 
         View.OnClickListener copyCode = v -> {
@@ -11058,7 +11088,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Código Pix copiado! "
                     + "Cole no banco e pague em até 4 minutos.",
                     Toast.LENGTH_LONG).show();
-            markPixCopied(orderId, "code", timerView);
+            markPixCopied(orderId, "code", timerView, statusView);
         };
         qr.setOnClickListener(copyCode);
         codeView.setOnClickListener(copyCode);
@@ -11076,7 +11106,7 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Chave Pix copiada! "
                         + "Cole no banco e pague em até 4 minutos.",
                         Toast.LENGTH_LONG).show();
-                markPixCopied(orderId, "key", timerView);
+                markPixCopied(orderId, "key", timerView, statusView);
             });
         }
         startPixOrderWatcher(orderId, diamonds);
@@ -11116,16 +11146,141 @@ public class MainActivity extends Activity {
     }
 
     private void markPixCopied(String orderId, String what,
-                               TextView timerView) {
+                               TextView timerView,
+                               TextView statusView) {
         if (!pixCopied) {
             pixCopied = true;
             pixCopiedAt = System.currentTimeMillis();
             pixVisualDeadlineAt = pixCopiedAt + 4L * 60L * 1000L;
-            // Grava só copiedAt; validade real (30 min) fica.
+            pixAnalysisDeadlineNotified = false;
+            // Grava só copiedAt; validade real (30 min) fica. O
+            // Apoio deriva o prazo de análise de copiedAt + 10 min.
             PixDiamonds.markCopied(orderId);
+            savePixAnalysisPrefs(orderId);
             startPixVisualCountdown(timerView);
+            startPixAnalysisCountdown(statusView);
+            schedulePixAnalysisDeadlineNotice();
         }
         pixCopiedWhat = what;
+        if (statusView != null) {
+            statusView.setText(pixAnalysisSummary());
+            statusView.setTextColor(Color.rgb(21, 101, 192));
+            statusView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        }
+    }
+
+    private String pixAnalysisSummary() {
+        long deadline = PixDiamonds.analysisDeadlineAt(pixCopiedAt);
+        long remaining = deadline - System.currentTimeMillis();
+        if (remaining <= 0) {
+            return "🔎 Pagamento em análise. Os 10 minutos "
+                    + "passaram e ainda não houve confirmação. "
+                    + "Se você já pagou, fale com o suporte ao "
+                    + "cliente pelo fone de ouvido; não pague de novo.";
+        }
+        long seconds = (remaining + 999L) / 1000L;
+        return String.format(Locale.ROOT,
+                "🔎 Pagamento em análise. Daqui a 10 minutos "
+                + "damos um retorno. Tempo de análise: %d:%02d. "
+                + "Você pode voltar aos vídeos; se confirmar "
+                + "antes, os diamantes entram na sua carteira.",
+                seconds / 60L, seconds % 60L);
+    }
+
+    private void startPixAnalysisCountdown(final TextView statusView) {
+        if (pixAnalysisCountdown != null) {
+            pixAnalysisCountdown.cancel();
+            pixAnalysisCountdown = null;
+        }
+        long remaining = PixDiamonds.analysisDeadlineAt(pixCopiedAt)
+                - System.currentTimeMillis();
+        if (statusView == null) return;
+        statusView.setText(pixAnalysisSummary());
+        if (remaining <= 0) return;
+        pixAnalysisCountdown = new android.os.CountDownTimer(
+                remaining, 1000L) {
+            @Override public void onTick(long millisLeft) {
+                statusView.setText(pixAnalysisSummary());
+            }
+            @Override public void onFinish() {
+                statusView.setText(pixAnalysisSummary());
+            }
+        }.start();
+    }
+
+    private void stopPixAnalysisTimers() {
+        if (pixAnalysisCountdown != null) {
+            pixAnalysisCountdown.cancel();
+            pixAnalysisCountdown = null;
+        }
+        if (pixAnalysisDeadlineRunnable != null) {
+            handler.removeCallbacks(pixAnalysisDeadlineRunnable);
+            pixAnalysisDeadlineRunnable = null;
+        }
+    }
+
+    private void schedulePixAnalysisDeadlineNotice() {
+        if (pixAnalysisDeadlineRunnable != null) {
+            handler.removeCallbacks(pixAnalysisDeadlineRunnable);
+        }
+        long remaining = PixDiamonds.analysisDeadlineAt(pixCopiedAt)
+                - System.currentTimeMillis();
+        pixAnalysisDeadlineRunnable = () -> {
+            if (pixConfirmedNotified || pixAnalysisDeadlineNotified
+                    || pixOrderId == null) return;
+            pixAnalysisDeadlineNotified = true;
+            VideoStore.prefs(this).edit()
+                    .putBoolean("pix_analysis_deadline_notified", true)
+                    .apply();
+            Toast.makeText(this, pixAnalysisSummary(),
+                    Toast.LENGTH_LONG).show();
+        };
+        handler.postDelayed(pixAnalysisDeadlineRunnable,
+                Math.max(0L, remaining));
+    }
+
+    private void savePixAnalysisPrefs(String orderId) {
+        VideoStore.prefs(this).edit()
+                .putString("pix_analysis_order_id", orderId)
+                .putInt("pix_analysis_diamonds", pixOrderDiamonds)
+                .putLong("pix_analysis_copied_at", pixCopiedAt)
+                .putBoolean("pix_analysis_deadline_notified", false)
+                .apply();
+    }
+
+    private void clearPixAnalysisPrefs() {
+        VideoStore.prefs(this).edit()
+                .remove("pix_analysis_order_id")
+                .remove("pix_analysis_diamonds")
+                .remove("pix_analysis_copied_at")
+                .remove("pix_analysis_deadline_notified")
+                .apply();
+    }
+
+    // Fechou e reabriu dentro da análise: retoma ouvinte e prazo
+    // do mesmo pedido, sem criar outro nem prender nos vídeos.
+    private void restorePixAnalysisIfNeeded() {
+        if (pixAnalysisRestored || pixOrderId != null) return;
+        pixAnalysisRestored = true;
+        SharedPreferences prefs = VideoStore.prefs(this);
+        String orderId = prefs.getString("pix_analysis_order_id", "");
+        long copiedAt = prefs.getLong("pix_analysis_copied_at", 0L);
+        if (orderId.isEmpty() || copiedAt <= 0) return;
+        // Pedido velho demais (validade real de 30 min): limpa.
+        if (System.currentTimeMillis() - copiedAt
+                > PixDiamonds.ORDER_VALIDITY_MS) {
+            clearPixAnalysisPrefs();
+            return;
+        }
+        pixOrderId = orderId;
+        pixOrderDiamonds = prefs.getInt("pix_analysis_diamonds", 0);
+        pixCopied = true;
+        pixCopiedAt = copiedAt;
+        pixVisualDeadlineAt = copiedAt + 4L * 60L * 1000L;
+        pixAnalysisDeadlineNotified = prefs.getBoolean(
+                "pix_analysis_deadline_notified", false);
+        startPixOrderWatcher(orderId, pixOrderDiamonds);
+        schedulePixAnalysisDeadlineNotice();
     }
 
     private void startPixVisualCountdown(final TextView timerView) {
