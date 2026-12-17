@@ -6170,8 +6170,12 @@ public class MainActivity extends Activity {
         }
         idBox.addView(nameRow);
         long memberNumber = prefs.getLong("profile_member_number", 0);
-        TextView handleView = text(username
-                        + (memberNumber > 0 ? "  ·  nº " + memberNumber : ""),
+        // 0.47.42: embaixo do nome completo, a numeração do
+        // usuário no lugar do arroba: "nº 7 · meunome".
+        TextView handleView = text(memberNumber > 0
+                        ? "nº " + memberNumber + "  ·  "
+                                + username.replace("@", "")
+                        : username,
                 "#CFCFD8", 16, false);
         handleView.setPadding(0, dp(2), 0, 0);
         idBox.addView(handleView);
@@ -6599,7 +6603,7 @@ public class MainActivity extends Activity {
         officialLabel.setGravity(Gravity.CENTER);
         officialLabel.setPadding(0, dp(2), 0, 0);
         header.addView(officialLabel);
-        TextView handle = text("@vialaxia.oficial  ·  nº 0", "#CFCFD8", 16, false);
+        TextView handle = text("nº 0  ·  vialaxia.oficial", "#CFCFD8", 16, false);
         handle.setGravity(Gravity.CENTER);
         handle.setPadding(0, dp(2), 0, 0);
         header.addView(handle);
@@ -7224,9 +7228,10 @@ public class MainActivity extends Activity {
         idBox.addView(nameRow);
         // 0.47.35: número único visível junto ao @, para qualquer
         // pessoa informar numa denúncia ("qual é o número dele?").
-        TextView usernameView = text("@" + profile.username
-                        + (profile.memberNumber > 0
-                                ? "  ·  nº " + profile.memberNumber : "")
+        TextView usernameView = text((profile.memberNumber > 0
+                                ? "nº " + profile.memberNumber + "  ·  "
+                                        + profile.username
+                                : "@" + profile.username)
                         + (mine ? "  ·  sua conta" : ""),
                 "#CFCFD8", 16, false);
         usernameView.setPadding(0, dp(2), 0, 0);
