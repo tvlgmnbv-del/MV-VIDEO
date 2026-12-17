@@ -589,7 +589,7 @@ service cloud.firestore {
                 && request.resource.data.get('uid', '') == request.auth.uid
                 && request.resource.data.diff(resource.data).affectedKeys()
                     .hasOnly(['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt'])));
-      allow delete: if false;
+      allow delete: if isSupportAdmin();
       match /messages/{msgId} {
         allow read: if signedIn()
           && (isSupportAdmin() || chatId == request.auth.uid);
@@ -602,6 +602,8 @@ service cloud.firestore {
         allow update, delete: if false;
       }
     }
+    // 0.47.34: atendimento remoto consentido — imagem/voz/guia da
+    // sessão vivem neste documento; só o dono e o admin leem/gravam.
     match /support_sessions/{sessionId} {
       allow read: if signedIn()
         && (isSupportAdmin() || sessionId == request.auth.uid
@@ -613,9 +615,15 @@ service cloud.firestore {
                 && request.auth.uid == request.resource.data.uid))
         && (resource == null
             ? request.resource.data.keys().hasOnly(
-                ['uid', 'userName', 'status', 'consent', 'streamUrl', 'createdAt'])
+                ['uid', 'userName', 'status', 'consent', 'streamUrl', 'createdAt',
+                'mode', 'frame', 'audio', 'seq', 'adminAudio', 'adminSeq',
+                'guideX', 'guideY', 'guideSeq', 'guideText',
+                'suggestName', 'suggestUser', 'suggestEmail', 'suggestSeq', 'updatedAt'])
             : request.resource.data.diff(resource.data).affectedKeys()
-                .hasOnly(['uid', 'userName', 'status', 'consent', 'streamUrl', 'createdAt']))
+                .hasOnly(['uid', 'userName', 'status', 'consent', 'streamUrl', 'createdAt',
+                'mode', 'frame', 'audio', 'seq', 'adminAudio', 'adminSeq',
+                'guideX', 'guideY', 'guideSeq', 'guideText',
+                'suggestName', 'suggestUser', 'suggestEmail', 'suggestSeq', 'updatedAt']))
         && request.resource.data.status in ['requested', 'sharing', 'ended']
         && request.resource.data.consent in ['yes', 'no'];
       allow delete: if false;

@@ -17,6 +17,12 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 0.47.20: tarefa em segundo plano que deixa o feed pronto. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 0.47.34: atendimento remoto consentido (tela/câmera/voz). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -126,6 +132,15 @@
             android:screenOrientation="portrait" />
         <!-- 0.47.20: mesmo fora do aplicativo, atualiza em segundo
              plano o cache do feed e as miniaturas dos próximos vídeos. -->
+        <activity
+            android:name=".RemoteSupportActivity"
+            android:exported="false"
+            android:label="Ajuda por vídeo/tela"
+            android:screenOrientation="portrait" />
+        <service
+            android:name=".RemoteSupportService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone|camera" />
         <service
             android:name=".FeedPreloadJobService"
             android:exported="true"

@@ -4342,17 +4342,19 @@ public class MainActivity extends Activity {
             if (imm != null) imm.showSoftInput(messageInput, InputMethodManager.SHOW_IMPLICIT);
         } catch (Exception ignored) {}
 
-        creatorCard("🖥️ Ajuda com a tela",
-                "Se o Marco precisar ver sua tela para ajudar (ex.: erro de "
-                + "login), toque em pedir ajuda. Você confirma na hora — e "
-                + "pode parar quando quiser. A autorização só vale dentro do "
-                + "Via Láxia, só nesta sessão.");
-        Button help = button("Pedir ajuda com a tela", false);
-        help.setOnClickListener(v -> requestScreenHelp(myUid));
+        creatorCard("📹 Ajuda por vídeo/tela",
+                "Se você não sabe onde tocar ou onde colocar o nome, o "
+                + "Marco pode ver sua tela ou sua câmera e conversar por "
+                + "voz, mostrando onde tocar. Só começa se você liberar "
+                + "na hora, só nesta sessão, e você pode parar quando "
+                + "quiser. Ele não controla seu celular.");
+        Button help = button("📹 Pedir ajuda por vídeo/tela", false);
+        help.setOnClickListener(v -> {
+            Intent intent = new Intent(this, RemoteSupportActivity.class);
+            intent.putExtra("uid", myUid);
+            startActivity(intent);
+        });
         content.addView(help);
-        Button stop = button("Parar ajuda com a tela", false);
-        stop.setOnClickListener(v -> endScreenHelp(myUid));
-        content.addView(stop);
     }
 
     private void sendSupportChatMessage(String uid, String message,
