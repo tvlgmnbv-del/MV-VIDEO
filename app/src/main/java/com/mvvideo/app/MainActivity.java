@@ -227,6 +227,10 @@ public class MainActivity extends Activity {
     private String profileTab = "videos";
     // 0.47.28: perfil oficial Via Láxia (somente leitura).
     private List<VideoStore.VideoItem> officialVideos = new ArrayList<>();
+    // 0.47.37: perfil oficial é um perfil só dela, separado do
+    // perfil do usuário — voltar retorna para onde a pessoa
+    // estava (busca/feed ou perfil), sem misturar as contas.
+    private String officialReturn = "home";
     private int officialShown = 0;
     private boolean officialLoading = false;
     private String selectedProfileOwner = "";
@@ -767,7 +771,7 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (profileFeedMode && "home".equals(section)) show(profileFeedReturn);
-        else if ("official_profile".equals(section)) show("profile");
+        else if ("official_profile".equals(section)) show(officialReturn);
         else if ("conversation".equals(section)) show(conversationReturn);
         else if ("public_profile".equals(section) || "remote_profile".equals(section)) show(selectedProfileReturn);
         else if (isSettingsSubpage(section)) show("settings");
@@ -1582,6 +1586,7 @@ public class MainActivity extends Activity {
                 || normalized.equals("via laxia oficial")
                 || normalized.equals("conta oficial via laxia")) {
             pauseCurrentVideo();
+            officialReturn = "home";
             show("official_profile");
             return;
         }
@@ -6025,10 +6030,15 @@ public class MainActivity extends Activity {
         buttons.addView(share);
         content.addView(buttons);
 
-        // 0.47.28: entrada óbvia para o perfil oficial (somente
-        // leitura), logo abaixo dos botões do próprio perfil.
-        Button official = button("⭐ Perfil oficial Via Láxia", true);
-        official.setOnClickListener(v -> show("official_profile"));
+        // 0.47.28/0.47.37: entrada para o perfil oficial, que é
+        // um perfil só dela, separado deste perfil do usuário.
+        Button official = button(
+                "⭐ Abrir perfil oficial Via Láxia (conta separada)",
+                true);
+        official.setOnClickListener(v -> {
+            officialReturn = "profile";
+            show("official_profile");
+        });
         content.addView(official);
 
         // Abas estilo Kwai: Publicações / Privado / Curtidos / Salvos.
@@ -6349,7 +6359,7 @@ public class MainActivity extends Activity {
         TextView back = text("‹", "#FFFFFF", 40, true);
         back.setGravity(Gravity.CENTER);
         back.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(52)));
-        back.setOnClickListener(v -> show("profile"));
+        back.setOnClickListener(v -> show(officialReturn));
         top.addView(back);
         TextView topName = text("Via Láxia ✓", "#FFFFFF", 24, true);
         topName.setLayoutParams(new LinearLayout.LayoutParams(
@@ -6386,12 +6396,13 @@ public class MainActivity extends Activity {
         officialLabel.setGravity(Gravity.CENTER);
         officialLabel.setPadding(0, dp(2), 0, 0);
         header.addView(officialLabel);
-        TextView handle = text("@vialaxia.oficial", "#CFCFD8", 16, false);
+        TextView handle = text("@vialaxia.oficial  ·  nº 0", "#CFCFD8", 16, false);
         handle.setGravity(Gravity.CENTER);
         handle.setPadding(0, dp(2), 0, 0);
         header.addView(handle);
-        TextView bio = text("Aqui você brilha e tem toda a atenção "
-                + "do mundo ✨ Todos os vídeos publicados no aplicativo, "
+        TextView bio = text("Perfil oficial e separado do Via Láxia ⭐ "
+                + "Aqui você brilha e tem toda a atenção do mundo ✨ "
+                + "Todos os vídeos publicados no aplicativo, "
                 + "para todo mundo assistir, curtir, comentar e baixar.",
                 "#FFFFFF", 16, false);
         bio.setGravity(Gravity.CENTER);
@@ -6435,6 +6446,11 @@ public class MainActivity extends Activity {
                                 MainActivity.this, v.ownerName)) {
                             continue;
                         }
+                        // 0.47.37: nada do perfil do usuário vaza
+                        // para o perfil dela — rascunho/privado do
+                        // aparelho fica fora da grade oficial.
+                        if (v.draft || VideoStore.isPrivate(
+                                MainActivity.this, v.id)) continue;
                         officialVideos.add(v);
                     }
                     if ("official_profile".equals(section)) {
@@ -6486,8 +6502,9 @@ public class MainActivity extends Activity {
         follow.setOnClickListener(v -> {
             boolean next = !VideoStore.isFollowing(
                     this, "@vialaxia.oficial");
+            // Só a conta oficial dela; não marca nenhum outro
+            // autor/perfil como seguido junto.
             VideoStore.setFollowing(this, "@vialaxia.oficial", next);
-            VideoStore.setFollowing(this, "Via Láxia", next);
             Toast.makeText(this, next
                     ? "Você está seguindo a conta oficial do Via Láxia ⭐"
                     : "Você deixou de seguir a conta oficial.",
@@ -6504,40 +6521,28 @@ public class MainActivity extends Activity {
         buttons.addView(shareOfficial);
         content.addView(buttons);
 
-        // Abas iguais às do perfil comum; na conta oficial tudo é
-        // público, então Publicações mostra todos os vídeos e as
-        // outras abas explicam sem esconder nada.
+        // 0.47.37: perfil só dela — uma aba só, Publicações,
+        // com todos os vídeos na grade dela. Sem Privado,
+        // Curtidos nem Salvos, que são abas do perfil do usuário
+        // e misturavam as duas contas.
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setPadding(0, dp(12), 0, dp(2));
-        String[] tabLabels = {"▦ Publicações", "🔒 Privado",
-                "♡ Curtidos", "🔖 Salvos"};
-        for (int i = 0; i < tabLabels.length; i++) {
-            LinearLayout tabBox = new LinearLayout(this);
-            tabBox.setOrientation(LinearLayout.VERTICAL);
-            tabBox.setGravity(Gravity.CENTER);
-            tabBox.setLayoutParams(new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            TextView tabLabel = text(tabLabels[i],
-                    i == 0 ? "#FFFFFF" : "#8E8E99", 16, i == 0);
-            tabLabel.setGravity(Gravity.CENTER);
-            tabLabel.setPadding(0, dp(10), 0, dp(8));
-            tabBox.addView(tabLabel);
-            View underline = new View(this);
-            underline.setBackgroundColor(i == 0
-                    ? Color.parseColor("#FF5722") : Color.TRANSPARENT);
-            underline.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
-            tabBox.addView(underline);
-            if (i > 0) {
-                final String label = tabLabels[i];
-                tabBox.setOnClickListener(v -> Toast.makeText(this,
-                        label + ": na conta oficial todos os vídeos são "
-                                + "públicos e ficam em Publicações ⭐",
-                        Toast.LENGTH_SHORT).show());
-            }
-            tabs.addView(tabBox);
-        }
+        LinearLayout tabBox = new LinearLayout(this);
+        tabBox.setOrientation(LinearLayout.VERTICAL);
+        tabBox.setGravity(Gravity.CENTER);
+        tabBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView tabLabel = text("▦ Publicações", "#FFFFFF", 16, true);
+        tabLabel.setGravity(Gravity.CENTER);
+        tabLabel.setPadding(0, dp(10), 0, dp(8));
+        tabBox.addView(tabLabel);
+        View underline = new View(this);
+        underline.setBackgroundColor(Color.parseColor("#FF5722"));
+        underline.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
+        tabBox.addView(underline);
+        tabs.addView(tabBox);
         content.addView(tabs);
 
         addSectionTitle("Todos os vídeos publicados");
