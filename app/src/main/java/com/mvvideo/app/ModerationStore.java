@@ -272,7 +272,8 @@ final class ModerationStore {
             "sem camisa", "torax", "partes intimas",
             "pornografia", "porno", "striptease", "strip tease",
             "pedofilia", "abuso infantil", "sexualizacao de menor",
-            "menor sexualizada", "menor sexualizado",
+            "menor sexualizada", "menor sexualizado", "gesto sexual",
+            "objeto sexual", "regioes intimas", "genital",
             "crianca sexualizada", "crianca sexualizado"
     };
 
@@ -337,6 +338,25 @@ final class ModerationStore {
      * na busca: removido/bloqueado pela moderação, denunciado por
      * este usuário, ou com termo proibido no título/descrição.
      */
+    // 0.47.36: bloqueio PERMANENTE só da live nesta conta
+    // (menor detectado no teste facial ou gesto/objeto sexual /
+    // partes íntimas durante a live). O resto da conta continua
+    // normal; conta em si só cai nas regras gerais de denúncia.
+    static boolean isLiveBlocked(Context context) {
+        return VideoStore.prefs(context).getBoolean("live_blocked_permanent", false);
+    }
+
+    static void blockLivePermanently(Context context, String reason) {
+        VideoStore.prefs(context).edit()
+                .putBoolean("live_blocked_permanent", true)
+                .putString("live_blocked_reason", reason == null ? "" : reason)
+                .putLong("live_blocked_at", System.currentTimeMillis())
+                .apply();
+        VideoStore.addNotification(context,
+                "Live bloqueada permanentemente nesta conta: " + reason
+                        + ". O resto da sua conta continua normal.");
+    }
+
     static boolean shouldHideVideo(Context context, String videoId,
                                    String status, String title,
                                    String caption) {

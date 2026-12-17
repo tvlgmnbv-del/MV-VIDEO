@@ -517,6 +517,22 @@ service cloud.firestore {
     // leitura e escrita SÓ do servidor/serviço facial (Admin SDK).
     // O aplicativo nunca lê nem escreve aqui, e nenhuma foto em texto
     // aberto é aceita do cliente.
+    // 0.47.36: bloqueio permanente SÓ da live nesta conta (menor
+    // detectado no teste facial ou gesto/objeto sexual/partes
+    // íntimas durante a live). O resto da conta continua normal.
+    // O dono registra o próprio bloqueio; ninguém apaga nem altera.
+    match /liveBlocks/{uid} {
+      allow read: if signedIn()
+        && (request.auth.uid == uid || isSupportAdmin());
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(
+            ['uid', 'liveBlocked', 'reason', 'createdAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.liveBlocked == true;
+      allow update, delete: if false;
+    }
+
     match /faceReferences/{uid} {
       allow read, write: if false;
     }

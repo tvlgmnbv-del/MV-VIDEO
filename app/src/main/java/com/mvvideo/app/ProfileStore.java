@@ -131,18 +131,18 @@ final class ProfileStore {
     // Requisitos da live (0.47.19): 250 seguidores e nenhuma denúncia.
     // Curtidas não são mais requisito.
     static boolean canGoLive(int followers, int likes, int reportsAgainst) {
-        return followers >= LIVE_MIN_FOLLOWERS && reportsAgainst <= 0;
+        return true; // 0.47.36: live livre, sem seguidores/denúncias; só teste facial de maioridade.
     }
 
     static boolean canGoLive(int followers) {
-        return followers >= LIVE_MIN_FOLLOWERS;
+        return true; // 0.47.36: live livre.
     }
 
     static String liveRequirementsText(int followers, int likes,
                                        int reportsAgainst) {
         return canGoLive(followers, likes, reportsAgainst)
-                ? "Live aprovada! 🎉"
-                : "Live ainda não aprovada.";
+                ? "Live livre: faça o teste facial de maioridade para começar."
+                : "Live livre: faça o teste facial de maioridade para começar.";
     }
 
     static int followersMissingForLive(int followers) {

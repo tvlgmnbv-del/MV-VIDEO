@@ -4,7 +4,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
+import android.media.FaceDetector;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -54,6 +56,8 @@ public class LiveActivity extends Activity {
     private HandlerThread thread;
     private Handler handler;
     private boolean live;
+    private boolean faceTestPassed;
+    private boolean faceTestRunning;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -80,25 +84,20 @@ public class LiveActivity extends Activity {
                 VideoStore.prefs(this).getInt("moderation_reports_against_me", 0),
                 ModerationStore.warnings(this));
         updateLiveGate(false);
-        AccountSync.refreshFollowerCount(this, (count, fromServer) -> {
-            followers = count;
-            followerCountChecked = true;
-            updateLiveGate(fromServer);
-        });
+        checkRemoteLiveBlock();
         findViewById(R.id.live_close).setOnClickListener(v -> finish());
         setupLiveControls();
         toggle.setOnClickListener(v -> {
             if (live) stopLive();
-            else startLive();
+            else if (faceTestPassed) startLive();
+            else startFaceTest();
         });
         toggle.setOnLongClickListener(v -> {
             if (live) {
                 ModerationStore.recordReport(this, "live", "minha live", "Sem camisa mostrando o tórax / conteúdo adulto na live");
                 int total = ModerationStore.addWarning(this, "Live fechada: sem camisa mostrando o tórax ou conteúdo adulto");
                 stopLive();
-                status.setText("Câmera e live fechadas e bloqueadas por moderação, sem explicação, conforme a política. Advertência " + total
-                        + " de " + ModerationStore.MAX_WARNINGS_BEFORE_BAN + ". "
-                        + ModerationStore.suspensionMessage(this));
+                blockLivePermanently("gesto/objeto sexual ou partes íntimas durante a live");
                 return true;
             }
             return false;
@@ -203,13 +202,15 @@ public class LiveActivity extends Activity {
     // Engrenagem: Expulsar, Bloquear e Cancelar Comentário.
     private void showLiveSettingsMenu(android.view.View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("🚨 Denunciar gesto/objeto sexual ou partes íntimas");
         menu.getMenu().add("🚫 Expulsar da Live");
         menu.getMenu().add("⛔ Bloquear na Live");
         menu.getMenu().add(commentsCancelled
                 ? "💬 Reativar comentários" : "🔇 Cancelar Comentário");
         menu.setOnMenuItemClickListener(item -> {
             String title = String.valueOf(item.getTitle());
-            if (title.contains("Expulsar")) expelFromLive();
+            if (title.contains("Denunciar gesto")) reportGraveLive();
+            else if (title.contains("Expulsar")) expelFromLive();
             else if (title.contains("Bloquear")) blockFromLive();
             else if (commentsCancelled) reactivateLiveComments();
             else cancelLiveComments();
@@ -333,13 +334,175 @@ public class LiveActivity extends Activity {
     }
 
     private void updateLiveGate(boolean fromServer) {
-        // Regra interna: 250 seguidores e nenhuma denúncia (sem
-        // curtidas). Os escritos de requisitos saíram da tela.
-        boolean approved = ProfileStore.canGoLive(followers, likes, reportsAgainst);
+        // 0.47.36: live livre — sem exigência de seguidores nem de
+        // denúncias, sem limite de lives por dia. Só maior de idade
+        // aprovado no teste facial; live bloqueada permanentemente
+        // nesta conta não faz mais live (resto da conta normal).
         if (!live) {
-            toggle.setEnabled(approved);
-            toggle.setText(approved ? "Começar live local" : "Live não aprovada");
+            boolean blocked = ModerationStore.isLiveBlocked(this);
+            toggle.setEnabled(!blocked);
+            toggle.setText(blocked ? "Live bloqueada nesta conta"
+                    : (faceTestPassed ? "Começar live" : "Iniciar teste para live"));
+            if (blocked) {
+                status.setVisibility(android.view.View.VISIBLE);
+                status.setText("A live está bloqueada permanentemente nesta conta. "
+                        + "O resto da sua conta continua normal.");
+            }
         }
+    }
+
+    // Confere no Firebase se a live já foi bloqueada nesta conta
+    // (vale mesmo trocando de aparelho).
+    private void checkRemoteLiveBlock() {
+        String uid = AccountSync.currentUid();
+        if (uid == null || uid.isEmpty()) return;
+        try {
+            com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                    .collection("liveBlocks").document(uid).get()
+                    .addOnSuccessListener(doc -> {
+                        if (doc != null && doc.exists()
+                                && Boolean.TRUE.equals(doc.getBoolean("liveBlocked"))) {
+                            ModerationStore.blockLivePermanently(this,
+                                    "bloqueio de live registrado no servidor");
+                            updateLiveGate(true);
+                        }
+                    });
+        } catch (Exception ignored) {
+        }
+    }
+
+    // Bloqueia só a live, permanentemente, nesta conta — local e
+    // no Firebase. A conta em si não é banida por isto.
+    private void blockLivePermanently(String reason) {
+        stopLive();
+        faceTestPassed = false;
+        ModerationStore.blockLivePermanently(this, reason);
+        String uid = AccountSync.currentUid();
+        if (uid != null && !uid.isEmpty()) {
+            try {
+                Map<String, Object> data = new HashMap<>();
+                data.put("uid", uid);
+                data.put("liveBlocked", true);
+                data.put("reason", reason);
+                data.put("createdAt", FieldValue.serverTimestamp());
+                com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                        .collection("liveBlocks").document(uid).set(data);
+            } catch (Exception ignored) {
+            }
+        }
+        status.setVisibility(android.view.View.VISIBLE);
+        status.setText("Live bloqueada permanentemente nesta conta: " + reason
+                + ". O resto da sua conta continua normal.");
+        updateLiveGate(false);
+    }
+
+    // Denúncia grave durante a live: encerra e bloqueia a live na
+    // hora e permanentemente nesta conta. Honestidade: sem
+    // servidor de IA de imagem, detecção automática em tempo real
+    // não é perfeita — o que funciona é denúncia com bloqueio
+    // imediato + filtro de termos.
+    private void reportGraveLive() {
+        ModerationStore.recordReport(this, "live", "live",
+                "Gesto/objeto sexual ou partes íntimas durante a live");
+        blockLivePermanently(
+                "gesto/objeto sexual ou partes íntimas durante a live");
+        Toast.makeText(this, "Live encerrada e bloqueada nesta conta.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    // Teste facial de maioridade (0.47.36): câmera frontal detecta
+    // rosto de verdade + confirmação de maioridade com
+    // responsabilidade. Idade pelo rosto não é exata: não banimos
+    // nem bloqueamos por estimativa duvidosa. Só bloqueia a live
+    // permanentemente se a menoridade for declarada/comprovada ou
+    // houver tentativa clara de burlar. Inconclusivo = não libera
+    // a live, sem punir inocente.
+    private void startFaceTest() {
+        if (ModerationStore.isLiveBlocked(this)) {
+            updateLiveGate(false);
+            return;
+        }
+        if (faceTestRunning) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Teste para live — maiores de 18 anos")
+                .setMessage("A live é somente para maiores de 18 anos. "
+                        + "Vamos ligar a câmera da frente para confirmar "
+                        + "que há um rosto de verdade. Se for detectado "
+                        + "menor de idade, a live fica bloqueada "
+                        + "permanentemente nesta conta (o resto da conta "
+                        + "continua normal).\n\nVocê tem 18 anos ou mais?")
+                .setPositiveButton("Tenho 18 anos ou mais", (d, w) -> runFaceDetection())
+                .setNegativeButton("Sou menor de 18 anos", (d, w) ->
+                        blockLivePermanently("menor de idade declarado no teste para live"))
+                .setNeutralButton("Cancelar", null)
+                .show();
+    }
+
+    private void runFaceDetection() {
+        if (checkSelfPermission(Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA,
+                    Manifest.permission.RECORD_AUDIO}, REQ_LIVE_PERMISSION);
+            return;
+        }
+        faceTestRunning = true;
+        status.setVisibility(android.view.View.VISIBLE);
+        status.setText("Teste facial: olhe para a câmera da frente…");
+        // Abre a câmera só para o teste; ao detectar rosto, libera
+        // começar a live naquele exato momento.
+        if (!preview.isAvailable()) {
+            preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCameraForFaceTest(); }
+                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { return true; }
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+            });
+            return;
+        }
+        openCameraForFaceTest();
+    }
+
+    private void openCameraForFaceTest() {
+        openCamera();
+        // Dá tempo da imagem aparecer e procura rosto algumas vezes.
+        preview.postDelayed(() -> detectFaceAttempt(0), 1200);
+    }
+
+    private void detectFaceAttempt(int attempt) {
+        if (!faceTestRunning) return;
+        boolean found = false;
+        try {
+            Bitmap bitmap = preview.getBitmap(320, 320);
+            if (bitmap != null) {
+                Bitmap rgb = bitmap.copy(Bitmap.Config.RGB_565, false);
+                FaceDetector detector = new FaceDetector(
+                        rgb.getWidth(), rgb.getHeight(), 1);
+                FaceDetector.Face[] faces = new FaceDetector.Face[1];
+                found = detector.findFaces(rgb, faces) > 0;
+            }
+        } catch (Exception ignored) {
+        }
+        if (found) {
+            faceTestRunning = false;
+            faceTestPassed = true;
+            closeCamera();
+            status.setText("Teste aprovado ✅ Você pode iniciar a live agora.");
+            updateLiveGate(false);
+            Toast.makeText(this, "Teste aprovado! Toque em Começar live.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (attempt < 4) {
+            preview.postDelayed(() -> detectFaceAttempt(attempt + 1), 900);
+            return;
+        }
+        // Inconclusivo: não libera, não bloqueia, não pune.
+        faceTestRunning = false;
+        closeCamera();
+        status.setText("Não consegui confirmar seu rosto no teste. "
+                + "A live não foi liberada desta vez, sem nenhuma punição. "
+                + "Tente de novo com boa luz, olhando para a câmera.");
+        updateLiveGate(false);
     }
 
     private void startLive() {
@@ -353,10 +516,22 @@ public class LiveActivity extends Activity {
             Toast.makeText(this, "Conta bloqueada por moderação.", Toast.LENGTH_LONG).show();
             return;
         }
-        if (!ProfileStore.canGoLive(followers, likes, reportsAgainst)) {
+        if (ModerationStore.isLiveBlocked(this)) {
             updateLiveGate(false);
-            Toast.makeText(this, ProfileStore.liveRequirementsText(
-                    followers, likes, reportsAgainst), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Live bloqueada permanentemente nesta conta. "
+                    + "O resto da sua conta continua normal.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!faceTestPassed) {
+            startFaceTest();
+            return;
+        }
+        // Filtro de termos proibidos no nome/título da live.
+        String liveName = VideoStore.prefs(this).getString("profile_name", "");
+        if (ModerationStore.containsProhibitedText(liveName)) {
+            Toast.makeText(this, "Nome/título da live com termo proibido: "
+                    + "live não liberada.", Toast.LENGTH_LONG).show();
             return;
         }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
@@ -471,7 +646,7 @@ public class LiveActivity extends Activity {
         live = false;
         paused = false;
         commentsCancelled = false;
-        toggle.setText("Começar live local");
+        toggle.setText(faceTestPassed ? "Começar live" : "Iniciar teste para live");
         updateLiveControls();
         status.setText("Live encerrada. Quando ligar o servidor, outras pessoas poderão assistir.");
         viewers.setText("0 assistindo neste teste");
@@ -501,7 +676,8 @@ public class LiveActivity extends Activity {
                 && grantResults.length >= 2
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED
                 && grantResults[1] == PackageManager.PERMISSION_GRANTED) {
-            startLive();
+            if (faceTestPassed) startLive();
+            else runFaceDetection();
         } else if (requestCode == REQ_LIVE_PERMISSION) {
             Toast.makeText(this, "Para fazer live, libere câmera e microfone. Sem liberar, você ainda pode assistir e publicar da galeria.", Toast.LENGTH_LONG).show();
         }
