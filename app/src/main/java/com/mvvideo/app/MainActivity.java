@@ -860,6 +860,7 @@ public class MainActivity extends Activity {
         else if ("public_profile".equals(section) || "remote_profile".equals(section)) show(selectedProfileReturn);
         else if (isSettingsSubpage(section)) show("settings");
         else if (isProfileMenuPage(section)) show("profile_menu");
+        else if ("pix_payment".equals(section) || "gifts".equals(section)) show("home");
         else if ("settings".equals(section) || "profile_menu".equals(section) || "server".equals(section)
                 || "creator".equals(section) || "mv_shop".equals(section) || "mv_credit".equals(section)
                 || "friends".equals(section)) show("profile");
@@ -1179,7 +1180,12 @@ public class MainActivity extends Activity {
         }
         profileFeedMode = false;
         userPausedVideo = false;
-        pauseCurrentVideo();
+        // 0.47.50: sair do feed para qualquer tela corta TODO o
+        // áudio (atual + pool pré-carregado + reserva + local).
+        // Antes só o atual pausava e um pré-carregado podia tocar
+        // sozinho por trás de outra tela (ex.: pagamento Pix).
+        pauseAllPlayback();
+        if (!"pix_payment".equals(next)) stopPixPaymentWatch();
         content.removeAllViews();
         if ("profile".equals(next)) showProfile();
         else if ("official_profile".equals(next)) showOfficialProfile();
@@ -1195,7 +1201,7 @@ public class MainActivity extends Activity {
         else if ("gifts".equals(next)) showGifts();
         else if ("pix_payment".equals(next)) {
             if (pixOrderId != null) showPixPayment(pixOrderId, pixOrderDiamonds, pixOrderKey, pixOrderName, pixOrderCity);
-            else showGifts();
+            else showPixLoading();
         }
         else if ("boost".equals(next)) showBoost();
         else if ("mv_shop".equals(next)) showVirtualStore();
@@ -2937,6 +2943,7 @@ public class MainActivity extends Activity {
         return (nocookie ? "https://www.youtube-nocookie.com/embed/"
                 : "https://www.youtube.com/embed/") + videoId
                 + "?autoplay=" + (autoplay ? "1" : "0")
+                + (autoplay ? "" : "&mute=1")
                 + "&playsinline=1&rel=0&modestbranding=1&controls=0"
                 + "&fs=0&vq=" + suggestedVideoQuality(attempt)
                 + "&enablejsapi=1&origin=" + YOUTUBE_ORIGIN;
@@ -3060,7 +3067,8 @@ public class MainActivity extends Activity {
                     + "&&v.readyState>=3&&v.videoWidth>0)return 'ok';"
                     + "return 'loading';})()",
                     value -> {
-                        if (webView != currentYoutubeWebView) return;
+                        if (webView != currentYoutubeWebView
+                                || !"home".equals(section)) return;
                         String state = value == null ? ""
                                 : value.replace("\"", "");
                         if ("ok".equals(state)) {
@@ -5061,7 +5069,7 @@ public class MainActivity extends Activity {
                 // WebView no pool para a volta/troca ser instantânea.
                 currentYoutubeWebView.evaluateJavascript(
                         "var v=document.querySelector('video');"
-                        + "if(v){v.pause();}", null);
+                        + "if(v){v.pause();v.muted=true;}", null);
                 currentYoutubeWebView.onPause();
                 if (currentYoutubeWebView.getParent() instanceof ViewGroup) {
                     ((ViewGroup) currentYoutubeWebView.getParent())
@@ -6434,16 +6442,9 @@ public class MainActivity extends Activity {
         buttons.addView(share);
         content.addView(buttons);
 
-        // 0.47.28/0.47.37: entrada para o perfil oficial, que é
-        // um perfil só dela, separado deste perfil do usuário.
-        Button official = button(
-                "⭐ Abrir perfil oficial Via Láxia (conta separada)",
-                true);
-        official.setOnClickListener(v -> {
-            officialReturn = "profile";
-            show("official_profile");
-        });
-        content.addView(official);
+        // 0.47.50 (Marco): botão verde do perfil oficial removido
+        // do perfil. O acesso ao perfil oficial continua pela busca
+        // ("Via Láxia").
 
         // Abas estilo Kwai: Publicações / Privado / Curtidos / Salvos.
         // A aba actual mantém-se ao redesenhar (não volta a "videos").
@@ -9006,7 +9007,7 @@ public class MainActivity extends Activity {
         balanceCard.addView(balanceView);
         balanceCard.addView(receivedView);
         balanceCard.addView(text("Saldo guardado na sua conta (Firebase). "
-                + "Diamante só entra depois da compra confirmada pelo Google Play.",
+                + "Diamante só entra depois do pagamento Pix confirmado.",
                 "#666666", 15, false));
         content.addView(balanceCard);
         diamondWalletListener = DiamondStore.listenBalance(myUid,
@@ -9414,6 +9415,7 @@ public class MainActivity extends Activity {
     private android.os.CountDownTimer pixCountdown;
     private ListenerRegistration pixOrderListener;
     private String pixOrderId; private int pixOrderDiamonds;
+    private int pixAttempt; private String pixUid = "";
     private String pixOrderKey; private String pixOrderName; private String pixOrderCity;
 
     private void addPixDiamondPacks(final String myUid) {
@@ -9489,32 +9491,106 @@ public class MainActivity extends Activity {
 
     private void startPixPayment(final String myUid) {
         final int diamonds = pixSelectedDiamonds;
-        Toast.makeText(this, "Preparando pagamento Pix…",
-                Toast.LENGTH_SHORT).show();
+        final int attempt = ++pixAttempt;
+        pixUid = myUid;
+        pixOrderId = null; pixOrderDiamonds = diamonds;
+        // 0.47.50 (Marco): confirmar abre a tela de pagamento NA
+        // HORA (branca, com voltar e "preparando"), antes de falar
+        // com o Firebase. Antes a tela só trocava no retorno
+        // assíncrono; no 3G isso virava tela branca/preta vazia e
+        // o voltar caía num app quebrado com áudio vazando.
+        show("pix_payment");
+        handler.postDelayed(() -> {
+            if (attempt == pixAttempt && pixOrderId == null
+                    && "pix_payment".equals(section)) {
+                showPixError("A internet demorou para responder. "
+                        + "Confira a conexão e tente de novo.");
+            }
+        }, 20000L);
         PixDiamonds.loadConfig(new PixDiamonds.ConfigCallback() {
             @Override public void onConfig(String pixKey, String name,
                                            String city) {
+                if (attempt != pixAttempt) return;
                 SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                 long memberNumber = prefs.getLong("profile_member_number", 0);
                 String userName = prefs.getString("profile_name", "");
                 PixDiamonds.createOrder(myUid, memberNumber, userName,
                         diamonds, new PixDiamonds.OrderCallback() {
                     @Override public void onCreated(String orderId) {
+                        if (attempt != pixAttempt) return;
                         pixOrderId = orderId; pixOrderDiamonds = diamonds;
                         pixOrderKey = pixKey; pixOrderName = name; pixOrderCity = city;
-                        show("pix_payment");
+                        if ("pix_payment".equals(section)) show("pix_payment");
                     }
                     @Override public void onError(String message) {
-                        Toast.makeText(MainActivity.this, message,
-                                Toast.LENGTH_LONG).show();
+                        if (attempt == pixAttempt
+                                && "pix_payment".equals(section)) {
+                            showPixError(message);
+                        }
                     }
                 });
             }
             @Override public void onError(String message) {
-                Toast.makeText(MainActivity.this, message,
-                        Toast.LENGTH_LONG).show();
+                if (attempt == pixAttempt
+                        && "pix_payment".equals(section)) {
+                    showPixError(message);
+                }
             }
         });
+    }
+
+    private void stopPixPaymentWatch() {
+        if (pixCountdown != null) { pixCountdown.cancel(); pixCountdown = null; }
+        if (pixOrderListener != null) {
+            pixOrderListener.remove(); pixOrderListener = null;
+        }
+    }
+
+    private void showPixLoading() {
+        section = "pix_payment";
+        contentScroll.setBackgroundColor(Color.WHITE);
+        contentScroll.setVisibility(View.VISIBLE);
+        feedContainer.setVisibility(View.GONE);
+        content.removeAllViews();
+        addLightHeader("Pagamento Pix", "home");
+        LinearLayout card = lightCard();
+        card.setBackgroundColor(Color.WHITE);
+        card.addView(text("💎 " + pixOrderDiamonds + " diamantes — R$ "
+                + PixDiamonds.amountReais(pixOrderDiamonds),
+                "#111111", 22, true));
+        card.addView(text("Preparando o QR Code e a chave Pix…\n"
+                + "Só um instante. Se a internet estiver lenta, "
+                + "esta tela avisa e você pode tentar de novo ou "
+                + "voltar aos vídeos.", "#333333", 17, false));
+        Button back = button("← Voltar aos vídeos", false);
+        back.setOnClickListener(v -> show("home"));
+        card.addView(back);
+        content.addView(card);
+        contentScroll.scrollTo(0, 0);
+        contentScroll.post(() -> contentScroll.scrollTo(0, 0));
+    }
+
+    private void showPixError(String message) {
+        section = "pix_payment";
+        contentScroll.setBackgroundColor(Color.WHITE);
+        contentScroll.setVisibility(View.VISIBLE);
+        feedContainer.setVisibility(View.GONE);
+        content.removeAllViews();
+        addLightHeader("Pagamento Pix", "home");
+        LinearLayout card = lightCard();
+        card.setBackgroundColor(Color.WHITE);
+        card.addView(text("Não consegui abrir o pagamento",
+                "#B00020", 21, true));
+        card.addView(text(message == null || message.isEmpty()
+                ? "Tente de novo." : message, "#333333", 17, false));
+        Button retry = button("Tentar de novo", true);
+        retry.setOnClickListener(v -> startPixPayment(pixUid));
+        card.addView(retry);
+        Button back = button("← Voltar aos vídeos", false);
+        back.setOnClickListener(v -> show("home"));
+        card.addView(back);
+        content.addView(card);
+        contentScroll.scrollTo(0, 0);
     }
 
     private void showPixPayment(final String orderId, final int diamonds,
@@ -9528,7 +9604,7 @@ public class MainActivity extends Activity {
         final String payload = PixDiamonds.payload(
                 pixKey, name, city, amount, orderId);
         content.removeAllViews();
-        addLightHeader("Pagamento Pix", "gifts");
+        addLightHeader("Pagamento Pix", "home");
         LinearLayout card = lightCard();
         card.addView(text("💎 " + diamonds + " diamantes — R$ " + amount,
                 "#111111", 22, true));
@@ -9573,6 +9649,9 @@ public class MainActivity extends Activity {
         card.addView(statusView);
         Button copy = button("Copiar código Pix", true);
         card.addView(copy);
+        Button backVideos = button("← Voltar aos vídeos", false);
+        backVideos.setOnClickListener(v -> show("home"));
+        card.addView(backVideos);
         content.addView(card);
         contentScroll.scrollTo(0, 0);
         contentScroll.post(() -> contentScroll.scrollTo(0, 0));
@@ -9626,12 +9705,20 @@ public class MainActivity extends Activity {
                         timerView.setText("");
                         Toast.makeText(this, "+" + diamonds
                                 + " 💎 na sua conta!", Toast.LENGTH_LONG).show();
+                        // Marco: pagou/confirmou, volta aos vídeos
+                        // automaticamente, já tocando.
+                        handler.postDelayed(() -> {
+                            if ("pix_payment".equals(section)) {
+                                show("home");
+                            }
+                        }, 3000L);
                     }
                 });
-      } catch (Exception e) {
-        Toast.makeText(this, "Não consegui abrir o pagamento Pix. "
-                + "Tente de novo.", Toast.LENGTH_LONG).show();
-        show("gifts");
+      } catch (Throwable e) {
+        // Nunca tela branca/preta vazia: aviso com tentar de novo
+        // e voltar aos vídeos funcionando.
+        showPixError("Não consegui abrir o pagamento Pix. "
+                + "Tente de novo.");
       }
     }
 
