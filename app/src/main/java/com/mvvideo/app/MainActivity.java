@@ -140,10 +140,13 @@ public class MainActivity extends Activity {
     // visível na tela do usuário.
     private static final int REQ_SUPPORT_CAMERA = 54;
     private static final int REQ_SUPPORT_MIC = 55;
+    private static final int REQ_SUPPORT_PHOTO_CAMERA = 56;
+    private static final int REQ_SUPPORT_GALLERY = 57;
     private TextView supportStatusView;
     private TextView supportMicButton;
     private boolean supportDeletingConversation = false;
     private String supportPhotoPendingUid = "";
+    private String supportGalleryPendingUid = "";
     private String supportPhotoUid = "";
     private boolean supportPhotoFrontCamera = true;
     private boolean supportPhotoSending = false;
@@ -267,6 +270,43 @@ public class MainActivity extends Activity {
     // que a memória persistente seja liberada por esgotamento.
     private final java.util.LinkedHashSet<String> sessionSeenFeedIds =
             new java.util.LinkedHashSet<>();
+    // 0.47.65 (Marco: repetindo): o mesmo video pode existir com
+    // ids diferentes (catalogo embutido x Firebase). A chave
+    // canonica e o video tocavel (id do embed ou URI limpa), e
+    // vale para fila, sessao e memoria persistente.
+    private final java.util.LinkedHashSet<String> sessionSeenFeedKeys =
+            new java.util.LinkedHashSet<>();
+
+    private String feedVideoKey(VideoStore.VideoItem video) {
+        if (video == null) return "";
+        String uri = video.uri == null ? "" : video.uri.trim();
+        if (isYoutubeEmbed(uri)) {
+            String yt = youtubeEmbedId(uri);
+            if (!yt.isEmpty()) return "yt:" + yt;
+        }
+        if (!uri.isEmpty()) {
+            String clean = uri.toLowerCase(Locale.ROOT);
+            int q = clean.indexOf('?');
+            if (q >= 0) clean = clean.substring(0, q);
+            int hash = clean.indexOf('#');
+            if (hash >= 0) clean = clean.substring(0, hash);
+            while (clean.endsWith("/")) {
+                clean = clean.substring(0, clean.length() - 1);
+            }
+            return "uri:" + clean;
+        }
+        return "id:" + (video.id == null ? "" : video.id);
+    }
+
+    private boolean feedVideoSeen(VideoStore.VideoItem video) {
+        return seenFeedIds.contains(video.id)
+                || seenFeedIds.contains(feedVideoKey(video));
+    }
+
+    private boolean feedVideoSessionSeen(VideoStore.VideoItem video) {
+        return sessionSeenFeedIds.contains(video.id)
+                || sessionSeenFeedKeys.contains(feedVideoKey(video));
+    }
     // Últimos autores exibidos no feed principal (janela de 10),
     // guardados no aparelho: a regra do autor vale ao voltar de
     // outra tela e ao reabrir o aplicativo.
@@ -376,7 +416,10 @@ public class MainActivity extends Activity {
     private void trimSeenFeedIds() {
         if (seenFeedIds.size() <= SEEN_FEED_MAX) return;
         java.util.Set<String> inFeed = new HashSet<>();
-        for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
+        for (VideoStore.VideoItem v : feedItems) {
+            inFeed.add(v.id);
+            inFeed.add(feedVideoKey(v));
+        }
         java.util.Iterator<String> it = seenFeedIds.iterator();
         while (seenFeedIds.size() > SEEN_FEED_MAX && it.hasNext()) {
             String id = it.next();
@@ -421,11 +464,27 @@ public class MainActivity extends Activity {
     // "Visto" só quando o vídeo aparece de verdade na tela —
     // montar a página/fila não queima vídeo nenhum.
     private void markFeedVideoSeen(String videoId) {
+        markFeedVideoSeen(videoId, "");
+    }
+
+    private void markFeedVideoSeen(VideoStore.VideoItem video) {
+        if (video == null) return;
+        markFeedVideoSeen(video.id, feedVideoKey(video));
+    }
+
+    private void markFeedVideoSeen(String videoId, String videoKey) {
         if (videoId == null || videoId.isEmpty()) return;
         sessionSeenFeedIds.add(videoId);
+        if (videoKey != null && !videoKey.isEmpty()) {
+            sessionSeenFeedKeys.add(videoKey);
+        }
         loadPersistentSeen();
         seenFeedIds.remove(videoId);
         seenFeedIds.add(videoId);
+        if (videoKey != null && !videoKey.isEmpty()) {
+            seenFeedIds.remove(videoKey);
+            seenFeedIds.add(videoKey);
+        }
         trimSeenFeedIds();
         if (System.currentTimeMillis() - lastSeenSavedAt > 15000L) {
             savePersistentSeen();
@@ -455,6 +514,21 @@ public class MainActivity extends Activity {
     private boolean isDirectHttpVideo(String uri) {
         return uri != null && !isYoutubeEmbed(uri)
                 && RemoteVideos.isPlayableFeedUri(uri);
+    }
+
+    // 0.47.65 (Marco: ExoPlayer): arquivo direto de verdade no
+    // Media3/ExoPlayer — https MP4/M4V/HLS/DASH e arquivo local
+    // do aparelho (content/file). YouTube incorporado continua
+    // embed oficial, sem extrair stream protegido. VideoView
+    // fica so como reserva se criar o ExoPlayer falhar.
+    private boolean isExoDirectVideo(String uri) {
+        if (uri == null || uri.isEmpty() || isYoutubeEmbed(uri)) {
+            return false;
+        }
+        if (isDirectHttpVideo(uri)) return true;
+        String clean = uri.toLowerCase(Locale.ROOT);
+        return clean.startsWith("content://")
+                || clean.startsWith("file://");
     }
 
     private void markDirectBroken(String uri) {
@@ -1171,9 +1245,16 @@ public class MainActivity extends Activity {
                     java.util.Set<String> present = new HashSet<>();
                     for (VideoStore.VideoItem v : remoteVideos) {
                         present.add(v.id);
+                        present.add(feedVideoKey(v));
                     }
                     for (VideoStore.VideoItem v : loaded) {
-                        if (present.add(v.id)) remoteVideos.add(v);
+                        if (present.contains(v.id)
+                                || present.contains(feedVideoKey(v))) {
+                            continue;
+                        }
+                        present.add(v.id);
+                        present.add(feedVideoKey(v));
+                        remoteVideos.add(v);
                     }
                 }
                 if ("home".equals(section) && feedItems.isEmpty()) {
@@ -1210,9 +1291,17 @@ public class MainActivity extends Activity {
                 // grande quando o Firebase responde só uma parte.
                 java.util.LinkedHashMap<String, VideoStore.VideoItem>
                         merged = new java.util.LinkedHashMap<>();
-                for (VideoStore.VideoItem v : videos) merged.put(v.id, v);
+                java.util.Set<String> mergedKeys = new HashSet<>();
+                for (VideoStore.VideoItem v : videos) {
+                    if (mergedKeys.add(feedVideoKey(v))) {
+                        merged.put(v.id, v);
+                    }
+                }
                 for (VideoStore.VideoItem v : remoteVideos) {
-                    if (!merged.containsKey(v.id)) merged.put(v.id, v);
+                    if (!merged.containsKey(v.id)
+                            && mergedKeys.add(feedVideoKey(v))) {
+                        merged.put(v.id, v);
+                    }
                 }
                 remoteVideos = new ArrayList<>(merged.values());
                 remoteVideosError = "";
@@ -1228,7 +1317,10 @@ public class MainActivity extends Activity {
                 // só acrescenta os novos no fim da fila.
                 loadPersistentSeen();
                 java.util.Set<String> present = new HashSet<>();
-                for (VideoStore.VideoItem v : feedItems) present.add(v.id);
+                for (VideoStore.VideoItem v : feedItems) {
+                    present.add(v.id);
+                    present.add(feedVideoKey(v));
+                }
                 List<VideoStore.VideoItem> fresh = new ArrayList<>();
                 for (VideoStore.VideoItem v : videos) {
                     if (v.durationSeconds > 60) continue;
@@ -1237,9 +1329,15 @@ public class MainActivity extends Activity {
                         continue;
                     }
                     if (isBrokenFeedVideo(v)) continue;
-                    if (seenFeedIds.contains(v.id)) continue;
-                    if (sessionSeenFeedIds.contains(v.id)) continue;
-                    if (present.add(v.id)) fresh.add(v);
+                    if (feedVideoSeen(v)) continue;
+                    if (feedVideoSessionSeen(v)) continue;
+                    if (present.contains(v.id)
+                            || present.contains(feedVideoKey(v))) {
+                        continue;
+                    }
+                    present.add(v.id);
+                    present.add(feedVideoKey(v));
+                    fresh.add(v);
                 }
                 // 0.47.56: novos entram respeitando a janela de
                 // 10 autores a partir do fim da fila atual (antes
@@ -3279,7 +3377,10 @@ public class MainActivity extends Activity {
         Set<String> seen = new HashSet<>();
         String query = searchQuery.toLowerCase(Locale.ROOT);
         for (VideoStore.VideoItem video : all) {
-            if (!seen.add(video.id)) continue;
+            if (seen.contains(video.id)
+                    || seen.contains(feedVideoKey(video))) continue;
+            seen.add(video.id);
+            seen.add(feedVideoKey(video));
             if (video.durationSeconds > 60) continue;
             // Quebrado (embed recusado/indisponível) não volta ao
             // feed, nem deslizando para baixo, nem reabrindo o app.
@@ -3424,13 +3525,17 @@ public class MainActivity extends Activity {
             // antiga da memória (nunca os da fila/sessão atual),
             // em vez de apagar tudo e repetir o que acabou de ver.
             java.util.Set<String> inFeed = new HashSet<>();
-            for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
+            for (VideoStore.VideoItem v : feedItems) {
+                inFeed.add(v.id);
+                inFeed.add(feedVideoKey(v));
+            }
             int toFree = Math.max(1, seenFeedIds.size() / 2);
             java.util.Iterator<String> it = seenFeedIds.iterator();
             while (toFree > 0 && it.hasNext()) {
                 String id = it.next();
                 if (!inFeed.contains(id)
-                        && !sessionSeenFeedIds.contains(id)) {
+                        && !sessionSeenFeedIds.contains(id)
+                        && !sessionSeenFeedKeys.contains(id)) {
                     it.remove();
                     toFree--;
                 }
@@ -3459,15 +3564,18 @@ public class MainActivity extends Activity {
         boolean variedFeed = !showingSearchResults
                 && searchQuery.isEmpty();
         java.util.Set<String> inFeed = new HashSet<>();
-        for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
+        for (VideoStore.VideoItem v : feedItems) {
+            inFeed.add(v.id);
+            inFeed.add(feedVideoKey(v));
+        }
         List<VideoStore.VideoItem> candidates = new ArrayList<>();
+        java.util.Set<String> candidateKeys = new HashSet<>();
         for (VideoStore.VideoItem video : filtered) {
-            if (inFeed.contains(video.id)) continue;
-            if (mainFeed && seenFeedIds.contains(video.id)) continue;
-            if (variedFeed
-                    && sessionSeenFeedIds.contains(video.id)) {
-                continue;
-            }
+            if (inFeed.contains(video.id)
+                    || inFeed.contains(feedVideoKey(video))) continue;
+            if (mainFeed && feedVideoSeen(video)) continue;
+            if (variedFeed && feedVideoSessionSeen(video)) continue;
+            if (!candidateKeys.add(feedVideoKey(video))) continue;
             candidates.add(video);
         }
         // Enfileirar NÃO marca "visto": visto é ao assistir.
@@ -3488,11 +3596,15 @@ public class MainActivity extends Activity {
             progress = false;
             for (VideoStore.VideoItem video : candidates) {
                 if (added >= FEED_PAGE_SIZE) break;
-                if (queued.contains(video.id)) continue;
+                if (queued.contains(video.id)
+                        || queued.contains(feedVideoKey(video))) {
+                    continue;
+                }
                 String author = feedAuthorKey(video);
                 if (lastAuthor != null && !lastAuthor.isEmpty()
                         && lastAuthor.equals(author)) continue;
                 queued.add(video.id);
+                queued.add(feedVideoKey(video));
                 feedItems.add(video);
                 lastAuthor = author;
                 added++;
@@ -3502,7 +3614,10 @@ public class MainActivity extends Activity {
         if (added < FEED_PAGE_SIZE) {
             boolean onlyLastAuthor = true;
             for (VideoStore.VideoItem video : candidates) {
-                if (queued.contains(video.id)) continue;
+                if (queued.contains(video.id)
+                        || queued.contains(feedVideoKey(video))) {
+                    continue;
+                }
                 if (lastAuthor == null
                         || !lastAuthor.equals(
                                 feedAuthorKey(video))) {
@@ -3513,7 +3628,12 @@ public class MainActivity extends Activity {
             if (onlyLastAuthor) {
                 for (VideoStore.VideoItem video : candidates) {
                     if (added >= FEED_PAGE_SIZE) break;
-                    if (!queued.add(video.id)) continue;
+                    if (queued.contains(video.id)
+                            || queued.contains(feedVideoKey(video))) {
+                        continue;
+                    }
+                    queued.add(video.id);
+                    queued.add(feedVideoKey(video));
                     feedItems.add(video);
                     added++;
                 }
@@ -3605,6 +3725,38 @@ public class MainActivity extends Activity {
         updateCategoryTabs();
         feedItems = new ArrayList<>();
         loadNextFeedPage();
+        if (feedItems.isEmpty() && !showingSearchResults
+                && searchQuery.isEmpty()
+                && "all".equals(categoryFilter)
+                && "for_you".equals(feedTab)) {
+            // 0.47.65 (Marco: as vezes nem tem video): catalogo
+            // ainda carregando nao vira tela vazia definitiva;
+            // busca compartimento/Firebase e a chegada redesenha.
+            // Se o catalogo existe mas tudo esta na memoria de
+            // vistos, libera a metade antiga (nunca a sessao) e
+            // tenta de novo antes de mostrar vazio.
+            if (remoteVideos.isEmpty()) {
+                loadFeedCacheInBackground();
+                refreshRemoteVideos();
+            } else {
+                loadPersistentSeen();
+                if (!seenFeedIds.isEmpty()) {
+                    int toFree = Math.max(1, seenFeedIds.size() / 2);
+                    java.util.Iterator<String> it =
+                            seenFeedIds.iterator();
+                    while (toFree > 0 && it.hasNext()) {
+                        String id = it.next();
+                        if (!sessionSeenFeedIds.contains(id)
+                                && !sessionSeenFeedKeys.contains(id)) {
+                            it.remove();
+                            toFree--;
+                        }
+                    }
+                    savePersistentSeen();
+                    loadNextFeedPage();
+                }
+            }
+        }
         if (feedItems.isEmpty()) {
             String title = "following".equals(feedTab) ? "Seguindo" : "Nenhum vídeo encontrado";
             String message = "following".equals(feedTab)
@@ -4629,7 +4781,7 @@ public class MainActivity extends Activity {
             int nextIndex = feedIndex + 1;
             if (nextIndex < 0 || nextIndex >= feedItems.size()) return;
             VideoStore.VideoItem next = feedItems.get(nextIndex);
-            if (!isDirectHttpVideo(next.uri)
+            if (!isExoDirectVideo(next.uri)
                     || isBrokenFeedVideo(next)
                     || shouldHideCached(next)) {
                 return;
@@ -4745,7 +4897,8 @@ public class MainActivity extends Activity {
                     // para sempre; formato/decodificador/arquivo
                     // ruim marca quebrado e ele não volta ao feed.
                     int code = error == null ? 0 : error.errorCode;
-                    if (code != PlaybackException
+                    if (isDirectHttpVideo(video.uri)
+                            && code != PlaybackException
                             .ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                             && code != PlaybackException
                             .ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
@@ -4941,7 +5094,7 @@ public class MainActivity extends Activity {
             return;
         }
         VideoStore.addHistory(this, video);
-        markFeedVideoSeen(video.id);
+        markFeedVideoSeen(video);
         if (isMainFeedNow()) recordRecentFeedAuthor(video);
         pauseCurrentVideo();
         // Pré-carga direta só sobrevive se for exatamente este
@@ -4966,7 +5119,7 @@ public class MainActivity extends Activity {
             // pré-carga do próximo direto). Se criar o player
             // falhar por qualquer motivo, cai no VideoView atual,
             // sem mudar fila, deslize, corações ou botões.
-            boolean exoStarted = isDirectHttpVideo(video.uri)
+            boolean exoStarted = isExoDirectVideo(video.uri)
                     && addDirectExoPlayerView(page, video);
             if (!exoStarted) {
             // Miniatura atrás também no vídeo direto: troca com
@@ -6214,12 +6367,13 @@ public class MainActivity extends Activity {
         cameraButton.setOnClickListener(
                 v -> askSupportPhotoConsent(myUid));
         sendColumn.addView(cameraButton);
-        // 0.47.58: captura do problema e alto-falante de
-        // acompanhamento, pequenos, só com permissão da pessoa.
-        TextView shotButton = text("📸", "#111111", 18, false);
+        // 0.47.65 (Marco): so UMA camera no suporte. O segundo
+        // botao e galeria/arquivo; captura do problema fica
+        // dentro do menu da camera, sem duas cameras na tela.
+        TextView shotButton = text("🖼", "#111111", 18, false);
         shotButton.setGravity(Gravity.CENTER);
         shotButton.setContentDescription(
-                "Enviar captura de tela do problema ao suporte");
+                "Galeria e arquivos: escolher foto para o suporte");
         GradientDrawable shotCircle = new GradientDrawable();
         shotCircle.setShape(GradientDrawable.OVAL);
         shotCircle.setColor(Color.parseColor("#E1F5FE"));
@@ -6231,7 +6385,7 @@ public class MainActivity extends Activity {
         shotParams.gravity = Gravity.CENTER_HORIZONTAL;
         shotButton.setLayoutParams(shotParams);
         shotButton.setOnClickListener(
-                v -> askSupportScreenshotConsent(myUid));
+                v -> askSupportGalleryConsent(myUid));
         sendColumn.addView(shotButton);
         TextView speakerButton = text("🔊", "#111111", 18, false);
         speakerButton.setGravity(Gravity.CENTER);
@@ -6252,9 +6406,10 @@ public class MainActivity extends Activity {
         sendColumn.addView(speakerButton);
         sendRow.addView(sendColumn);
         content.addView(sendRow);
-        // Tocando na camerazinha, o consentimento aparece antes e
-        // a prévia abre ali mesmo, abaixo da barra, com troca
-        // frente/trás (câmera inline já existente, preservada).
+        // Tocando na camerazinha, o consentimento aparece antes.
+        // 0.47.65: foto pela camera do sistema (a interna
+        // Camera2 jogava a pessoa para fora em aparelho fraco
+        // com WebView/ExoPlayer vivos); galeria ao lado.
         supportPhotoInlineBox = new LinearLayout(this);
         supportPhotoInlineBox.setOrientation(LinearLayout.VERTICAL);
         supportPhotoInlineBox.setVisibility(View.GONE);
@@ -6679,7 +6834,14 @@ public class MainActivity extends Activity {
     }
 
     // Consentimento claro ANTES de abrir a câmera; cancelar não
-    // abre nada e nada é enviado.
+    // abre nada e nada é enviado. 0.47.65 (Marco): uma camera
+    // so + galeria/arquivo. A foto sai pela camera do sistema:
+    // a Camera2 interna (TextureView 1280x720 + thread propria,
+    // com WebViews do YouTube e ExoPlayer vivos no mesmo
+    // processo sem largeHeap) jogava a pessoa para fora do app
+    // em aparelho fraco. Camera do sistema roda fora do
+    // processo, nao precisa permissao CAMERA do Via Laxia e
+    // devolve a foto para confirmar antes de enviar.
     private void askSupportPhotoConsent(String uid) {
         if (supportDeletingConversation) {
             Toast.makeText(this, "Espere terminar de apagar "
@@ -6692,24 +6854,120 @@ public class MainActivity extends Activity {
                         + "(suporte ao cliente). Ela não é publicada, "
                         + "não aparece no seu perfil e ninguém mais "
                         + "vê.\n\nVocê vê a foto e confirma antes de "
-                        + "enviar. Pode trocar entre a câmera da "
-                        + "frente e a de trás, e pode cancelar quando "
-                        + "quiser — sem enviar nada.")
+                        + "enviar. Pode cancelar quando quiser — "
+                        + "sem enviar nada.\n\nSe o problema é na "
+                        + "tela, toque em Captura do problema.")
                 .setPositiveButton("Tirar foto", (d, w) ->
-                        ensureSupportCameraPermission(uid))
+                        launchSupportSystemCamera(uid))
+                .setNeutralButton("Captura do problema", (d, w) ->
+                        askSupportScreenshotConsent(uid))
                 .setNegativeButton("Cancelar", null)
                 .show();
     }
 
-    private void ensureSupportCameraPermission(String uid) {
-        if (checkSelfPermission(Manifest.permission.CAMERA)
-                == PackageManager.PERMISSION_GRANTED) {
-            openSupportPhotoCapture(uid);
-        } else {
-            supportPhotoPendingUid = uid;
-            requestPermissions(new String[]{Manifest.permission.CAMERA},
-                    REQ_SUPPORT_CAMERA);
+    private void launchSupportSystemCamera(String uid) {
+        supportPhotoPendingUid = uid;
+        try {
+            Intent intent = new Intent(
+                    android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            // Pede a camera da frente quando o aparelho aceita;
+            // quem nao aceita abre a camera normal e a pessoa
+            // troca la dentro, sem sair do fluxo.
+            intent.putExtra(
+                    "android.intent.extras.CAMERA_FACING", 1);
+            intent.putExtra(
+                    "android.intent.extra.USE_FRONT_CAMERA", true);
+            startActivityForResult(intent,
+                    REQ_SUPPORT_PHOTO_CAMERA);
+        } catch (Exception e) {
+            supportPhotoPendingUid = "";
+            Toast.makeText(this, "Não consegui abrir a câmera "
+                    + "deste celular. Use a galeria 🖼 ao lado "
+                    + "ou escreva sua mensagem.",
+                    Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void askSupportGalleryConsent(String uid) {
+        if (supportDeletingConversation) {
+            Toast.makeText(this, "Espere terminar de apagar "
+                    + "a conversa.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("🖼 Escolher foto da galeria")
+                .setMessage("A foto escolhida vai só para o Marco, "
+                        + "no Apoio (suporte ao cliente). Ela não é "
+                        + "publicada e ninguém mais vê.\n\nVocê vê "
+                        + "a foto e confirma antes de enviar. Pode "
+                        + "cancelar quando quiser — sem enviar nada.")
+                .setPositiveButton("Escolher arquivo", (d, w) ->
+                        launchSupportGallery(uid))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void launchSupportGallery(String uid) {
+        supportGalleryPendingUid = uid;
+        try {
+            Intent intent = new Intent(
+                    Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            startActivityForResult(intent, REQ_SUPPORT_GALLERY);
+        } catch (Exception e) {
+            supportGalleryPendingUid = "";
+            Toast.makeText(this, "Não consegui abrir a galeria "
+                    + "deste celular. Use a câmera 📷 ao lado.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // Foto da galeria decodificada reduzida fora da tela
+    // principal (executor; app Java, sem biblioteca nova):
+    // arquivo grande nao estoura memoria nem trava a tela.
+    private void handleSupportGalleryPhoto(String uid, Uri uri) {
+        THUMB_EXECUTOR.execute(() -> {
+            Bitmap photo = null;
+            try {
+                android.graphics.BitmapFactory.Options bounds =
+                        new android.graphics.BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                try (java.io.InputStream in = getContentResolver()
+                        .openInputStream(uri)) {
+                    if (in != null) {
+                        android.graphics.BitmapFactory
+                                .decodeStream(in, null, bounds);
+                    }
+                }
+                int sample = 1;
+                while (Math.max(bounds.outWidth, bounds.outHeight)
+                        / sample > 960) {
+                    sample *= 2;
+                }
+                android.graphics.BitmapFactory.Options options =
+                        new android.graphics.BitmapFactory.Options();
+                options.inSampleSize = sample;
+                try (java.io.InputStream in = getContentResolver()
+                        .openInputStream(uri)) {
+                    if (in != null) {
+                        photo = android.graphics.BitmapFactory
+                                .decodeStream(in, null, options);
+                    }
+                }
+            } catch (Exception ignored) { }
+            final Bitmap decoded = photo;
+            runOnUiThread(() -> {
+                if (decoded == null) {
+                    Toast.makeText(this, "Não consegui abrir "
+                            + "essa foto. Escolha outra da "
+                            + "galeria 🖼.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                confirmSupportPhoto(uid, decoded, false,
+                        "🖼 Foto da galeria");
+            });
+        });
     }
 
     // Tela de captura visível: prévia ao vivo, trocar frente/trás,
@@ -7051,6 +7309,11 @@ public class MainActivity extends Activity {
     // A pessoa vê a própria foto e só envia se confirmar.
     private void confirmSupportPhoto(String uid, Bitmap photo,
                                      boolean front) {
+        confirmSupportPhoto(uid, photo, front, "📷 Foto do rosto");
+    }
+
+    private void confirmSupportPhoto(String uid, Bitmap photo,
+                                     boolean front, String label) {
         ImageView image = new ImageView(this);
         image.setImageBitmap(photo);
         image.setAdjustViewBounds(true);
@@ -7062,9 +7325,14 @@ public class MainActivity extends Activity {
                         + "não é publicada.")
                 .setView(image)
                 .setPositiveButton("Enviar ao Marco", (d, w) ->
-                        sendSupportPhoto(uid, photo, front))
-                .setNeutralButton("Tirar outra", (d, w) ->
-                        openSupportPhotoCapture(uid))
+                        sendSupportPhoto(uid, photo, front, label))
+                .setNeutralButton("Trocar foto", (d, w) -> {
+                    if (label.startsWith("🖼")) {
+                        launchSupportGallery(uid);
+                    } else {
+                        launchSupportSystemCamera(uid);
+                    }
+                })
                 .setNegativeButton("Cancelar", (d, w) ->
                         Toast.makeText(this,
                                 "Foto cancelada. Nada foi enviado.",
@@ -7073,7 +7341,7 @@ public class MainActivity extends Activity {
     }
 
     private void sendSupportPhoto(String uid, Bitmap photo,
-                                  boolean front) {
+                                  boolean front, String label) {
         if (supportPhotoSending) return;
         supportPhotoSending = true;
         if (supportStatusView != null) {
@@ -7093,11 +7361,11 @@ public class MainActivity extends Activity {
                 Map<String, Object> msg = new HashMap<>();
                 fillSupportIdentity(msg, uid, VideoStore.prefs(this));
                 msg.put("type", "photo");
-                msg.put("text", "📷 Foto do rosto");
+                msg.put("text", label);
                 msg.put("photoBase64", base64);
                 msg.put("photoMime", "image/jpeg");
                 msg.put("cameraFacing", front ? "front" : "back");
-                sendSupportMediaMessage(uid, msg, "📷 Foto do rosto",
+                sendSupportMediaMessage(uid, msg, label,
                         () -> supportPhotoSending = false,
                         () -> supportPhotoSending = false);
             });
@@ -15697,6 +15965,52 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQ_SUPPORT_PHOTO_CAMERA) {
+            String uid = supportPhotoPendingUid;
+            supportPhotoPendingUid = "";
+            if (uid == null || uid.isEmpty()) {
+                uid = AccountSync.currentUid();
+            }
+            if (resultCode != RESULT_OK) {
+                Toast.makeText(this, "Foto cancelada. Nada foi "
+                        + "enviado.", Toast.LENGTH_SHORT).show();
+                if ("support".equals(section)) show("support");
+                return;
+            }
+            Bitmap photo = null;
+            if (data != null && data.getExtras() != null) {
+                Object raw = data.getExtras().get("data");
+                if (raw instanceof Bitmap) photo = (Bitmap) raw;
+            }
+            if (photo == null) {
+                Toast.makeText(this, "Não consegui pegar a foto "
+                        + "da câmera. Tente de novo ou use a "
+                        + "galeria 🖼.", Toast.LENGTH_LONG).show();
+                if ("support".equals(section)) show("support");
+            } else {
+                if ("support".equals(section)) show("support");
+                confirmSupportPhoto(uid, photo, true);
+            }
+            return;
+        }
+        if (requestCode == REQ_SUPPORT_GALLERY) {
+            String uid = supportGalleryPendingUid;
+            supportGalleryPendingUid = "";
+            if (uid == null || uid.isEmpty()) {
+                uid = AccountSync.currentUid();
+            }
+            if (resultCode != RESULT_OK || data == null
+                    || data.getData() == null) {
+                Toast.makeText(this, "Nenhuma foto escolhida. "
+                        + "Nada foi enviado.",
+                        Toast.LENGTH_SHORT).show();
+                if ("support".equals(section)) show("support");
+                return;
+            }
+            if ("support".equals(section)) show("support");
+            handleSupportGalleryPhoto(uid, data.getData());
+            return;
+        }
         if (requestCode == REQ_CHAT_CAMERA && resultCode == RESULT_OK) {
             Bitmap photo = null;
             if (data != null && data.getExtras() != null) {
@@ -15764,7 +16078,7 @@ public class MainActivity extends Activity {
             if (granted && !supportPhotoPendingUid.isEmpty()) {
                 String uid = supportPhotoPendingUid;
                 supportPhotoPendingUid = "";
-                openSupportPhotoCapture(uid);
+                launchSupportSystemCamera(uid);
             } else {
                 supportPhotoPendingUid = "";
                 Toast.makeText(this, "Sem câmera, nenhuma foto foi "
