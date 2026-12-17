@@ -1,5 +1,5 @@
 #!/bin/bash
-# Apoio 3.4.1 — acesso pelo código do FIREBASE. — Android puro, SEM bibliotecas Firebase.
+# Apoio 3.5.1 — acesso pelo código do FIREBASE. — Android puro, SEM bibliotecas Firebase.
 # Fala com o Firebase por HTTPS direto (Auth/Firestore REST).
 # Monta sem Gradle: aapt2/javac/d8/zipalign/apksigner.
 set -e
@@ -14,7 +14,7 @@ fi
 : "${APOIO_ACCESS_SALT:?defina APOIO_ACCESS_SALT}"
 PROJECT_ID="${CENTRAL_FIREBASE_PROJECT_ID:-mv-video-d3ed0}"
 ROOT=~/workspace/central-build
-SRC=~/workspace/apoio-rest
+SRC=~/workspace/apoio351-src
 SDK=$ROOT/android-sdk
 BT=$SDK/build-tools/35.0.0
 ANDROID_JAR=$SDK/platforms/android-35/android.jar
@@ -29,7 +29,7 @@ sed 's|<manifest |<manifest package="com.vialaxia.apoio" |' \
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$WORK/AndroidManifest.xml" \
   -R "$WORK/compiled/res.zip" --auto-add-overlay \
   --java "$WORK/gen" --min-sdk-version 24 --target-sdk-version 35 \
-  --version-code 13 --version-name 3.4.1 -o "$WORK/unsigned.apk"
+  --version-code 15 --version-name 3.5.1 -o "$WORK/unsigned.apk"
 
 # 2) BuildConfig: configuração pública do projeto (chave de API pública do
 # Firebase, igual à que vai em qualquer app cliente). Sem segredos.
@@ -38,8 +38,8 @@ cat > "$WORK/gen/com/vialaxia/apoio/BuildConfig.java" << EOF
 package com.vialaxia.apoio;
 public final class BuildConfig {
   public static final String APPLICATION_ID = "com.vialaxia.apoio";
-  public static final int VERSION_CODE = 13;
-  public static final String VERSION_NAME = "3.4.1";
+  public static final int VERSION_CODE = 15;
+  public static final String VERSION_NAME = "3.5.1";
   public static final String FIREBASE_API_KEY = "$CENTRAL_FIREBASE_API_KEY";
   public static final String FIREBASE_PROJECT_ID = "$PROJECT_ID";
   // Resumo seguro do código de acesso do FIREBASE (o mesmo de

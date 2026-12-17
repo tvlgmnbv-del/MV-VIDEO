@@ -10,6 +10,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.widget.Button;
+import android.widget.EditText;
+import android.text.InputType;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -67,6 +69,51 @@ public class UsersActivity extends Activity {
         atualizar.setOnClickListener(v -> refresh());
         root.addView(atualizar, Ui.lp());
 
+        // 3.5.1: localizar pelo número único informado na reclamação.
+        EditText buscaNumero = new EditText(this);
+        buscaNumero.setHint("Buscar pelo número do usuário (ex.: 3)");
+        buscaNumero.setInputType(InputType.TYPE_CLASS_NUMBER);
+        buscaNumero.setTextColor(Color.WHITE);
+        buscaNumero.setHintTextColor(Color.LTGRAY);
+        root.addView(buscaNumero, Ui.lp());
+        Button buscar = Ui.button(this, "🔎 Localizar pelo número");
+        buscar.setOnClickListener(v -> {
+            String texto = buscaNumero.getText().toString().trim();
+            if (texto.isEmpty()) return;
+            status.setText("Procurando o nº " + texto + "…");
+            io.execute(() -> {
+                try {
+                    Rest.ensureAnonymous(this);
+                    long numero = Long.parseLong(texto);
+                    Rest.Doc achado = Rest.findByMemberNumber(this, numero);
+                    if (achado != null) {
+                        achado.reportCount = Rest.reportCounts(this)
+                            .getOrDefault(achado.id, 0);
+                        achado.banned = Rest.isBanned(this, achado.id);
+                    }
+                    ui.post(() -> {
+                        if (!alive) return;
+                        if (achado == null) {
+                            status.setText("Nenhum usuário com o nº "
+                                + numero + " ainda.");
+                            return;
+                        }
+                        Intent i = new Intent(this, ChatActivity.class);
+                        i.putExtra("chatId", achado.id);
+                        i.putExtra("userName", achado.name);
+                        i.putExtra("memberNumber", achado.memberNumber);
+                        i.putExtra("reportCount", achado.reportCount);
+                        i.putExtra("banned", achado.banned);
+                        startActivity(i);
+                    });
+                } catch (Throwable t) {
+                    ui.post(() -> { if (alive) status.setText(
+                        "Não deu para localizar: " + Rest.friendly(t)); });
+                }
+            });
+        });
+        root.addView(buscar, Ui.lp());
+
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         root.addView(list);
@@ -84,14 +131,18 @@ public class UsersActivity extends Activity {
         io.execute(() -> {
             String chatsErr = "", usersErr = "";
             List<Rest.Doc> chats = null, users = null;
+            java.util.Map<String, Integer> denuncias =
+                new java.util.HashMap<>();
             try { Rest.ensureAnonymous(this); chats = Rest.chats(this); }
             catch (Throwable t) { chatsErr = Rest.friendly(t); }
             try { users = Rest.users(this); }
             catch (Throwable t) { usersErr = Rest.friendly(t); }
+            denuncias = Rest.reportCounts(this);
             final List<Rest.Doc> fc = chats, fu = users;
+            final java.util.Map<String, Integer> fd = denuncias;
             final String ce = chatsErr, ue = usersErr;
             loading = false;
-            ui.post(() -> { if (alive) render(fc, fu, ce, ue); });
+            ui.post(() -> { if (alive) render(fc, fu, ce, ue, fd); });
             // Lista viva a cada 5s; se falhou a rede, tenta em 2s.
             long espera = (fc == null && fu == null) ? 2000 : 5000;
             ui.postDelayed(() -> { if (alive) refresh(); }, espera);
@@ -99,7 +150,8 @@ public class UsersActivity extends Activity {
     }
 
     private void render(List<Rest.Doc> chats, List<Rest.Doc> users,
-                        String chatsErr, String usersErr) {
+                        String chatsErr, String usersErr,
+                        java.util.Map<String, Integer> denuncias) {
         list.removeAllViews();
         Map<String, Rest.Doc> byId = new LinkedHashMap<>();
         if (chats != null) for (Rest.Doc d : chats) byId.put(d.id, d);
@@ -108,6 +160,8 @@ public class UsersActivity extends Activity {
             if (cur == null) byId.put(u.id, u);
             else {
                 if (cur.email.isEmpty()) cur.email = u.email;
+                if (cur.memberNumber == 0) cur.memberNumber = u.memberNumber;
+                if (cur.username.isEmpty()) cur.username = u.username;
                 if ("Usuário do Via Láxia".equals(cur.name)
                         && !"Usuário".equals(u.name)) cur.name = u.name;
             }
@@ -130,9 +184,18 @@ public class UsersActivity extends Activity {
             if (ocultada > 0 && d.updated <= ocultada) continue;
             boolean novo = d.updated > ApoioApp.seenAt(this, d.id)
                 && !d.last.isEmpty();
+            d.reportCount = denuncias.getOrDefault(d.id, 0);
             StringBuilder label = new StringBuilder();
             if (novo) label.append("● ");
             label.append(d.name);
+            if (d.memberNumber > 0)
+                label.append("  ·  nº ").append(d.memberNumber);
+            if (!d.username.isEmpty())
+                label.append("\n@").append(d.username);
+            if (d.reportCount > 0)
+                label.append("\n🚩 ").append(d.reportCount)
+                    .append(d.reportCount == 1
+                        ? " denúncia" : " denúncias");
             if (!d.email.isEmpty()) label.append("\n").append(d.email);
             if (!d.last.isEmpty()) label.append("\n“").append(d.last).append("”");
             Button b = Ui.button(this, label.toString());
@@ -145,6 +208,8 @@ public class UsersActivity extends Activity {
                 Intent i = new Intent(this, ChatActivity.class);
                 i.putExtra("chatId", doc.id);
                 i.putExtra("userName", doc.name);
+                i.putExtra("memberNumber", doc.memberNumber);
+                i.putExtra("reportCount", doc.reportCount);
                 startActivity(i);
             });
             LinearLayout linha = new LinearLayout(this);

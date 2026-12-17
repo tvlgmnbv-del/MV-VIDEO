@@ -53,6 +53,11 @@ service cloud.firestore {
                            'sistema', 'moderacao', 'ajuda']);
     }
 
+    function isSupportAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/supportAdmins/$(request.auth.uid));
+    }
+
     function blockedDoc(ownerUid, targetUid) {
       return exists(/databases/$(database)/documents/users/$(ownerUid)/blocked/$(targetUid));
     }
@@ -177,7 +182,21 @@ service cloud.firestore {
         && unchangedOrOmitted('followerCount')
         && unchangedOrOmitted('followingCount')
         && unchangedOrOmitted('likeCount')
-        && unchangedOrOmitted('createdAt');
+        && unchangedOrOmitted('createdAt')
+        // 0.47.35: número único é para sempre. Só nasce na transação
+        // que soma 1 no contador (valor novo = contador anterior + 1);
+        // depois disso ninguém troca nem apaga para trocar.
+        && ((unchanged('memberNumber')
+              && request.resource.data.get('memberNumber', 0) > 0)
+            || (resource.data.get('memberNumber', 0) == 0
+              && request.resource.data.get('memberNumber', 0) > 0
+              && exists(/databases/$(database)/documents/config/userCounter)
+              && get(/databases/$(database)/documents/config/userCounter)
+                   .data.get('count', 0) + 1
+                 == request.resource.data.memberNumber
+              && getAfter(/databases/$(database)/documents/config/userCounter)
+                   .data.get('count', 0)
+                 == request.resource.data.memberNumber));
       allow delete: if isOwner(uid);
 
       // Dados privados da conta: e-mail/Hotmail, telefone, gênero e signo.
@@ -350,9 +369,12 @@ service cloud.firestore {
       // Leitura individual mantém bloqueio e dono.
       allow list: if signedIn()
         && resource.data.visibility == 'public'
-        && (resource.data.status == 'approved' || resource.data.status == 'pending_review');
+        && (resource.data.status == 'approved' || resource.data.status == 'pending_review')
+        && (resource.data.get('ownerUid', '') == ''
+            || moderationClear(resource.data.ownerUid));
       allow get: if signedIn() && (resource == null || canReadVideoData(resource.data));
       allow create: if signedIn()
+        && moderationClear(request.auth.uid)
         && request.resource.data.ownerUid == request.auth.uid
         && validVideoFields()
         && request.resource.data.status == 'pending_review'
@@ -396,6 +418,7 @@ service cloud.firestore {
       match /comments/{commentId} {
         allow read: if canReadVideoData(videoData());
         allow create: if signedIn()
+          && moderationClear(request.auth.uid)
           && canReadVideoData(videoData())
           && request.resource.data.keys().hasOnly(
               ['authorUid', 'text', 'status', 'createdAt', 'editedAt'])
@@ -449,6 +472,7 @@ service cloud.firestore {
         allow read: if signedIn()
           && request.auth.uid in conversationData().participantUids;
         allow create: if signedIn()
+          && moderationClear(request.auth.uid)
           && request.auth.uid in conversationData().participantUids
           && !blockedBetween(conversationData().participantUids[0],
                              conversationData().participantUids[1])
@@ -469,8 +493,24 @@ service cloud.firestore {
     // a moderação grava suspendedUntil = início + 7 dias; durante a
     // suspensão o servidor não aprova vídeo nem live dessa conta.
     match /moderation/{uid} {
-      allow read: if signedIn() && request.auth.uid == uid;
-      allow write: if false;
+      allow read: if signedIn()
+        && (request.auth.uid == uid || isSupportAdmin());
+      // 0.47.35: bloqueio permanente só pelo Apoio (admin), e o Apoio
+      // só libera o botão com 2 denúncias de pessoas diferentes
+      // contra o mesmo número/conta (regra do Marco).
+      allow create, update: if isSupportAdmin()
+        && request.resource.data.keys().hasOnly(
+            ['warnings', 'banned', 'suspendedFrom', 'suspendedUntil',
+             'suspensionReason', 'memberNumber', 'reportCount', 'updatedAt'])
+        && (!('banned' in request.resource.data)
+            || request.resource.data.banned is bool)
+        && (!('memberNumber' in request.resource.data)
+            || (request.resource.data.memberNumber is int
+                && request.resource.data.memberNumber >= 0))
+        && (!('reportCount' in request.resource.data)
+            || (request.resource.data.reportCount is int
+                && request.resource.data.reportCount >= 0));
+      allow delete: if false;
     }
 
     // Referência facial protegida para comparar contas duplicadas:
@@ -481,20 +521,38 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // 0.47.35: denúncia registrada com o número único do denunciado.
+    // Documento determinístico denunciado_denunciante: a mesma pessoa
+    // denunciando de novo não conta duas vezes. Admin (Apoio) lê para
+    // contar denúncias por número e bloquear com 2 de pessoas
+    // diferentes; ninguém altera nem apaga denúncia.
     match /reports/{reportId} {
       allow create: if signedIn()
+        && reportId == request.resource.data.targetOwnerUid
+             + '_' + request.auth.uid
         && request.resource.data.keys().hasOnly(
             ['reporterUid', 'targetType', 'targetId', 'targetOwnerUid',
+             'targetMemberNumber', 'targetUsername',
              'reason', 'details', 'status', 'createdAt'])
         && request.resource.data.reporterUid == request.auth.uid
         && request.resource.data.targetType in ['profile', 'video', 'comment', 'message']
         && validRequiredText(request.resource.data.targetId, 200)
         && validRequiredText(request.resource.data.targetOwnerUid, 200)
         && request.resource.data.targetOwnerUid != request.auth.uid
+        && request.resource.data.targetMemberNumber is int
+        && request.resource.data.targetMemberNumber >= 0
+        && validText(request.resource.data.targetUsername, 30)
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.targetOwnerUid))
+        && (request.resource.data.targetMemberNumber == 0
+            || get(/databases/$(database)/documents/users/$(request.resource.data.targetOwnerUid))
+                 .data.get('memberNumber', 0)
+               == request.resource.data.targetMemberNumber)
         && validRequiredText(request.resource.data.reason, 200)
         && validText(request.resource.data.details, 1000)
         && request.resource.data.status == 'new';
-      allow read, update, delete: if false;
+      allow read: if isSupportAdmin()
+        || (signedIn() && resource.data.reporterUid == request.auth.uid);
+      allow update, delete: if false;
     }
 
     // Versão mais nova do aplicativo (⬇ Atualização): leitura pública,
@@ -519,7 +577,7 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['count', 'updatedAt'])
         && request.resource.data.count is int
-        && request.resource.data.count >= 1;
+        && request.resource.data.count == 1;
       allow update: if signedIn()
         && request.resource.data.keys().hasOnly(['count', 'updatedAt'])
         && request.resource.data.count is int
@@ -545,10 +603,6 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    function isSupportAdmin() {
-      return signedIn()
-        && exists(/databases/$(database)/documents/supportAdmins/$(request.auth.uid));
-    }
     match /supportAdmins/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow write: if false;
@@ -596,6 +650,7 @@ service cloud.firestore {
         allow create: if signedIn()
           && ((isSupportAdmin() && request.resource.data.from == 'admin')
               || (chatId == request.auth.uid
+                  && moderationClear(request.auth.uid)
                   && request.resource.data.from == 'user'))
           && request.resource.data.keys().hasOnly(['from', 'senderName', 'text', 'createdAt'])
           && validRequiredText(request.resource.data.text, 4000);

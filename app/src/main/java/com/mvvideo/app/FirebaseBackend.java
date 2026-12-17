@@ -412,7 +412,9 @@ public final class FirebaseBackend {
      */
     public static Map<String, Object> reportPayload(String reporterUid, String targetType,
                                                       String targetId, String targetOwnerUid,
-                                                      String reason, String details) {
+                                                      String reason, String details,
+                                                      long targetMemberNumber,
+                                                      String targetUsername) {
         Map<String, Object> data = new HashMap<>();
         data.put("reporterUid", reporterUid);
         data.put("targetType", safe(targetType));
@@ -420,6 +422,8 @@ public final class FirebaseBackend {
         data.put("targetOwnerUid", safe(targetOwnerUid));
         data.put("reason", safe(reason));
         data.put("details", safe(details));
+        data.put("targetMemberNumber", Math.max(0, targetMemberNumber));
+        data.put("targetUsername", safe(targetUsername, 30));
         data.put("status", "new");
         data.put("createdAt", FieldValue.serverTimestamp());
         return data;

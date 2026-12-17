@@ -655,15 +655,18 @@ final class AccountSync {
                         try { number = existingUser.getLong("memberNumber"); }
                         catch (Exception ignored) { }
                         if (number != null) existingNumber = number;
-                        if (compatLevel == 0 && !existingIdentification.isEmpty()
-                                && existingNumber > 0) {
-                            String identification = existingIdentification.length() > 40
-                                    ? existingIdentification.substring(0, 40)
-                                    : existingIdentification;
-                            profile.put("identification", identification);
-                            profile.put("identificationKey",
-                                    ProfileStore.identificationKey(identification));
+                        // 0.47.35: quem já tem número mantém o mesmo
+                        // em toda sincronização (nunca apaga nem troca).
+                        if (existingNumber > 0) {
                             profile.put("memberNumber", existingNumber);
+                            if (!existingIdentification.isEmpty()) {
+                                String identification = existingIdentification.length() > 40
+                                        ? existingIdentification.substring(0, 40)
+                                        : existingIdentification;
+                                profile.put("identification", identification);
+                                profile.put("identificationKey",
+                                        ProfileStore.identificationKey(identification));
+                            }
                         }
                     } else {
                         profile.put("badge", "Novo criador");
@@ -682,7 +685,7 @@ final class AccountSync {
                                 // apagar reserva antiga, contador/identificação
                                 // e dados privados.
                                 deleteOldReservation(user, previousUsername, syncUsername);
-                                if (compatLevel == 0 && keptIdentification.isEmpty()) {
+                                if (compatLevel == 0 && keptNumber <= 0) {
                                     assignIdentification(prefs, user, syncDisplayName, userDoc);
                                 }
                                 privateDoc.set(privateAccount)
@@ -731,9 +734,12 @@ final class AccountSync {
         } catch (Exception ignored) { }
     }
 
-    // Contador de entrada + identificação, melhor-esforço: se o contador
-    // estiver com tipo inesperado ou as regras recusarem, o perfil já
-    // sincronizado não volta atrás.
+    // 0.47.35: número único sequencial de usuário (nº de entrada),
+    // atribuído de forma atômica: contador + perfil na MESMA transação.
+    // Quem já tem número mantém o seu para sempre; dois registros ao
+    // mesmo tempo nunca pegam o mesmo número; se a rede falhar, nada é
+    // gravado pela metade (a transação inteira volta atrás) e a próxima
+    // sincronização tenta de novo sem duplicar.
     private static void assignIdentification(SharedPreferences prefs, FirebaseUser user,
                                              String displayName,
                                              DocumentReference userDoc) {
@@ -741,6 +747,15 @@ final class AccountSync {
             DocumentReference counterDoc = FirebaseBackend.firestore()
                     .collection("config").document("userCounter");
             FirebaseBackend.firestore().runTransaction(transaction -> {
+                DocumentSnapshot existing = transaction.get(userDoc);
+                long kept = 0;
+                if (existing.exists()) {
+                    try {
+                        Long n = existing.getLong("memberNumber");
+                        if (n != null) kept = n;
+                    } catch (Exception ignored) { }
+                }
+                if (kept > 0) return kept;
                 DocumentSnapshot counter = transaction.get(counterDoc);
                 long next = 1;
                 if (counter.exists()) {
@@ -753,8 +768,6 @@ final class AccountSync {
                 counterData.put("count", next);
                 counterData.put("updatedAt", FieldValue.serverTimestamp());
                 transaction.set(counterDoc, counterData);
-                return next;
-            }).addOnSuccessListener(next -> {
                 String identification =
                         ProfileStore.identificationFor(displayName, next);
                 if (identification.length() > 40) {
@@ -766,10 +779,18 @@ final class AccountSync {
                         ProfileStore.identificationKey(identification));
                 update.put("memberNumber", next);
                 update.put("updatedAt", FieldValue.serverTimestamp());
-                final String assigned = identification;
-                userDoc.update(update).addOnSuccessListener(done -> prefs.edit()
-                        .putString("profile_identification", assigned)
-                        .putLong("profile_member_number", next).apply());
+                transaction.update(userDoc, update);
+                return next;
+            }).addOnSuccessListener(next -> {
+                if (next == null || next <= 0) return;
+                String identification =
+                        ProfileStore.identificationFor(displayName, next);
+                if (identification.length() > 40) {
+                    identification = identification.substring(0, 40);
+                }
+                prefs.edit()
+                        .putString("profile_identification", identification)
+                        .putLong("profile_member_number", next).apply();
             });
         } catch (Exception ignored) { }
     }

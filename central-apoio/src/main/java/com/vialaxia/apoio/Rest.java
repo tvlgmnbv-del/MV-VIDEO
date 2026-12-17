@@ -23,7 +23,13 @@ import java.util.TimeZone;
 public final class Rest {
     public static final class Doc {
         public String id = "", name = "", email = "", last = "", status = "";
+        public String username = "";
         public long updated = 0;
+        // 3.5.1: numero unico do usuario, denúncias contra ele e
+        // bloqueio permanente (2 denúncias de pessoas diferentes).
+        public long memberNumber = 0;
+        public int reportCount = 0;
+        public boolean banned = false;
         public JSONObject fields;
     }
     public static final class Msg {
@@ -229,6 +235,95 @@ public final class Rest {
         return o;
     }
 
+
+    /** Denúncias registradas (admin lê): contagem por denunciado.
+     *  Documento determinístico denunciado_denunciante garante que a
+     *  mesma pessoa não conta duas vezes. */
+    public static java.util.Map<String, Integer> reportCounts(Context c) {
+        java.util.Map<String, Integer> out = new java.util.HashMap<>();
+        try {
+            String json = fs(c, "GET", "reports?pageSize=300", null);
+            JSONArray docs = new JSONObject(json).optJSONArray("documents");
+            if (docs != null) for (int i = 0; i < docs.length(); i++) {
+                JSONObject f = docs.getJSONObject(i).optJSONObject("fields");
+                if (f == null) continue;
+                String target = str(f, "targetOwnerUid");
+                if (!target.isEmpty())
+                    out.put(target, out.getOrDefault(target, 0) + 1);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /** Conta já bloqueada permanentemente? */
+    public static boolean isBanned(Context c, String uid) {
+        try {
+            String json = fs(c, "GET", "moderation/" + enc(uid), null);
+            JSONObject f = new JSONObject(json).optJSONObject("fields");
+            JSONObject b = f == null ? null : f.optJSONObject("banned");
+            return b != null && b.optBoolean("booleanValue", false);
+        } catch (Throwable t) { return false; }
+    }
+
+    /** Bloqueio permanente (só chamar com 2+ denúncias distintas):
+     *  grava moderation/{uid} banned=true; as regras passam a recusar
+     *  publicar, comentar, conversar e mandar suporte dessa conta. */
+    public static void blockPermanently(Context c, String uid,
+            long memberNumber, int reportCount) throws Exception {
+        JSONObject fields = new JSONObject();
+        JSONObject banned = new JSONObject();
+        banned.put("booleanValue", true);
+        fields.put("banned", banned);
+        fields.put("memberNumber", intField(memberNumber));
+        fields.put("reportCount", intField(reportCount));
+        fields.put("suspensionReason",
+            s("Bloqueio permanente: " + reportCount
+                + " denúncias contra o nº " + memberNumber));
+        JSONObject ts = new JSONObject(); ts.put("timestampValue", isoNow());
+        fields.put("updatedAt", ts);
+        JSONObject body = new JSONObject(); body.put("fields", fields);
+        fs(c, "PATCH", "moderation/" + enc(uid)
+            + "?updateMask.fieldPaths=banned"
+            + "&updateMask.fieldPaths=memberNumber"
+            + "&updateMask.fieldPaths=reportCount"
+            + "&updateMask.fieldPaths=suspensionReason"
+            + "&updateMask.fieldPaths=updatedAt", body.toString());
+    }
+
+    /** Localiza a conta pelo número único (ex.: reclamação informou
+     *  "é o nº 3"): consulta users por memberNumber. */
+    public static Doc findByMemberNumber(Context c, long number)
+            throws Exception {
+        JSONObject query = new JSONObject();
+        JSONObject structured = new JSONObject();
+        JSONArray from = new JSONArray();
+        JSONObject col = new JSONObject(); col.put("collectionId", "users");
+        from.put(col); structured.put("from", from);
+        JSONObject where = new JSONObject();
+        JSONObject filter = new JSONObject();
+        JSONObject field = new JSONObject();
+        field.put("fieldPath", "memberNumber");
+        filter.put("field", field);
+        filter.put("op", "EQUAL");
+        filter.put("value", intField(number));
+        where.put("fieldFilter", filter);
+        structured.put("where", where);
+        structured.put("limit", 1);
+        query.put("structuredQuery", structured);
+        String json = fs(c, "POST", ":runQuery", query.toString());
+        JSONArray rows = new JSONArray(json);
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject doc = rows.getJSONObject(i).optJSONObject("document");
+            if (doc == null) continue;
+            JSONObject wrap = new JSONObject();
+            JSONArray docs = new JSONArray(); docs.put(doc);
+            wrap.put("documents", docs);
+            List<Doc> parsed = parseDocs(wrap.toString(), false);
+            if (!parsed.isEmpty()) return parsed.get(0);
+        }
+        return null;
+    }
+
     private static List<Doc> parseDocs(String json, boolean chat) throws Exception {
         List<Doc> out = new ArrayList<>();
         JSONArray docs = new JSONObject(json).optJSONArray("documents");
@@ -244,6 +339,8 @@ public final class Rest {
                 doc.email = first(f, "userEmail", "email");
                 doc.last = str(f, "lastMessage");
                 doc.status = str(f, "status");
+                doc.username = str(f, "username");
+                doc.memberNumber = time(f, "memberNumber");
                 doc.updated = time(f, "updatedAt");
                 if (doc.updated == 0) doc.updated = time(f, "createdAt");
             }

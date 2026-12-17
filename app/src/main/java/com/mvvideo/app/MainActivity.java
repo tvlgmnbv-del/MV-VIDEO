@@ -5961,7 +5961,10 @@ public class MainActivity extends Activity {
             nameRow.addView(text(" ✓", "#2196F3", 22, true));
         }
         idBox.addView(nameRow);
-        TextView handleView = text(username, "#CFCFD8", 16, false);
+        long memberNumber = prefs.getLong("profile_member_number", 0);
+        TextView handleView = text(username
+                        + (memberNumber > 0 ? "  ·  nº " + memberNumber : ""),
+                "#CFCFD8", 16, false);
         handleView.setPadding(0, dp(2), 0, 0);
         idBox.addView(handleView);
         TextView bioView = text(bio.isEmpty() ? "Adicione uma biografia  ›" : bio,
@@ -7011,9 +7014,12 @@ public class MainActivity extends Activity {
             nameRow.addView(text(" ✓", "#2196F3", 22, true));
         }
         idBox.addView(nameRow);
-        TextView usernameView = text((profile.identification.isEmpty()
-                        ? "" : profile.identification + "  ·  ")
-                        + "@" + profile.username + (mine ? "  ·  sua conta" : ""),
+        // 0.47.35: número único visível junto ao @, para qualquer
+        // pessoa informar numa denúncia ("qual é o número dele?").
+        TextView usernameView = text("@" + profile.username
+                        + (profile.memberNumber > 0
+                                ? "  ·  nº " + profile.memberNumber : "")
+                        + (mine ? "  ·  sua conta" : ""),
                 "#CFCFD8", 16, false);
         usernameView.setPadding(0, dp(2), 0, 0);
         idBox.addView(usernameView);
@@ -7433,6 +7439,54 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+
+    // 0.47.35: registra a denúncia no Firebase com uid + número único
+    // do denunciado. Se o perfil já está aberto, usa ele; senão procura
+    // pelo @/nome. Denúncia repetida da mesma pessoa não conta de novo
+    // (documento determinístico no CloudSync).
+    private void sendReportResolved(String targetType, String targetName,
+                                    VideoStore.VideoItem reportedVideo,
+                                    String reason, String details) {
+        if (selectedRemoteProfile != null
+                && (targetName.equals(selectedRemoteProfile.displayName)
+                    || (reportedVideo != null
+                        && selectedRemoteProfile.username.equals(
+                                reportedVideo.ownerUsername)))) {
+            CloudSync.sendReport(targetType, targetName,
+                    selectedRemoteProfile.uid, reason, details,
+                    selectedRemoteProfile.memberNumber,
+                    selectedRemoteProfile.username);
+            return;
+        }
+        String query = reportedVideo != null
+                && reportedVideo.ownerUsername != null
+                && !reportedVideo.ownerUsername.isEmpty()
+                ? "@" + reportedVideo.ownerUsername : targetName;
+        PublicProfileSearch.search(query, new PublicProfileSearch.Callback() {
+            @Override public void onResult(
+                    List<PublicProfileSearch.PublicProfile> profiles) {
+                for (PublicProfileSearch.PublicProfile profile : profiles) {
+                    if (profile.displayName.equals(targetName)
+                            || (reportedVideo != null
+                                && profile.username.equals(
+                                        reportedVideo.ownerUsername))) {
+                        CloudSync.sendReport(targetType, targetName,
+                                profile.uid, reason, details,
+                                profile.memberNumber, profile.username);
+                        return;
+                    }
+                }
+                if (!profiles.isEmpty()) {
+                    PublicProfileSearch.PublicProfile profile = profiles.get(0);
+                    CloudSync.sendReport(targetType, targetName,
+                            profile.uid, reason, details,
+                            profile.memberNumber, profile.username);
+                }
+            }
+            @Override public void onError(String message) {}
+        });
+    }
+
     private void showReportDialog(String targetType, String targetName) {
         showReportDialog(targetType, targetName, null);
     }
@@ -7453,15 +7507,14 @@ public class MainActivity extends Activity {
                     details.setMinLines(2);
                     new AlertDialog.Builder(this)
                             .setTitle(reasons[which])
-                            .setMessage("Nudez, vídeo sem camisa mostrando o tórax ou qualquer sexualização de menor é removido e bloqueado imediatamente pela moderação. Tema sexual com vestimenta adequada, sem mostrar partes íntimas, é permitido. Ao enviar, o vídeo some do seu feed na hora e a denúncia vai para a moderação.")
+                            .setMessage("Ao enviar, o conteúdo some para você na hora e a denúncia fica registrada no Firebase com o número do usuário. Bloqueio permanente da conta só com duas denúncias de pessoas diferentes contra o mesmo número. Tema sexual com vestimenta adequada, sem mostrar partes íntimas, é permitido.")
                             .setView(details)
                             .setPositiveButton("Enviar denúncia", (d, w) -> {
                                 VideoStore.addReport(this, targetType, targetName,
                                         reasons[which], details.getText().toString());
-                                CloudSync.sendReport(targetType, targetName,
-                                        selectedRemoteProfile == null ? ""
-                                                : selectedRemoteProfile.uid,
-                                        reasons[which], details.getText().toString());
+                                sendReportResolved(targetType, targetName,
+                                        reportedVideo, reasons[which],
+                                        details.getText().toString());
                                 ModerationStore.recordReport(this, targetType, targetName, reasons[which]);
                                 String reason = reasons[which];
                                 // Regra final do Marco: tema sexual
@@ -7482,13 +7535,15 @@ public class MainActivity extends Activity {
                                 }
                                 if (prohibited && ("profile".equals(targetType)
                                         || reportedVideo != null)) {
-                                    // Remoção imediata neste aparelho: vídeos da
-                                    // pessoa somem do feed; a moderação remove e
-                                    // pune no servidor pela denúncia enviada.
+                                    // 0.47.35 (regra do Marco): antes de 2
+                                    // denúncias de pessoas diferentes, no
+                                    // máximo esconder para quem denunciou.
+                                    // Bloqueio permanente só no Apoio, ao
+                                    // atingir 2 denúncias contra o número.
                                     VideoStore.setBlocked(this, targetName, true);
-                                    Toast.makeText(this, "Conteúdo bloqueado e removido "
-                                            + "do seu feed. Denúncia enviada para a "
-                                            + "moderação remover e punir.",
+                                    Toast.makeText(this, "Conteúdo escondido para você. "
+                                            + "Denúncia registrada com o número "
+                                            + "do usuário para a moderação.",
                                             Toast.LENGTH_LONG).show();
                                     show("home");
                                 } else if (reportedVideo != null) {
@@ -8666,6 +8721,17 @@ public class MainActivity extends Activity {
         EditText usernameInput = input("Apelido/@, ex.: @meunome", suggestedUsername);
         content.addView(nameInput);
         content.addView(usernameInput);
+        // 0.47.35: número único de entrada, na ordem de registro,
+        // para sempre dele (aparece junto ao @ no perfil).
+        long myMemberNumber = prefs.getLong("profile_member_number", 0);
+        addText(myMemberNumber > 0
+                        ? "Seu número de usuário: nº " + myMemberNumber
+                                + " (único, nunca se repete, é seu para sempre)"
+                        : "Ao confirmar, a plataforma coloca automaticamente "
+                                + "o seu número de usuário único junto ao @, "
+                                + "na ordem de entrada (ex.: se já entraram "
+                                + "duas pessoas, o seu é o nº 3).",
+                "#FFD54F", 15);
         String registeredEmail = AccountSync.currentEmail();
         EditText emailInput = input("E-mail (registra sua conta)",
                 registeredEmail.isEmpty()

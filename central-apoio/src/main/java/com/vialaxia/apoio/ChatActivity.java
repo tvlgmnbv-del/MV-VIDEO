@@ -30,6 +30,10 @@ import java.util.concurrent.Executors;
 /** Conversa individual de um usuário, teclado embaixo. */
 public class ChatActivity extends Activity {
     private String chatId = "", userName = "Usuário";
+    private long memberNumber = 0;
+    private int reportCount = 0;
+    private boolean banned = false;
+    private Button bloquearBtn;
     private TextView messages, status;
     private EditText input;
     private ScrollView scroll;
@@ -48,6 +52,9 @@ public class ChatActivity extends Activity {
             if (chatId == null) chatId = "";
             String n = getIntent().getStringExtra("userName");
             if (n != null && !n.isEmpty()) userName = n;
+            memberNumber = getIntent().getLongExtra("memberNumber", 0);
+            reportCount = getIntent().getIntExtra("reportCount", 0);
+            banned = getIntent().getBooleanExtra("banned", false);
             build();
             Ui.immersive(this);
             refresh();
@@ -91,6 +98,22 @@ public class ChatActivity extends Activity {
         status = Ui.label(this, "Conversa individual — só você e este usuário.",
             14, Color.rgb(255, 220, 120));
         root.addView(status, Ui.lp());
+        // 3.5.1: número único + denúncias + bloqueio permanente só
+        // com 2 denúncias de pessoas diferentes (regra do Marco).
+        bloquearBtn = new Button(this);
+        bloquearBtn.setTextSize(16);
+        bloquearBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        bloquearBtn.setTextColor(Color.WHITE);
+        bloquearBtn.setBackgroundColor(Color.rgb(183, 28, 28));
+        bloquearBtn.setOnClickListener(v -> confirmarBloqueio());
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(24, 8, 24, 8);
+        bloquearBtn.setLayoutParams(blp);
+        root.addView(bloquearBtn);
+        atualizarModeracao();
+        conferirModeracao();
         // 3.5.0: atendimento remoto consentido (tela/câmera/voz/guia).
         Button remoto = new Button(this);
         remoto.setText("📹 Atendimento remoto (tela/câmera/voz)");
@@ -258,6 +281,97 @@ public class ChatActivity extends Activity {
                 finish();
             });
         });
+    }
+
+
+    private void atualizarModeracao() {
+        if (status != null) {
+            StringBuilder sb = new StringBuilder(
+                "Conversa individual — só você e este usuário.");
+            if (memberNumber > 0) sb.append("\nNúmero do usuário: nº ")
+                .append(memberNumber);
+            sb.append("\nDenúncias contra este número: ")
+                .append(reportCount);
+            if (banned) sb.append("\n⛔ Conta bloqueada permanentemente.");
+            status.setText(sb.toString());
+        }
+        if (bloquearBtn != null) {
+            boolean pode = !banned && reportCount >= 2;
+            bloquearBtn.setEnabled(pode);
+            bloquearBtn.setAlpha(pode ? 1f : 0.45f);
+            bloquearBtn.setText(banned
+                ? "⛔ Conta já bloqueada permanentemente"
+                : pode
+                    ? "⛔ Bloquear permanentemente (nº " + memberNumber + ")"
+                    : "Bloqueio permanente só com 2 denúncias ("
+                        + reportCount + "/2)");
+        }
+    }
+
+    private void conferirModeracao() {
+        io.execute(() -> {
+            try {
+                Rest.ensureAnonymous(this);
+                int count = Rest.reportCounts(this)
+                    .getOrDefault(chatId, 0);
+                boolean ban = Rest.isBanned(this, chatId);
+                long numero = memberNumber;
+                if (numero == 0) {
+                    for (Rest.Doc u : Rest.users(this))
+                        if (u.id.equals(chatId)) numero = u.memberNumber;
+                }
+                final long fn = numero;
+                ui.post(() -> {
+                    if (!alive) return;
+                    reportCount = count; banned = ban; memberNumber = fn;
+                    atualizarModeracao();
+                });
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void confirmarBloqueio() {
+        if (reportCount < 2 || banned) return;
+        new AlertDialog.Builder(this)
+            .setTitle("Bloquear permanentemente?")
+            .setMessage(userName + " (nº " + memberNumber + ") tem "
+                + reportCount + " denúncias de pessoas diferentes. "
+                + "Bloqueando, a conta não publica, não comenta, "
+                + "não conversa e não manda suporte. "
+                + "É permanente.")
+            .setPositiveButton("Bloquear permanente", (d, w) -> {
+                bloquearBtn.setEnabled(false);
+                io.execute(() -> {
+                    try {
+                        Rest.ensureAnonymous(this);
+                        int count = Rest.reportCounts(this)
+                            .getOrDefault(chatId, 0);
+                        if (count < 2) throw new Exception(
+                            "Ainda não tem 2 denúncias (" + count + "/2).");
+                        Rest.blockPermanently(this, chatId,
+                            memberNumber, count);
+                        ui.post(() -> {
+                            if (!alive) return;
+                            banned = true; reportCount = count;
+                            atualizarModeracao();
+                            Toast.makeText(this,
+                                "Conta nº " + memberNumber
+                                    + " bloqueada permanentemente.",
+                                Toast.LENGTH_LONG).show();
+                        });
+                    } catch (Throwable t) {
+                        ui.post(() -> {
+                            if (!alive) return;
+                            atualizarModeracao();
+                            Toast.makeText(this, "Não bloqueou: "
+                                + Rest.friendly(t),
+                                Toast.LENGTH_LONG).show();
+                        });
+                    }
+                });
+            })
+            .setNegativeButton("Cancelar", null)
+            .show();
     }
 
     private void refresh() {

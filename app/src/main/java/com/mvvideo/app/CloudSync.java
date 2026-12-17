@@ -35,15 +35,22 @@ final class CloudSync {
         }
     }
 
+    // 0.47.35: denúncia registrada no Firebase com o número único do
+    // denunciado. O documento é determinístico (denunciado_denunciante):
+    // a mesma pessoa denunciando de novo não conta duas vezes — só
+    // denúncias de pessoas diferentes somam para o bloqueio permanente
+    // (2 denúncias, regra do Marco, aplicado no Apoio).
     static void sendReport(String targetType, String targetId,
-                           String targetOwnerUid, String reason, String details) {
+                           String targetOwnerUid, String reason, String details,
+                           long targetMemberNumber, String targetUsername) {
         String uid = AccountSync.currentUid();
-        if (uid.isEmpty()) return;
+        if (uid.isEmpty() || targetOwnerUid == null
+                || targetOwnerUid.isEmpty()
+                || targetOwnerUid.equals(uid)) return;
         Map<String, Object> data = new HashMap<>(FirebaseBackend.reportPayload(
-                uid, targetType, targetId,
-                targetOwnerUid == null || targetOwnerUid.isEmpty()
-                        ? "desconhecido" : targetOwnerUid,
-                reason, details));
-        FirebaseBackend.reportsCollection().document().set(data);
+                uid, targetType, targetId, targetOwnerUid,
+                reason, details, targetMemberNumber, targetUsername));
+        FirebaseBackend.reportsCollection()
+                .document(targetOwnerUid + "_" + uid).set(data);
     }
 }

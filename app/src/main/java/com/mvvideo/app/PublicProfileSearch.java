@@ -34,6 +34,7 @@ final class PublicProfileSearch {
         String displayName = "";
         String username = "";
         String identification = "";
+        long memberNumber;
         String bio = "";
         String photoUrl = "";
         String instagram = "";
@@ -256,6 +257,7 @@ final class PublicProfileSearch {
         profile.displayName = text(doc, "displayName");
         profile.username = ProfileStore.normalizeUsername(text(doc, "username"));
         profile.identification = text(doc, "identification");
+        profile.memberNumber = number(doc, "memberNumber");
         if (profile.displayName.isEmpty() || profile.username.isEmpty()) return;
         profile.bio = text(doc, "bio");
         String photoUrl = text(doc, "photoUrl");
