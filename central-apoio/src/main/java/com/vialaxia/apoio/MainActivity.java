@@ -242,31 +242,6 @@ public class MainActivity extends Activity {
         });
         root.addView(testar, Ui.lp());
 
-        // Escolha do som da mensagem: toca para ouvir e ja guarda.
-        root.addView(Ui.label(this, "Som da mensagem (toque para ouvir e escolher)",
-            16, Color.WHITE), Ui.lp());
-        final String[] nomesSom = {
-            "Som 1 — Sino pim pim pim",
-            "Som 2 — Marimba alegre",
-            "Som 3 — Apito chamando"};
-        final Button[] botoesSom = new Button[3];
-        for (int i = 0; i < 3; i++) {
-            final int qual = i + 1;
-            botoesSom[i] = Ui.button(this, nomesSom[i]);
-            botoesSom[i].setOnClickListener(v -> {
-                Notify.escolherSom(this, qual);
-                Notify.tocarSom(this, qual);
-                for (int j = 0; j < 3; j++)
-                    botoesSom[j].setText((j + 1 == qual ? "\u2713 " : "")
-                        + nomesSom[j]);
-                status.setText("Som escolhido: " + nomesSom[qual - 1]
-                    + ". E esse que vai tocar quando chegar mensagem.");
-            });
-            if (Notify.somEscolhido(this) == qual)
-                botoesSom[i].setText("\u2713 " + nomesSom[i]);
-            root.addView(botoesSom[i], Ui.lp());
-        }
-
         Button sair = Ui.button(this, "Bloquear");
         sair.setOnClickListener(v -> {
             ApoioApp.unlocked = false;

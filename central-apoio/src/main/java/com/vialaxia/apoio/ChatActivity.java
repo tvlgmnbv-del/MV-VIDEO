@@ -13,6 +13,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.ViewGroup;
@@ -90,6 +91,25 @@ public class ChatActivity extends Activity {
         status = Ui.label(this, "Conversa individual — só você e este usuário.",
             14, Color.rgb(255, 220, 120));
         root.addView(status, Ui.lp());
+        // 3.5.0: atendimento remoto consentido (tela/câmera/voz/guia).
+        Button remoto = new Button(this);
+        remoto.setText("📹 Atendimento remoto (tela/câmera/voz)");
+        remoto.setTextSize(16);
+        remoto.setTextColor(Color.WHITE);
+        remoto.setTypeface(Typeface.DEFAULT_BOLD);
+        remoto.setBackgroundColor(Color.rgb(21, 101, 192));
+        remoto.setOnClickListener(v -> {
+            Intent intent = new Intent(this, RemoteActivity.class);
+            intent.putExtra("chatId", chatId);
+            intent.putExtra("userName", userName);
+            startActivity(intent);
+        });
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        rp.setMargins(24, 8, 24, 8);
+        remoto.setLayoutParams(rp);
+        root.addView(remoto);
 
         scroll = new ScrollView(this);
         messages = new TextView(this);

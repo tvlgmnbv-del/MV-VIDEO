@@ -190,6 +190,45 @@ public final class Rest {
         }
     }
 
+
+    /** 3.5.0 — Atendimento remoto consentido: lê a sessão do usuário
+     *  (support_sessions/{chatId}). Devolve os campos ou null. */
+    public static JSONObject session(Context c, String chatId) {
+        try {
+            String json = fs(c, "GET", "support_sessions/" + enc(chatId), null);
+            return new JSONObject(json).optJSONObject("fields");
+        } catch (Throwable t) { return null; }
+    }
+
+    /** Grava só os campos indicados da sessão (voz do Marco, guia
+     *  "toque aqui", sugestão de nome/@/e-mail, encerrar). */
+    public static void patchSession(Context c, String chatId,
+            JSONObject fields, String[] masks) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("fields", fields);
+        StringBuilder path = new StringBuilder(
+            "support_sessions/" + enc(chatId) + "?");
+        for (int i = 0; i < masks.length; i++) {
+            if (i > 0) path.append("&");
+            path.append("updateMask.fieldPaths=").append(masks[i]);
+        }
+        fs(c, "PATCH", path.toString(), body.toString());
+    }
+
+    public static JSONObject strField(String v) throws Exception {
+        return s(v);
+    }
+    public static JSONObject intField(long v) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("integerValue", String.valueOf(v));
+        return o;
+    }
+    public static JSONObject doubleField(double v) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("doubleValue", v);
+        return o;
+    }
+
     private static List<Doc> parseDocs(String json, boolean chat) throws Exception {
         List<Doc> out = new ArrayList<>();
         JSONArray docs = new JSONObject(json).optJSONArray("documents");

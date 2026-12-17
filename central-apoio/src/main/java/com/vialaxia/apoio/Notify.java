@@ -23,13 +23,14 @@ public final class Notify {
     /** Id fixo: uma notificacao so, com numero = bolinha no icone. */
     public static final int ID_NOTIF = 42;
 
-    /** Som escolhido pelo Marco (1 sino, 2 marimba, 3 apito). */
+    /** Som fixo escolhido pelo Marco no chat: Som 2, marimba alegre,
+     *  seguido da voz "mensagem de usuário, mensagem de usuário".
+     *  Sem escolha dentro do Apoio. */
     public static int somEscolhido(Context c) {
-        int v = ApoioApp.prefs(c).getInt("som_mensagem", 1);
-        return (v >= 1 && v <= 3) ? v : 1;
+        return 2;
     }
     public static void escolherSom(Context c, int qual) {
-        ApoioApp.prefs(c).edit().putInt("som_mensagem", qual).apply();
+        // Som fixo (marimba alegre); nada a escolher.
     }
 
     /** Limpa a bolinha vermelha do icone (abriu/leu). */
