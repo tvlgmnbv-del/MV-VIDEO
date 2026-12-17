@@ -1,4 +1,10 @@
 rules_version = '2';
+// SINCRONIZADO com ~/workspace/pix-diamantes/firestore.rules.novo
+// (regras publicadas) + leitura pública de config/apoioUpdate
+// (setinha do Apoio) + presente amarrado ao débito + mídia do
+// bate-papo + dono grava copiedAt do próprio pedido Pix.
+// NUNCA publicar arquivo antigo de pasta de versão: quebra Pix,
+// presentes, Apoio e a setinha do Apoio de uma vez.
 
 // Regras fechadas do MV Vídeo. 0.47.11: apagar reserva antiga com dono em ownerUid, dono sempre lê o próprio perfil e vídeo semeado sem ownerUid continua legível. 0.47.9: suporte grava pela própria conversa (support_chats/{uid} do dono, mesmo se o documento antigo estiver sem o campo uid) e feed público aprovado continua legível para conta logada/anônima. 0.47.8: sincronização de perfil não pode
 // cair por dado antigo (reserva de @ órfã, campo do servidor nulo/omitido,
@@ -450,7 +456,7 @@ service cloud.firestore {
       allow read: if isParticipant();
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(
-            ['participantUids', 'lastMessageText', 'createdAt', 'updatedAt'])
+            ['participantUids', 'lastMessageText', 'lastSenderUid', 'createdAt', 'updatedAt'])
         && request.resource.data.participantUids.size() == 2
         && request.auth.uid in request.resource.data.participantUids
         && request.resource.data.participantUids[0] != request.resource.data.participantUids[1]
@@ -460,7 +466,7 @@ service cloud.firestore {
       allow update: if isParticipant()
         && participantsNotBlocked()
         && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['lastMessageText', 'updatedAt'])
+            .hasOnly(['lastMessageText', 'lastSenderUid', 'updatedAt'])
         && validText(request.resource.data.lastMessageText, 200);
       allow delete: if false;
 
@@ -476,14 +482,19 @@ service cloud.firestore {
           && request.auth.uid in conversationData().participantUids
           && !blockedBetween(conversationData().participantUids[0],
                              conversationData().participantUids[1])
-          && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt', 'kind', 'audioData', 'audioDurationMs'])
+          && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt', 'kind', 'audioData', 'audioDurationMs', 'mediaData', 'mediaMime'])
           && request.resource.data.senderUid == request.auth.uid
           && validRequiredText(request.resource.data.text, 4000)
           && (!('kind' in request.resource.data)
-              || request.resource.data.kind in ['text', 'audio'])
+              || request.resource.data.kind in ['text', 'audio', 'image', 'video'])
           && (!('audioData' in request.resource.data)
               || (request.resource.data.audioData is string
                   && request.resource.data.audioData.size() <= 950000))
+          && (!('mediaData' in request.resource.data)
+              || (request.resource.data.mediaData is string
+                  && request.resource.data.mediaData.size() <= 950000))
+          && (!('mediaMime' in request.resource.data)
+              || validText(request.resource.data.mediaMime, 60))
           && (!('audioDurationMs' in request.resource.data)
               || (request.resource.data.audioDurationMs is int
                   && request.resource.data.audioDurationMs >= 0
@@ -594,6 +605,14 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Versão mais nova do Apoio (setinha dele): leitura pública,
+    // escrita só pelo dono no console do Firebase. Sem esta
+    // regra a setinha do Apoio não lia a própria atualização.
+    match /config/apoioUpdate {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // Contador de entrada para o nome de identificação (Gabriel03,
     // Matheus2ML): conta logada só lê e só soma 1 por vez, na mesma
     // transação que grava o perfil público com a identificação.
@@ -616,8 +635,110 @@ service cloud.firestore {
     // aplicativo nunca grava aqui — compra só credita depois da
     // confirmação do Google Play no servidor.
     match /diamondWallets/{uid} {
-      allow read: if signedIn() && request.auth.uid == uid;
-      allow write: if false;
+      allow read: if isSupportAdmin()
+        || (signedIn() && request.auth.uid == uid);
+      // Credito manual (Pix) so pelo admin do Apoio.
+      allow write: if isSupportAdmin();
+      // Presente de live (transacao do cliente): quem envia so pode
+      // DIMINUIR o proprio balance (debito, nunca aumentar, nunca
+      // negativo), com received e os demais campos iguais, exceto
+      // updatedAt. Ninguem diminui received de ninguem.
+      allow update: if signedIn()
+        && uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['balance', 'received', 'updatedAt'])
+        && 'balance' in request.resource.data
+        && request.resource.data.balance is int
+        && request.resource.data.balance >= 0
+        && request.resource.data.balance
+            < resource.data.get('balance', 0)
+        && request.resource.data.get('received', 0)
+            == resource.data.get('received', 0);
+      // Quem recebe: outro usuario logado so pode AUMENTAR o
+      // received DEBITANDO o mesmo valor da propria carteira na
+      // MESMA transacao (getAfter confere o saldo final de quem
+      // envia). Sem debito igual, nao credita: presente nao
+      // infla received de graca. Auto-presente (uid == quem
+      // envia) continua fora daqui.
+      allow update: if signedIn()
+        && uid != request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['balance', 'received', 'updatedAt'])
+        && 'received' in request.resource.data
+        && request.resource.data.received is int
+        && request.resource.data.received
+            > resource.data.get('received', 0)
+        && request.resource.data.get('balance', 0)
+            == resource.data.get('balance', 0)
+        && exists(/databases/$(database)/documents/diamondWallets/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/diamondWallets/$(request.auth.uid)).data.get('balance', 0)
+            == get(/databases/$(database)/documents/diamondWallets/$(request.auth.uid)).data.get('balance', 0)
+               - (request.resource.data.received
+                  - resource.data.get('received', 0));
+      // Carteira nova do recebedor so nasce com balance 0 e
+      // received igual ao debito de quem envia na mesma
+      // transacao. A propria so nasce zerada. Saldo de verdade
+      // so entra pelo admin (Pix) acima.
+      allow create: if signedIn()
+        && request.resource.data.keys().size() <= 6
+        && (!('uid' in request.resource.data)
+            || request.resource.data.uid == uid)
+        && 'balance' in request.resource.data
+        && request.resource.data.balance is int
+        && request.resource.data.balance == 0
+        && (!('received' in request.resource.data)
+            || (request.resource.data.received is int
+                && request.resource.data.received >= 0))
+        && ((uid == request.auth.uid
+             && request.resource.data.get('received', 0) == 0)
+            || (uid != request.auth.uid
+                && request.resource.data.get('received', 0) > 0
+                && exists(/databases/$(database)/documents/diamondWallets/$(request.auth.uid))
+                && getAfter(/databases/$(database)/documents/diamondWallets/$(request.auth.uid)).data.get('balance', 0)
+                    == get(/databases/$(database)/documents/diamondWallets/$(request.auth.uid)).data.get('balance', 0)
+                       - request.resource.data.get('received', 0)));
+    }
+    // Presente de live: registro da auditoria. So quem enviou cria
+    // (fromUid == conta logada, cost inteiro positivo); le quem
+    // enviou, quem recebeu ou o admin; ninguem altera nem apaga.
+    match /giftEvents/{eventId} {
+      allow get: if signedIn()
+        && (resource == null
+            || isSupportAdmin()
+            || resource.data.get('fromUid', '') == request.auth.uid
+            || resource.data.get('toUid', '') == request.auth.uid);
+      allow list: if isSupportAdmin()
+        || (signedIn()
+            && (resource.data.get('fromUid', '') == request.auth.uid
+                || resource.data.get('toUid', '') == request.auth.uid));
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['fromUid', 'fromName', 'fromNumber', 'toUid', 'toUsername',
+             'giftName', 'giftEmoji', 'quantity', 'cost', 'createdAt'])
+        && request.resource.data.get('fromUid', '') == request.auth.uid
+        && validRequiredText(request.resource.data.get('toUid', ''), 200)
+        && request.resource.data.get('toUid', '') != request.auth.uid
+        && (!('fromName' in request.resource.data)
+            || validText(request.resource.data.fromName, 80))
+        && (!('fromNumber' in request.resource.data)
+            || (request.resource.data.fromNumber is int
+                && request.resource.data.fromNumber >= 0))
+        && (!('toUsername' in request.resource.data)
+            || validText(request.resource.data.toUsername, 30))
+        && (!('giftName' in request.resource.data)
+            || validText(request.resource.data.giftName, 80))
+        && (!('giftEmoji' in request.resource.data)
+            || validText(request.resource.data.giftEmoji, 32))
+        && 'quantity' in request.resource.data
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity >= 1
+        && 'cost' in request.resource.data
+        && request.resource.data.cost is int
+        && request.resource.data.cost > 0
+        && (!('createdAt' in request.resource.data)
+            || request.resource.data.createdAt is int
+            || request.resource.data.createdAt is timestamp);
+      allow update, delete: if false;
     }
     match /diamondTransactions/{uid}/items/{txId} {
       allow read: if signedIn() && request.auth.uid == uid;
@@ -707,6 +828,78 @@ service cloud.firestore {
         && request.resource.data.status in ['requested', 'sharing', 'ended']
         && request.resource.data.consent in ['yes', 'no'];
       allow delete: if false;
+    }
+
+    // Venda manual de diamantes via Pix: dados de recebimento sao
+    // publicos p/ o app mostrar chave/QR; escrita so do admin.
+    match /config/pix {
+      allow read: if true;
+      allow write: if isSupportAdmin();
+    }
+
+    // Pedido de diamantes via Pix: usuario cria so o proprio pedido,
+    // sempre comecando em 'aguardando'; dono ou admin leem; so o admin
+    // muda o status (aprovar/recusar) ou apaga. Credito do saldo e
+    // separado, na diamondWallets, tambem so pelo admin.
+    match /diamondOrders/{orderId} {
+      allow get: if isSupportAdmin()
+        || (signedIn()
+            && (resource == null
+                || resource.data.get('uid', '') == request.auth.uid));
+      allow list: if isSupportAdmin()
+        || (signedIn()
+            && resource.data.get('uid', '') == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'aguardando'
+        && request.resource.data.keys().size() <= 24
+        && (!('diamonds' in request.resource.data)
+            || (request.resource.data.diamonds is int
+                && request.resource.data.diamonds > 0
+                && request.resource.data.diamonds <= 1000000))
+        && (!('diamantes' in request.resource.data)
+            || (request.resource.data.diamantes is int
+                && request.resource.data.diamantes > 0
+                && request.resource.data.diamantes <= 1000000))
+        && (!('amountReais' in request.resource.data)
+            || ((request.resource.data.amountReais is int
+                 || request.resource.data.amountReais is float)
+                && request.resource.data.amountReais > 0
+                && request.resource.data.amountReais <= 100000))
+        && (!('valorReais' in request.resource.data)
+            || ((request.resource.data.valorReais is int
+                 || request.resource.data.valorReais is float)
+                && request.resource.data.valorReais > 0
+                && request.resource.data.valorReais <= 100000))
+        && (!('amount' in request.resource.data)
+            || ((request.resource.data.amount is int
+                 || request.resource.data.amount is float)
+                && request.resource.data.amount > 0
+                && request.resource.data.amount <= 100000))
+        && (!('valor' in request.resource.data)
+            || ((request.resource.data.valor is int
+                 || request.resource.data.valor is float)
+                && request.resource.data.valor > 0
+                && request.resource.data.valor <= 100000))
+        && (!('userName' in request.resource.data)
+            || validText(request.resource.data.userName, 200))
+        && (!('createdAt' in request.resource.data)
+            || request.resource.data.createdAt is int
+            || request.resource.data.createdAt is timestamp);
+      // Dono do pedido so grava copiedAt (copiou o codigo). O
+      // prazo expiresAt (30 min do servidor/pedido) nao e
+      // encurtado pela contagem visual de 4 minutos.
+      allow update: if signedIn()
+        && resource.data.get('uid', '') == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['copiedAt'])
+        && request.resource.data.copiedAt is int;
+      allow update, delete: if isSupportAdmin();
+    }
+
+    // Comandos do admin (Apoio): ninguem alem do admin le ou escreve.
+    match /admin_commands/{commandId} {
+      allow read, write: if isSupportAdmin();
     }
 
     match /{document=**} {

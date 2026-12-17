@@ -142,6 +142,12 @@ final class GiftShop {
     static void send(String fromUid, String fromName, long fromNumber,
                      String toUid, String toUsername, Gift gift, int quantity,
                      SendCallback callback) {
+        if (fromUid == null || toUid == null
+                || fromUid.equals(toUid)) {
+            callback.onError("Você não pode presentear a si mesmo. "
+                    + "Escolha outra pessoa.");
+            return;
+        }
         final int cost = gift.price * Math.max(1, quantity);
         FirebaseFirestore db = FirebaseFirestore.getInstance();
         DocumentReference senderWallet =

@@ -58,6 +58,9 @@ public class LiveActivity extends Activity {
     private HandlerThread thread;
     private Handler handler;
     private boolean live;
+    // Para que a câmera abriu: teste facial NÃO é live. Só o
+    // botão "Começar live" (depois de aprovado) marca ao vivo.
+    private boolean previewForFaceTest;
     private boolean faceTestPassed;
     private boolean faceTestRunning;
     // 0.47.38: foto do Marco no meio da tela da live. Some assim
@@ -133,11 +136,12 @@ public class LiveActivity extends Activity {
     // somem e não voltam em nenhum estado do teste/live — a
     // câmera da pessoa aparece limpa. Só voltam se cancelar,
     // negar permissão ou o teste ficar inconclusivo sem live.
-    // 0.47.44 (Marco): arco oval no formato do rosto — a live só
-    // é aprovada com o rosto dentro do arco, certinho, mais os
-    // movimentos pedidos. Fora do arco não aprova (inconclusivo,
-    // sem punir). Teste exigente: de cada dez, quem não alinhar
-    // o rosto e obedecer os movimentos fica de fora desta vez.
+    // Marco (11:20): pode aprovar a live, mas é SÓ A CABEÇA que
+    // tem que estar dentro do redondo/arco certinho — não o corpo
+    // inteiro. Aprovação exige cabeça/rosto dentro do arco, no
+    // tamanho e centro certos, junto dos movimentos guiados
+    // (olhar câmera, cabeça lados/cima/baixo). Fora do arco não
+    // aprova e não pune: inconclusivo, sem bloqueio.
     private void installFaceOval() {
         android.view.ViewGroup parent =
                 (android.view.ViewGroup) preview.getParent();
@@ -261,6 +265,7 @@ public class LiveActivity extends Activity {
     private void resumeLive() {
         if (!live || !paused) return;
         hideMarcoPhoto();
+        previewForFaceTest = false;
         paused = false;
         status.setText("Retomando a live…");
         updateLiveControls();
@@ -572,6 +577,8 @@ public class LiveActivity extends Activity {
 
     private void openCameraForFaceTest() {
         hideMarcoPhoto();
+        previewForFaceTest = true;
+        live = false;
         openCamera();
         faceStep = 0;
         firstSideSign = 0;
@@ -589,7 +596,7 @@ public class LiveActivity extends Activity {
     // para o outro, para cima e para baixo. Obedeceu = aprovado.
     private void showFaceStepPrompt() {
         String[] prompts = {
-                "1 de 5 — Coloque o rosto dentro do arco verde, certinho, e olhe para a câmera 🙂",
+                "1 de 5 — Coloque só a cabeça dentro do arco verde, certinho no centro, e olhe para a câmera 🙂",
                 "2 de 5 — Vire a cabeça para um lado ↩️",
                 "3 de 5 — Agora vire para o outro lado ↪️",
                 "4 de 5 — Levante a cabeça, olhe para cima ⬆️",
@@ -601,21 +608,96 @@ public class LiveActivity extends Activity {
         }
     }
 
+    private boolean faceDetectBusy;
+
+    // Medição (Marco 11:20): só a CABEÇA dentro do arco redondo.
+    // O detector acha o rosto (centro entre os olhos + distância
+    // dos olhos); daí estima a caixa da cabeça (largura ≈ 2,3× a
+    // distância dos olhos, altura ≈ 3,1×, centro um pouco abaixo
+    // dos olhos) e exige essa cabeça inteira dentro da elipse do
+    // arco desenhado na tela, no centro e tamanho certos — o
+    // corpo não entra na conta. Vale em todos os passos, junto
+    // dos movimentos. Fora do arco: não aprova, não pune.
+    private boolean headInsideOval(PointF mid, float eyes,
+                                   int bitmapW, int bitmapH,
+                                   float confidence) {
+        if (confidence < 0.35f || eyes <= 0) return false;
+        if (preview.getWidth() <= 0 || preview.getHeight() <= 0
+                || faceOval == null || faceOval.getWidth() <= 0) {
+            return false;
+        }
+        float scaleX = (float) preview.getWidth() / bitmapW;
+        float scaleY = (float) preview.getHeight() / bitmapH;
+        float headCx = mid.x * scaleX;
+        float headCy = (mid.y + eyes * 0.35f) * scaleY;
+        float headRx = eyes * 2.3f * scaleX / 2f;
+        float headRy = eyes * 3.1f * scaleY / 2f;
+        float ovalCx = faceOval.getLeft() + faceOval.getWidth() / 2f
+                - preview.getLeft();
+        float ovalCy = faceOval.getTop() + faceOval.getHeight() / 2f
+                - preview.getTop();
+        float ovalRx = faceOval.getWidth() / 2f;
+        float ovalRy = faceOval.getHeight() / 2f;
+        // Tamanho certo: nem longe demais (cabeça pequena no
+        // arco), nem perto demais (cabeça maior que o arco). Ao
+        // virar a cabeça os olhos "encolhem", então o mínimo é
+        // menor nos passos de movimento.
+        float widthRatio = (headRx * 2f) / faceOval.getWidth();
+        float minRatio = faceStep == 0 ? 0.42f : 0.30f;
+        if (widthRatio < minRatio || widthRatio > 0.98f) return false;
+        if (headRx >= ovalRx || headRy >= ovalRy) return false;
+        float dx = (headCx - ovalCx) / (ovalRx - headRx);
+        float dy = (headCy - ovalCy) / (ovalRy - headRy);
+        return dx * dx + dy * dy <= 1.0f;
+    }
+
     private void detectFaceStep() {
-        if (!faceTestRunning) return;
+        if (!faceTestRunning || faceDetectBusy) return;
         hideMarcoPhoto();
-        FaceDetector.Face face = null;
+        Bitmap bitmap = null;
         try {
-            Bitmap bitmap = preview.getBitmap(320, 320);
-            if (bitmap != null) {
-                Bitmap rgb = bitmap.copy(Bitmap.Config.RGB_565, false);
+            int previewW = Math.max(1, preview.getWidth());
+            int previewH = Math.max(1, preview.getHeight());
+            int bitmapW = 320;
+            int bitmapH = Math.max(2, Math.round(
+                    320f * previewH / previewW));
+            if (bitmapH % 2 != 0) bitmapH++;
+            bitmap = preview.getBitmap(bitmapW, bitmapH);
+        } catch (Exception ignored) {
+        }
+        if (bitmap == null) {
+            evaluateFaceStep(null, 0, 0);
+            return;
+        }
+        // Detecção fora da thread da tela (não trava a live).
+        faceDetectBusy = true;
+        final Bitmap captured = bitmap;
+        new Thread(() -> {
+            FaceDetector.Face face = null;
+            try {
+                Bitmap rgb = captured.copy(
+                        Bitmap.Config.RGB_565, false);
                 FaceDetector detector = new FaceDetector(
                         rgb.getWidth(), rgb.getHeight(), 1);
                 FaceDetector.Face[] faces = new FaceDetector.Face[1];
-                if (detector.findFaces(rgb, faces) > 0) face = faces[0];
+                if (detector.findFaces(rgb, faces) > 0) {
+                    face = faces[0];
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
-        }
+            final FaceDetector.Face found = face;
+            runOnUiThread(() -> {
+                faceDetectBusy = false;
+                if (faceTestRunning) {
+                    evaluateFaceStep(found, captured.getWidth(),
+                            captured.getHeight());
+                }
+            });
+        }).start();
+    }
+
+    private void evaluateFaceStep(FaceDetector.Face face,
+                                  int bitmapW, int bitmapH) {
         long inStep = System.currentTimeMillis() - faceStepStartedAt;
         boolean done = false;
         if (face != null) {
@@ -623,50 +705,41 @@ public class LiveActivity extends Activity {
             face.getMidPoint(mid);
             float poseY = face.pose(FaceDetector.Face.EULER_Y);
             float poseX = face.pose(FaceDetector.Face.EULER_X);
-            // Rosto dentro do arco: centro perto do meio da imagem
-            // (320x320), tamanho de rosto de verdade e confiança
-            // boa. Fora do arco, o passo não conta.
             float eyes = face.eyesDistance();
-            boolean insideOval = mid.x >= 95f && mid.x <= 225f
-                    && mid.y >= 70f && mid.y <= 250f
-                    && eyes >= 45f && eyes <= 170f
-                    && face.confidence() >= 0.35f;
+            boolean insideOval = headInsideOval(mid, eyes, bitmapW,
+                    bitmapH, face.confidence());
             if (!insideOval) {
-                status.setText("Coloque o rosto dentro do arco "
-                        + "verde, certinho, nem muito perto nem "
-                        + "muito longe 🙂");
+                status.setText("Coloque só a cabeça dentro do arco "
+                        + "verde, certinha no centro, nem muito "
+                        + "perto nem muito longe 🙂");
                 if (inStep < 8000) {
                     preview.postDelayed(this::detectFaceStep, 300);
                 } else {
                     faceTestRunning = false;
+                    previewForFaceTest = false;
                     setFaceOvalVisible(false);
                     closeCamera();
-                    status.setText("O rosto não ficou dentro do "
+                    status.setText("A cabeça não ficou dentro do "
                             + "arco no teste. A live não foi "
                             + "liberada desta vez, sem nenhuma "
                             + "punição. Tente de novo com boa luz, "
-                            + "rosto dentro do arco verde.");
+                            + "só a cabeça dentro do arco verde.");
                     showMarcoPhoto();
                     updateLiveGate(false);
                 }
                 return;
             }
             if (faceStep == 0) {
-                // Rosto de verdade olhando para a câmera: guarda a
-                // posição central como referência dos movimentos.
                 if (faceBaseX < 0) {
                     faceBaseX = mid.x;
                     faceBaseY = mid.y;
                 }
                 done = inStep >= 1500;
             } else if (faceStep == 1 || faceStep == 2) {
-                // Virar para um lado e depois para o outro: aceita
-                // a pose da cabeça ou o deslocamento do rosto, em
-                // qualquer sentido primeiro — o segundo tem que ser
-                // o sentido contrário.
                 int sign = 0;
                 if (Math.abs(poseY) >= 18f) sign = poseY > 0 ? 1 : -1;
-                else if (faceBaseX >= 0 && Math.abs(mid.x - faceBaseX) >= 34f) {
+                else if (faceBaseX >= 0
+                        && Math.abs(mid.x - faceBaseX) >= 30f) {
                     sign = mid.x > faceBaseX ? 1 : -1;
                 }
                 if (sign != 0 && inStep >= 700) {
@@ -674,14 +747,15 @@ public class LiveActivity extends Activity {
                         firstSideSign = sign;
                         done = true;
                     } else {
-                        done = firstSideSign == 0 || sign == -firstSideSign;
+                        done = firstSideSign == 0
+                                || sign == -firstSideSign;
                     }
                 }
             } else {
-                // Para cima e depois para baixo, idem.
                 int sign = 0;
                 if (Math.abs(poseX) >= 15f) sign = poseX > 0 ? 1 : -1;
-                else if (faceBaseY >= 0 && Math.abs(mid.y - faceBaseY) >= 30f) {
+                else if (faceBaseY >= 0
+                        && Math.abs(mid.y - faceBaseY) >= 30f) {
                     sign = mid.y > faceBaseY ? 1 : -1;
                 }
                 if (sign != 0 && inStep >= 700) {
@@ -689,7 +763,8 @@ public class LiveActivity extends Activity {
                         firstTiltSign = sign;
                         done = true;
                     } else {
-                        done = firstTiltSign == 0 || sign == -firstTiltSign;
+                        done = firstTiltSign == 0
+                                || sign == -firstTiltSign;
                     }
                 }
             }
@@ -698,13 +773,15 @@ public class LiveActivity extends Activity {
             faceStep++;
             if (faceStep >= 5) {
                 faceTestRunning = false;
+                previewForFaceTest = false;
                 setFaceOvalVisible(false);
                 faceTestPassed = true;
                 closeCamera();
                 hideMarcoPhoto();
                 status.setText("Teste aprovado ✅ Você pode iniciar a live agora.");
                 updateLiveGate(false);
-                Toast.makeText(this, "Teste aprovado! Toque em Começar live.",
+                Toast.makeText(this,
+                        "Teste aprovado! Toque em Começar live.",
                         Toast.LENGTH_LONG).show();
                 return;
             }
@@ -713,14 +790,13 @@ public class LiveActivity extends Activity {
             preview.postDelayed(this::detectFaceStep, 350);
             return;
         }
-        // Tempo generoso por passo; se não der para ler o rosto/
-        // movimento, é inconclusivo: não libera, não bloqueia,
-        // não pune — a pessoa tenta de novo com boa luz.
+        // Inconclusivo: não libera, não bloqueia, não pune.
         if (inStep < 6000) {
             preview.postDelayed(this::detectFaceStep, 300);
             return;
         }
         faceTestRunning = false;
+        previewForFaceTest = false;
         setFaceOvalVisible(false);
         closeCamera();
         status.setText("Não consegui confirmar o movimento da cabeça no teste. "
@@ -765,6 +841,7 @@ public class LiveActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, REQ_LIVE_PERMISSION);
             return;
         }
+        previewForFaceTest = false;
         if (!preview.isAvailable()) {
             preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCamera(); }
@@ -779,6 +856,8 @@ public class LiveActivity extends Activity {
     }
 
     private void openCamera() {
+        // Uma thread de câmera por vez: fecha a anterior antes.
+        closeCamera();
         try {
             thread = new HandlerThread("mv-live");
             thread.start();
@@ -844,6 +923,16 @@ public class LiveActivity extends Activity {
                                 session.setRepeatingRequest(builder.build(), null, handler);
                                 runOnUiThread(() -> {
                                     hideMarcoPhoto();
+                                    if (previewForFaceTest) {
+                                        // Preview do teste: NÃO está
+                                        // ao vivo, botão não vira
+                                        // "encerrar".
+                                        live = false;
+                                        toggle.setText(
+                                                "Testando…");
+                                        updateLiveControls();
+                                        return;
+                                    }
                                     live = true;
                                     paused = false;
                                     toggle.setText("Encerrar live");

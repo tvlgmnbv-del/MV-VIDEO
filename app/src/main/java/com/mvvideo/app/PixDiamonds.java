@@ -67,8 +67,16 @@ final class PixDiamonds {
         void onError(String message);
     }
 
+    // Validade real do pedido no dado: 30 minutos (igual ao
+    // servidor automático). A contagem visual de 4 minutos ao
+    // copiar é só o pedido de pressa na tela — nunca sobrescreve
+    // este prazo, senão o Apoio mostra "expirado" com o Pix
+    // ainda válido.
+    static final long ORDER_VALIDITY_MS = 30L * 60L * 1000L;
+
     static void createOrder(String uid, long memberNumber, String userName,
-                            int diamonds, OrderCallback callback) {
+                            int diamonds, String clientOrderId,
+                            OrderCallback callback) {
         long now = System.currentTimeMillis();
         Map<String, Object> order = new HashMap<>();
         order.put("uid", uid);
@@ -78,23 +86,51 @@ final class PixDiamonds {
         order.put("amountReais", amountReais(diamonds));
         order.put("status", "aguardando");
         order.put("createdAt", now);
-        // A contagem de 4 minutos começa quando o usuário copia o
-        // código; expiresAt é atualizado nesse momento.
-        order.put("expiresAt", 0L);
-        FirebaseFirestore.getInstance().collection("diamondOrders")
-                .add(order)
-                .addOnSuccessListener(ref -> callback.onCreated(ref.getId()))
-                .addOnFailureListener(e -> callback.onError(
-                        "Não consegui registrar o pedido. "
-                        + "Verifique a internet e tente de novo."));
+        order.put("expiresAt", now + ORDER_VALIDITY_MS);
+        // Id determinístico da tentativa: tocar duas vezes, dar
+        // timeout, tentar de novo ou ficar offline enfileirado
+        // grava SEMPRE o mesmo documento — nunca duplica pedido.
+        String orderId = clientOrderId == null
+                || clientOrderId.isEmpty()
+                ? uid + "_" + now : clientOrderId;
+        com.google.firebase.firestore.DocumentReference ref =
+                FirebaseFirestore.getInstance()
+                        .collection("diamondOrders").document(orderId);
+        ref.set(order)
+                .addOnSuccessListener(unused ->
+                        callback.onCreated(orderId))
+                .addOnFailureListener(e -> {
+                    // Se a primeira gravação chegou ao servidor e
+                    // só a resposta se perdeu, a segunda vira
+                    // "update" e a regra recusa — mas o pedido
+                    // existe: confere e trata como criado.
+                    ref.get()
+                            .addOnSuccessListener(doc -> {
+                                if (doc != null && doc.exists()
+                                        && uid.equals(
+                                                doc.getString("uid"))) {
+                                    callback.onCreated(orderId);
+                                } else {
+                                    callback.onError(
+                                            "Não consegui registrar o "
+                                            + "pedido. Verifique a "
+                                            + "internet e tente de novo.");
+                                }
+                            })
+                            .addOnFailureListener(ignored ->
+                                    callback.onError(
+                                            "Não consegui registrar o "
+                                            + "pedido. Verifique a "
+                                            + "internet e tente de novo."));
+                });
     }
 
+    // Copiar grava só copiedAt. O prazo (expiresAt) é o do
+    // servidor/pedido (30 min) e não é encurtado para 4 min.
     static void markCopied(String orderId) {
         if (orderId == null || orderId.isEmpty()) return;
-        long now = System.currentTimeMillis();
         Map<String, Object> update = new HashMap<>();
-        update.put("copiedAt", now);
-        update.put("expiresAt", now + 4L * 60L * 1000L);
+        update.put("copiedAt", System.currentTimeMillis());
         FirebaseFirestore.getInstance().collection("diamondOrders")
                 .document(orderId).update(update);
     }

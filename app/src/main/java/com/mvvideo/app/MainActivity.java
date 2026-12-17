@@ -47,6 +47,7 @@ import android.text.TextWatcher;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -89,9 +90,22 @@ import java.util.Map;
 import java.util.Locale;
 import java.util.Random;
 
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.ExoPlayer;
+
 import com.google.firebase.firestore.FieldValue;
 import com.google.firebase.firestore.ListenerRegistration;
 import com.google.firebase.firestore.SetOptions;
+import com.google.firebase.functions.FirebaseFunctions;
+import com.google.firebase.functions.HttpsCallableReference;
+import com.google.firebase.functions.HttpsCallableResult;
+
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
     private static final int REQ_PHOTO = 41;
@@ -182,29 +196,126 @@ public class MainActivity extends Activity {
     private String categoryFilter = "all";
     private static final int FEED_PAGE_SIZE = 30;
     private static final int EXAMPLE_CATALOG_SIZE = 240;
-    private final Set<String> seenFeedIds = new HashSet<>();
-    // 0.47.37: já vistos lembrados entre aberturas — o feed usa
-    // o catálogo inteiro (1.885) antes de repetir, em vez de
-    // sortear quase os mesmos a cada abertura.
+    // Ordenado (mais antigo primeiro) para ter teto sem apagar
+    // tudo de uma vez e repetir o que acabou de assistir.
+    private final java.util.LinkedHashSet<String> seenFeedIds =
+            new java.util.LinkedHashSet<>();
+    private static final int SEEN_FEED_MAX = 3000;
     private boolean persistentSeenLoaded = false;
+    private long lastSeenSavedAt = 0L;
 
     private void loadPersistentSeen() {
         if (persistentSeenLoaded) return;
         persistentSeenLoaded = true;
         try {
-            java.util.Set<String> saved = VideoStore.prefs(this)
-                    .getStringSet("feed_seen_ids_v1", null);
-            if (saved != null) seenFeedIds.addAll(saved);
+            String raw = VideoStore.prefs(this)
+                    .getString("feed_seen_ids_v2", "");
+            if (raw != null && !raw.isEmpty()) {
+                org.json.JSONArray array = new org.json.JSONArray(raw);
+                for (int i = 0; i < array.length(); i++) {
+                    String id = array.optString(i, "");
+                    if (!id.isEmpty()) seenFeedIds.add(id);
+                }
+            } else {
+                java.util.Set<String> saved = VideoStore.prefs(this)
+                        .getStringSet("feed_seen_ids_v1", null);
+                if (saved != null) seenFeedIds.addAll(saved);
+            }
+            trimSeenFeedIds();
+            java.util.Set<String> broken = VideoStore.prefs(this)
+                    .getStringSet("feed_broken_youtube_ids", null);
+            if (broken != null) brokenYoutubeIds.addAll(broken);
+            java.util.Set<String> brokenDirect = VideoStore.prefs(this)
+                    .getStringSet("feed_broken_direct_ids", null);
+            if (brokenDirect != null) {
+                brokenDirectIds.addAll(brokenDirect);
+            }
         } catch (Exception ignored) { }
     }
 
+    private void trimSeenFeedIds() {
+        java.util.Set<String> inFeed = new HashSet<>();
+        for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
+        java.util.Iterator<String> it = seenFeedIds.iterator();
+        while (seenFeedIds.size() > SEEN_FEED_MAX && it.hasNext()) {
+            String id = it.next();
+            if (!inFeed.contains(id)) it.remove();
+        }
+    }
+
     private void savePersistentSeen() {
+        lastSeenSavedAt = System.currentTimeMillis();
         try {
+            trimSeenFeedIds();
+            org.json.JSONArray array = new org.json.JSONArray();
+            for (String id : seenFeedIds) array.put(id);
             VideoStore.prefs(this).edit()
-                    .putStringSet("feed_seen_ids_v1",
-                            new HashSet<>(seenFeedIds))
+                    .putString("feed_seen_ids_v2", array.toString())
                     .apply();
         } catch (Exception ignored) { }
+    }
+
+    // "Visto" só quando o vídeo aparece de verdade na tela —
+    // montar a página/fila não queima vídeo nenhum.
+    private void markFeedVideoSeen(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return;
+        loadPersistentSeen();
+        seenFeedIds.remove(videoId);
+        seenFeedIds.add(videoId);
+        trimSeenFeedIds();
+        if (System.currentTimeMillis() - lastSeenSavedAt > 5000L) {
+            savePersistentSeen();
+        }
+    }
+
+    private void markYoutubeBroken(String youtubeId) {
+        if (youtubeId == null || youtubeId.isEmpty()) return;
+        loadPersistentSeen();
+        brokenYoutubeIds.add(youtubeId);
+        while (brokenYoutubeIds.size() > 1000) {
+            brokenYoutubeIds.remove(
+                    brokenYoutubeIds.iterator().next());
+        }
+        try {
+            VideoStore.prefs(this).edit().putStringSet(
+                    "feed_broken_youtube_ids",
+                    new HashSet<>(brokenYoutubeIds)).apply();
+        } catch (Exception ignored) { }
+    }
+
+    // 0.47.51 (Media3 híbrido): arquivo direto é só MP4/M4V em
+    // https (livre/Wikimedia ou do usuário com URL direta). O
+    // manifesto bloqueia http sem criptografia, e o YouTube
+    // incorporado NUNCA entra aqui: ele não entrega arquivo
+    // direto e continua no tocador WebView de sempre.
+    private boolean isDirectHttpVideo(String uri) {
+        return uri != null && !isYoutubeEmbed(uri)
+                && RemoteVideos.isPlayableFeedUri(uri);
+    }
+
+    private void markDirectBroken(String uri) {
+        if (uri == null || uri.isEmpty()) return;
+        loadPersistentSeen();
+        brokenDirectIds.add(uri);
+        while (brokenDirectIds.size() > 1000) {
+            brokenDirectIds.remove(
+                    brokenDirectIds.iterator().next());
+        }
+        try {
+            VideoStore.prefs(this).edit().putStringSet(
+                    "feed_broken_direct_ids",
+                    new HashSet<>(brokenDirectIds)).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private boolean isBrokenFeedVideo(VideoStore.VideoItem video) {
+        if (video == null) return false;
+        if (isYoutubeEmbed(video.uri)) {
+            return brokenYoutubeIds.contains(
+                    youtubeEmbedId(video.uri));
+        }
+        return isDirectHttpVideo(video.uri)
+                && brokenDirectIds.contains(video.uri);
     }
     private int feedTotal = 0;
     private ObjectAnimator coverAnimator;
@@ -217,6 +328,18 @@ public class MainActivity extends Activity {
     private boolean userPausedVideo = false;
     private String profileFeedReturn = "profile";
     private VideoView currentVideoView;
+    // 0.47.51 (Media3 híbrido, bem guardado): ExoPlayer só para
+    // arquivo direto MP4/M4V https. Vídeo local do aparelho e
+    // YouTube incorporado seguem exatamente como antes; qualquer
+    // falha ao criar o ExoPlayer cai no VideoView atual.
+    private ExoPlayer currentExoPlayer;
+    private SurfaceView currentExoSurface;
+    private String currentExoUri = "";
+    private boolean currentExoRendered;
+    private ExoPlayer preloadExoPlayer;
+    private String preloadExoUri = "";
+    private final java.util.Set<String> brokenDirectIds =
+            new HashSet<>();
     private WebView currentYoutubeWebView;
     // 0.47.12: pool do tocador — até 5 reproduções prontas num só
     // tocador (a da tela + até 4 próximas pré-carregadas), para a
@@ -454,7 +577,14 @@ public class MainActivity extends Activity {
             return;
         }
         startMessageNotificationService();
-        show("home");
+        // Notificação de mensagem abre as conversas, não o feed.
+        if ("messages".equals(getIntent() == null ? null
+                : getIntent().getStringExtra("open_section"))) {
+            getIntent().removeExtra("open_section");
+            show("messages");
+        } else {
+            show("home");
+        }
         // 0.47.48 (ANR): criar WebView é pesado; aquece depois
         // que a primeira tela já apareceu, nunca na abertura.
         handler.postDelayed(this::warmUpYoutubePlayer, 1500);
@@ -651,7 +781,12 @@ public class MainActivity extends Activity {
         setIntent(intent);
         handleProfileIntent(intent);
         handleEmailLinkIntent(intent);
-        show("home");
+        if ("messages".equals(intent.getStringExtra("open_section"))) {
+            intent.removeExtra("open_section");
+            show("messages");
+        } else {
+            show("home");
+        }
     }
 
     // Link de entrada recebido por e-mail: confirma o e-mail, sem senha
@@ -715,11 +850,40 @@ public class MainActivity extends Activity {
         // feed nem repete sincronização/listeners se acabou de
         // fazer isso — era trabalho pesado repetido na tela
         // principal a cada volta (notificação, troca de app).
-        boolean homeReady = "home".equals(section)
-                && feedContainer != null && !feedItems.isEmpty()
-                && currentFeedPage != null;
-        if (feedContainer != null && !"game".equals(section)
-                && !homeReady) show(section);
+        // 0.47.51 (Marco): copiou o Pix e saiu para o banco —
+        // voltar cai DIRETO nos vídeos tocando. Nada de reconstruir
+        // a tela branca, código verde de novo ou contagem reiniciada.
+        // O ouvinte do pedido continua vivo atrás e avisa uma vez
+        // só quando o pagamento confirmar.
+        if ("pix_payment".equals(section) && pixCopied
+                && pixOrderId != null) {
+            show("home");
+        } else if ("pix_payment".equals(section)) {
+            resumePixPaymentScreen();
+        } else if ("home".equals(section)) {
+            // Sair destruiu o player (áudio cortado de propósito):
+            // redesenha o vídeo atual para tocar de verdade, sem
+            // página preta sem player e sem remontar/embaralhar o
+            // feed inteiro (nem queimar "vistos" novos).
+            boolean playerAlive = (currentYoutubeWebView != null
+                    && currentYoutubeWebView.getParent() != null)
+                    || currentVideoView != null
+                    || currentExoPlayer != null;
+            if (!playerAlive && !feedItems.isEmpty()
+                    && feedContainer != null) {
+                if (feedIndex < 0) feedIndex = 0;
+                if (feedIndex >= feedItems.size()) {
+                    feedIndex = feedItems.size() - 1;
+                }
+                renderFeedItem(feedItems.get(feedIndex));
+            } else if (feedItems.isEmpty() && feedContainer != null) {
+                show("home");
+            } else if (!userPausedVideo) {
+                resumeCurrentPlayback();
+            }
+        } else if (feedContainer != null && !"game".equals(section)) {
+            show(section);
+        }
         long resumeNow = System.currentTimeMillis();
         if (resumeNow - lastResumeWorkAt < 30_000L) {
             Presence.heartbeat();
@@ -793,8 +957,14 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         // Cache leve: com vídeos já na mão, não refaz a busca a cada
         // abertura de tela; 30 s basta e o feed responde na hora.
+        // Com o catálogo grande já na mão, buscar de novo a cada
+        // 30 s só gastava leitura/bateria: 10 min basta para os
+        // vídeos novos entrarem; vazio continua tentando rápido.
         if (now - remoteVideosFetchedAt
-                < (remoteVideos.isEmpty() ? 5_000 : 30_000)) return;
+                < (remoteVideos.isEmpty() ? 5_000
+                        : remoteVideos.size() > 500 ? 600_000 : 30_000)) {
+            return;
+        }
         remoteVideosFetchedAt = now;
         RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
@@ -809,6 +979,7 @@ public class MainActivity extends Activity {
                 }
                 remoteVideos = new ArrayList<>(merged.values());
                 remoteVideosError = "";
+                mergeOfficialVideos(videos);
                 RemoteVideos.saveFeedCache(MainActivity.this, videos);
                 if (!"home".equals(section)) return;
                 if (feedItems.isEmpty() || showingSearchResults) {
@@ -824,16 +995,35 @@ public class MainActivity extends Activity {
                 List<VideoStore.VideoItem> fresh = new ArrayList<>();
                 for (VideoStore.VideoItem v : videos) {
                     if (v.durationSeconds > 60) continue;
+                    if (v.remote
+                            && !RemoteVideos.isPlayableFeedUri(v.uri)) {
+                        continue;
+                    }
+                    if (isBrokenFeedVideo(v)) continue;
                     if (seenFeedIds.contains(v.id)) continue;
                     if (present.add(v.id)) fresh.add(v);
                 }
                 Collections.shuffle(fresh, new Random());
-                for (VideoStore.VideoItem v
-                        : interleaveFeedByAuthor(fresh)) {
-                    feedItems.add(v);
-                    seenFeedIds.add(v.id);
+                List<VideoStore.VideoItem> ordered =
+                        interleaveFeedByAuthor(fresh);
+                // Nunca o mesmo autor colado na virada da fila.
+                if (!feedItems.isEmpty() && ordered.size() > 1) {
+                    String lastAuthor = feedAuthorKey(
+                            feedItems.get(feedItems.size() - 1));
+                    if (lastAuthor.equals(
+                            feedAuthorKey(ordered.get(0)))) {
+                        for (int i = 1; i < ordered.size(); i++) {
+                            if (!lastAuthor.equals(
+                                    feedAuthorKey(ordered.get(i)))) {
+                                ordered.add(0, ordered.remove(i));
+                                break;
+                            }
+                        }
+                    }
                 }
-                savePersistentSeen();
+                // Entra na fila sem marcar "visto": visto é só
+                // quando aparecer na tela.
+                feedItems.addAll(ordered);
                 feedTotal = feedItems.size();
                 preloadNextYoutubeVideos();
             }
@@ -870,6 +1060,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopPixPaymentWatch();
         stopConversationListeners();
         if (followersListener != null) followersListener.remove();
         followersListener = null;
@@ -882,6 +1073,8 @@ public class MainActivity extends Activity {
         for (ListenerRegistration registration : commentsListeners) registration.remove();
         commentsListeners.clear();
         stopLocalPlayer();
+        releaseCurrentExo();
+        releasePreloadExo();
         if (diamondBilling != null) diamondBilling.end();
         if (diamondWalletListener != null) diamondWalletListener.remove();
         if (supportChatListener != null) supportChatListener.remove();
@@ -917,6 +1110,10 @@ public class MainActivity extends Activity {
     // redesenha a seção e o vídeo retoma limpo.
     private void pauseAllPlayback() {
         pauseCurrentVideo();
+        // Sair do feed/app solta também o próximo direto
+        // pré-carregado: nada de som, rede ou decodificador preso
+        // atrás de outra tela (banco, pagamento, perfil).
+        releasePreloadExo();
         for (WebView webView : youtubePool.values()) {
             try {
                 webView.evaluateJavascript(
@@ -1114,7 +1311,10 @@ public class MainActivity extends Activity {
         // Áudio só da tela atual: sair do Player para o perfil (ou
         // qualquer outra tela) corta a música do aparelho na hora.
         if (!"player".equals(next)) stopLocalPlayer();
-        if (!"conversation".equals(next)) stopConversationListener();
+        if (!"conversation".equals(next)) {
+            stopConversationListener();
+            stopChatRecorderOnLeave();
+        }
         if (!"messages".equals(next)) stopConversationListListener();
         section = next;
         updateNav();
@@ -1169,10 +1369,25 @@ public class MainActivity extends Activity {
         }
         contentScroll.scrollTo(0, 0);
         if (home) {
-            if (profileFeedMode && !feedItems.isEmpty()) {
+            // Voltar aos vídeos (ex.: depois de copiar o Pix e ir
+            // ao banco) reaproveita a fila já montada: player vivo
+            // só retoma; player morto redesenha o vídeo atual.
+            // Remontar/embaralhar tudo a cada volta travava e
+            // queimava vídeos como "vistos" sem assistir.
+            if (!feedItems.isEmpty() && currentFeedPage != null) {
                 if (feedIndex < 0) feedIndex = 0;
-                if (feedIndex >= feedItems.size()) feedIndex = feedItems.size() - 1;
-                renderFeedItem(feedItems.get(feedIndex));
+                if (feedIndex >= feedItems.size()) {
+                    feedIndex = feedItems.size() - 1;
+                }
+                boolean playerAlive = (currentYoutubeWebView != null
+                        && currentYoutubeWebView.getParent() != null)
+                        || currentVideoView != null
+                        || currentExoPlayer != null;
+                if (playerAlive) {
+                    if (!userPausedVideo) resumeCurrentPlayback();
+                } else {
+                    renderFeedItem(feedItems.get(feedIndex));
+                }
             } else {
                 renderFeed();
             }
@@ -1185,7 +1400,19 @@ public class MainActivity extends Activity {
         // Antes só o atual pausava e um pré-carregado podia tocar
         // sozinho por trás de outra tela (ex.: pagamento Pix).
         pauseAllPlayback();
-        if (!"pix_payment".equals(next)) stopPixPaymentWatch();
+        if (!"pix_payment".equals(next)) {
+            // Só a contagem visual para. O ouvinte do pedido fica
+            // vivo para avisar uma vez quando confirmar, mesmo com
+            // a pessoa já de volta nos vídeos.
+            stopPixCountdown();
+            if (pixPaymentInFlight && !pixCopied) {
+                // Saiu enquanto preparava, sem código na mão:
+                // invalida a tentativa para resposta atrasada não
+                // criar pedido escondido nem sobrescrever a tela.
+                pixAttempt++;
+                pixPaymentInFlight = false;
+            }
+        }
         content.removeAllViews();
         if ("profile".equals(next)) showProfile();
         else if ("official_profile".equals(next)) showOfficialProfile();
@@ -1200,7 +1427,8 @@ public class MainActivity extends Activity {
         else if ("creator".equals(next)) showCreatorStats();
         else if ("gifts".equals(next)) showGifts();
         else if ("pix_payment".equals(next)) {
-            if (pixOrderId != null) showPixPayment(pixOrderId, pixOrderDiamonds, pixOrderKey, pixOrderName, pixOrderCity);
+            if (pixOrderId != null && pixOrderPayload != null) showPixPaymentPayload(pixOrderId, pixOrderDiamonds, pixOrderPayload);
+            else if (pixOrderId != null) showPixPayment(pixOrderId, pixOrderDiamonds, pixOrderKey, pixOrderName, pixOrderCity);
             else showPixLoading();
         }
         else if ("boost".equals(next)) showBoost();
@@ -1344,6 +1572,12 @@ public class MainActivity extends Activity {
                         int unread = 0;
                         for (RealMessages.Conversation conversation : list) {
                             if (conversation.lastMessageText.isEmpty()) continue;
+                            if (myUid.equals(conversation.lastSenderUid)) {
+                                prefs.edit().putLong("conv_seen_" + myUid
+                                        + "_" + conversation.id,
+                                        conversation.updatedAt).apply();
+                                continue;
+                            }
                             long seen = prefs.getLong(
                                     "conv_seen_" + myUid + "_" + conversation.id, 0L);
                             boolean openHere = "conversation".equals(section)
@@ -1772,7 +2006,10 @@ public class MainActivity extends Activity {
         closeSearchBar();
     }
 
+    private int searchGeneration = 0;
+
     private void runSearch(String typed) {
+        final int generation = ++searchGeneration;
         // 0.47.30: perfil oficial não fica escondido — buscar
         // "Via Láxia" (com ou sem acento) ou @vialaxia.oficial
         // abre direto a conta oficial, igual a um usuário comum.
@@ -1799,6 +2036,7 @@ public class MainActivity extends Activity {
         boolean looksLikeIdentification = typed.matches(
                 "(?i)[A-Za-zÀ-ÿ]+[0-9]+(ML|M)?[0-9]*");
         Runnable finish = () -> {
+            if (generation != searchGeneration) return;
             if (looksLikeIdentification && !looksLikeProfile) {
                 // Nome de identificação (Gabriel03, Matheus2ML): acha a
                 // pessoa exata e abre o perfil dela.
@@ -1859,6 +2097,7 @@ public class MainActivity extends Activity {
         VideoSearch.searchVideos(this, typed, new VideoSearch.Callback() {
             @Override public void onResult(
                     java.util.List<VideoStore.VideoItem> videos) {
+                if (generation != searchGeneration) return;
                 if (!searchOpened[0]) {
                     searchOpened[0] = true;
                     searchResults = new ArrayList<>(videos);
@@ -1877,6 +2116,7 @@ public class MainActivity extends Activity {
                 showingSearchResults = true;
             }
             @Override public void onError(String message) {
+                if (generation != searchGeneration) return;
                 showingSearchResults = false;
                 searchResults.clear();
                 if (message != null && !message.isEmpty()) {
@@ -2153,6 +2393,10 @@ public class MainActivity extends Activity {
         try {
             if (currentVideoView != null && currentVideoView.isPlaying()) {
                 currentVideoView.pause();
+            }
+            if (currentExoPlayer != null
+                    && currentExoPlayer.isPlaying()) {
+                currentExoPlayer.pause();
             }
         } catch (Exception ignored) {
         }
@@ -2622,6 +2866,9 @@ public class MainActivity extends Activity {
         for (VideoStore.VideoItem video : all) {
             if (!seen.add(video.id)) continue;
             if (video.durationSeconds > 60) continue;
+            // Quebrado (embed recusado/indisponível) não volta ao
+            // feed, nem deslizando para baixo, nem reabrindo o app.
+            if (isBrokenFeedVideo(video)) continue;
             // 0.47.22: vídeo de fora em formato que o aparelho não
             // toca (webm etc.) fora do feed — era a tela preta.
             // 0.47.23: vídeo do servidor sem URL reproduzível
@@ -2736,15 +2983,15 @@ public class MainActivity extends Activity {
                 }
             }
         } else {
-            filtered = filterFeedItems(buildCatalogForFeed());
+            // Aleatório de verdade: embaralha o catálogo tocável
+            // inteiro e intercala por autor uma vez só (antes eram
+            // duas passadas pesadas na thread da tela).
+            List<VideoStore.VideoItem> catalog =
+                    buildCatalogForFeed();
             if (searchQuery.isEmpty()) {
-                // Feed aleatório e sem repetir: embaralha e depois
-                // intercala por autor em rodízio — nunca uma sequência
-                // só de vídeos de uma pessoa só, mesmo com vários
-                // criadores. A busca mantém a ordem de relevância.
-                Collections.shuffle(filtered, new Random());
-                filtered = interleaveFeedByAuthor(filtered);
+                Collections.shuffle(catalog, new Random());
             }
+            filtered = filterFeedItems(catalog);
         }
         feedTotal = filtered.size();
         boolean mainFeed = !showingSearchResults
@@ -2754,11 +3001,19 @@ public class MainActivity extends Activity {
         if (mainFeed) loadPersistentSeen();
         int added = addFeedPage(filtered, mainFeed);
         if (added == 0 && mainFeed && !seenFeedIds.isEmpty()) {
-            // Esgotou o catálogo inteiro: só agora recomeça,
-            // mantendo os da tela atual fora da nova rodada.
-            seenFeedIds.clear();
-            for (VideoStore.VideoItem v : feedItems) {
-                seenFeedIds.add(v.id);
+            // Esgotou os não vistos: libera só a metade mais
+            // antiga da memória (nunca os da fila/sessão atual),
+            // em vez de apagar tudo e repetir o que acabou de ver.
+            java.util.Set<String> inFeed = new HashSet<>();
+            for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
+            int toFree = Math.max(1, seenFeedIds.size() / 2);
+            java.util.Iterator<String> it = seenFeedIds.iterator();
+            while (toFree > 0 && it.hasNext()) {
+                String id = it.next();
+                if (!inFeed.contains(id)) {
+                    it.remove();
+                    toFree--;
+                }
             }
             savePersistentSeen();
             added = addFeedPage(filtered, true);
@@ -2783,28 +3038,50 @@ public class MainActivity extends Activity {
             if (mainFeed && seenFeedIds.contains(video.id)) continue;
             candidates.add(video);
         }
-        // 0.47.48 (ANR): uma passada só pela lista (antes
-        // remove(pick) deslocava milhares de itens por vídeo
-        // escolhido — custo quadrático na tela principal).
+        // Enfileirar NÃO marca "visto" (visto é ao assistir) e
+        // o mesmo autor nunca fica colado quando existe outro
+        // autor disponível — nem na virada de página.
         int added = 0;
         String lastAuthor = feedItems.isEmpty() ? null
                 : feedAuthorKey(feedItems.get(feedItems.size() - 1));
-        for (VideoStore.VideoItem video : candidates) {
-            if (added >= FEED_PAGE_SIZE) break;
-            String author = feedAuthorKey(video);
-            if (lastAuthor != null && !lastAuthor.isEmpty()
-                    && lastAuthor.equals(author)) continue;
-            if (!seenFeedIds.add(video.id)) continue;
-            feedItems.add(video);
-            lastAuthor = author;
-            added++;
-        }
-        if (added < FEED_PAGE_SIZE) {
+        java.util.Set<String> queued = new HashSet<>(inFeed);
+        boolean progress = true;
+        while (added < FEED_PAGE_SIZE && progress) {
+            progress = false;
             for (VideoStore.VideoItem video : candidates) {
                 if (added >= FEED_PAGE_SIZE) break;
-                if (!seenFeedIds.add(video.id)) continue;
+                if (queued.contains(video.id)) continue;
+                String author = feedAuthorKey(video);
+                if (lastAuthor != null && !lastAuthor.isEmpty()
+                        && lastAuthor.equals(author)) continue;
+                queued.add(video.id);
                 feedItems.add(video);
+                lastAuthor = author;
                 added++;
+                progress = true;
+            }
+        }
+        if (added < FEED_PAGE_SIZE) {
+            // Só completa com o mesmo autor colado se TODOS os
+            // candidatos restantes forem desse autor (não há
+            // outro para intercalar).
+            boolean onlyLastAuthor = true;
+            for (VideoStore.VideoItem video : candidates) {
+                if (queued.contains(video.id)) continue;
+                if (lastAuthor == null
+                        || !lastAuthor.equals(
+                                feedAuthorKey(video))) {
+                    onlyLastAuthor = false;
+                    break;
+                }
+            }
+            if (onlyLastAuthor) {
+                for (VideoStore.VideoItem video : candidates) {
+                    if (added >= FEED_PAGE_SIZE) break;
+                    if (!queued.add(video.id)) continue;
+                    feedItems.add(video);
+                    added++;
+                }
             }
         }
         return added;
@@ -2819,6 +3096,22 @@ public class MainActivity extends Activity {
             loadNextFeedPage();
         }
         int next = feedIndex + delta;
+        // Pula quebrado/sem URL/escondido na direção do deslize:
+        // deslizar para baixo não volta ao vídeo que falhou.
+        while (next >= 0 && next < feedItems.size()) {
+            VideoStore.VideoItem candidate = feedItems.get(next);
+            boolean unplayable = candidate.remote
+                    && !RemoteVideos.isPlayableFeedUri(candidate.uri);
+            if (!unplayable && !isBrokenFeedVideo(candidate)
+                    && !shouldHideCached(candidate)) break;
+            next += delta;
+            if (delta > 0 && !profileFeedMode
+                    && next >= feedItems.size()) {
+                int before = feedItems.size();
+                loadNextFeedPage();
+                if (feedItems.size() == before) break;
+            }
+        }
         if (next < 0 || next >= feedItems.size()) return false;
         feedIndex = next;
         userPausedVideo = false;
@@ -3009,16 +3302,18 @@ public class MainActivity extends Activity {
                     getSystemService(CONNECTIVITY_SERVICE);
             if (manager == null) return false;
             android.net.Network network = manager.getActiveNetwork();
-            if (network == null) return false;
+            if (network == null) return true;
             android.net.NetworkCapabilities caps =
                     manager.getNetworkCapabilities(network);
-            if (caps == null) return false;
-            if (!caps.hasTransport(
-                    android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                return false;
-            }
+            if (caps == null) return true;
             int kbps = caps.getLinkDownstreamBandwidthKbps();
-            return kbps > 0 && kbps < 2000;
+            if (caps.hasTransport(
+                    android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                return kbps > 0 && kbps < 2000;
+            }
+            // Wi-Fi fraco/desconhecido tratado como lento:
+            // começa leve e sobe, em vez de pedir 1080p e travar.
+            return kbps > 0 && kbps < 5000;
         } catch (Exception ignored) {
             return false;
         }
@@ -3044,14 +3339,26 @@ public class MainActivity extends Activity {
     // se ainda falhar, pula para o próximo vídeo do feed em vez de
     // travar na tela de erro. Teto de pulos seguidos para não
     // varrer o feed inteiro quando o problema é a internet.
+    private int youtubeWatchGen = 0;
+
     private void watchYoutubePlayer(WebView webView) {
+        final int gen = ++youtubeWatchGen;
         // 0.47.15: primeira conferência em ~1 s (antes 2,8 s) e
         // prazo total de ~4 s por vídeo: se não tocar nesse tempo,
         // pula para o próximo em vez de deixar o usuário esperando.
         final long startedAt = youtubeWatchStartedAt;
         handler.postDelayed(() -> {
-            if (webView != currentYoutubeWebView
+            if (gen != youtubeWatchGen
+                    || webView != currentYoutubeWebView
                     || !"home".equals(section)) return;
+            if (userPausedVideo) {
+                // Pausa da pessoa é respeitada: o vigia espera
+                // sem mandar tocar e sem gastar o prazo.
+                youtubeWatchStartedAt = System.currentTimeMillis();
+                handler.postDelayed(
+                        () -> watchYoutubePlayer(webView), 900);
+                return;
+            }
             webView.evaluateJavascript(
                     "(function(){var t=document.body?(document.body.innerText||'').slice(0,600):'';"
                     + "var v=document.querySelector('video');"
@@ -3059,7 +3366,13 @@ public class MainActivity extends Activity {
                     + "indisponível|unavailable|não consegui tocar|"
                     + "não é possível reproduzir|video unavailable|"
                     + "playback error|sign in to confirm|"
-                    + "confirm your age|restricted/i.test(t))"
+                    + "confirm your age|restricted|"
+                    + "no disponible|indisponivel|"
+                    + "video no disponible|"
+                    + "this video is private|video privado|"
+                    + "embedding.*disabled|"
+                    + "watch on youtube|ver no youtube|"
+                    + "idade|age-restricted/i.test(t))"
                     + "return 'error';"
                     + "if(v&&v.paused&&!v.ended){var p=v.play();"
                     + "if(p&&p.catch)p.catch(function(){});}"
@@ -3116,13 +3429,18 @@ public class MainActivity extends Activity {
                             watchYoutubePlayer(webView);
                             return;
                         }
-                        brokenYoutubeIds.add(videoId);
-                        if (consecutiveYoutubeSkips < 20
-                                && feedIndex < feedItems.size() - 1) {
-                            consecutiveYoutubeSkips++;
-                            feedIndex++;
-                            userPausedVideo = false;
-                            renderFeedItem(feedItems.get(feedIndex));
+                        markYoutubeBroken(videoId);
+                        consecutiveYoutubeSkips++;
+                        if (!advanceFeed(1)) {
+                            // Sem beco: carrega outra página e,
+                            // se ainda assim não houver, remonta o
+                            // feed já sem os quebrados. Nunca fica
+                            // parado na tela preta/de erro.
+                            loadNextFeedPage();
+                            if (!advanceFeed(1)) {
+                                consecutiveYoutubeSkips = 0;
+                                renderFeed();
+                            }
                         }
                     });
         }, youtubeLoadingChecks == 0 ? 450 : 900);
@@ -3137,7 +3455,13 @@ public class MainActivity extends Activity {
     private void watchYoutubeEnded(WebView webView) {
         handler.postDelayed(() -> {
             if (webView != currentYoutubeWebView
-                    || !"home".equals(section) || userPausedVideo) return;
+                    || !"home".equals(section)) return;
+            if (userPausedVideo) {
+                // Pausado pela pessoa: continua vigiando para
+                // avançar quando retomar e o vídeo acabar.
+                watchYoutubeEnded(webView);
+                return;
+            }
             webView.evaluateJavascript(
                     "(function(){var v=document.querySelector('video');"
                     + "if(!v)return 'none';"
@@ -3279,6 +3603,23 @@ public class MainActivity extends Activity {
 
     // Pré-carrega as próximas reproduções do feed (pausadas, sem som)
     // depois que a da tela já começou, para não competir com ela.
+    // Tira do pool o player mais antigo que não é o da tela,
+    // para pré-carga nova não ficar bloqueada por vídeo velho.
+    private void pruneYoutubePool(String keepId) {
+        while (youtubePool.size() >= YOUTUBE_POOL_MAX) {
+            String eldest = null;
+            for (String key : youtubePool.keySet()) {
+                if (!key.equals(currentYoutubeId)
+                        && !key.equals(keepId)) {
+                    eldest = key;
+                    break;
+                }
+            }
+            if (eldest == null) return;
+            destroyYoutubeWebView(youtubePool.remove(eldest));
+        }
+    }
+
     private void preloadNextYoutubeVideos() {
         // 0.47.27: nada de pré-carregar competindo com o vídeo
         // da tela; no 3G, só o próximo e com respiro maior.
@@ -3306,6 +3647,19 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> {
                 if (!"home".equals(section)) return;
                 if (youtubePool.containsKey(preloadId)) return;
+                // Deslizou rápido: só pré-carrega se ainda for o
+                // próximo/anterior do vídeo da tela.
+                boolean stillNear = false;
+                for (int near : new int[]{feedIndex + 1,
+                        feedIndex - 1}) {
+                    if (near >= 0 && near < feedItems.size()
+                            && preloadId.equals(youtubeEmbedId(
+                                    feedItems.get(near).uri))) {
+                        stillNear = true;
+                    }
+                }
+                if (!stillNear) return;
+                pruneYoutubePool(preloadId);
                 if (youtubePool.size() >= YOUTUBE_POOL_MAX) return;
                 WebView preloaded = createYoutubeWebView();
                 loadYoutubePlayer(preloaded, preloadId, false);
@@ -3391,6 +3745,9 @@ public class MainActivity extends Activity {
         ImageView thumb = new ImageView(this);
         thumb.setClickable(false);
         thumb.setFocusable(false);
+        // Por CIMA do player (que nasce preto) até tocar de
+        // verdade; botões/textos do feed ficam acima dela.
+        thumb.setElevation(dp(2));
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
         // Nunca tela preta: fundo colorido do vídeo enquanto a
         // miniatura chega.
@@ -3543,11 +3900,282 @@ public class MainActivity extends Activity {
     // para o próximo, sem travar na tela preta e sem aviso chato.
     private void skipBrokenFeedVideo() {
         if (!"home".equals(section) || userPausedVideo) return;
-        if (consecutiveBrokenSkips >= 20) return;
         consecutiveBrokenSkips++;
-        if (!advanceFeed(1)) {
-            loadNextFeedPage();
-            advanceFeed(1);
+        if (advanceFeed(1)) return;
+        loadNextFeedPage();
+        if (advanceFeed(1)) return;
+        // Último recurso: remonta sem quebrados/vistos recentes.
+        // Se nem assim houver vídeo, renderFeed mostra aviso com
+        // botão — nunca tela preta parada.
+        consecutiveBrokenSkips = 0;
+        renderFeed();
+    }
+
+    // Retoma o player vivo ao voltar para os vídeos.
+    private void resumeCurrentPlayback() {
+        try {
+            if (currentYoutubeWebView != null) {
+                currentYoutubeWebView.onResume();
+                currentYoutubeWebView.evaluateJavascript(
+                        "var v=document.querySelector('video');"
+                        + "if(v){v.muted=false;var p=v.play();"
+                        + "if(p&&p.catch)p.catch(function(){});}",
+                        null);
+                youtubeWatchStartedAt = System.currentTimeMillis();
+                if (currentYoutubePlaying) {
+                    watchYoutubeEnded(currentYoutubeWebView);
+                } else {
+                    watchYoutubePlayer(currentYoutubeWebView);
+                }
+            } else if (currentExoPlayer != null) {
+                currentExoPlayer.setPlayWhenReady(true);
+            } else if (currentVideoView != null
+                    && !currentVideoView.isPlaying()) {
+                currentVideoView.start();
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // ---- 0.47.51: Media3/ExoPlayer híbrido (só arquivo direto) ----
+    // O YouTube incorporado continua na WebView: ele não entrega
+    // arquivo direto ao ExoPlayer e nada aqui tenta extrair stream
+    // nem baixar/re-hospedar vídeo protegido. Vídeo local do
+    // aparelho também continua no VideoView de sempre. Este caminho
+    // só recebe MP4/M4V https (livre ou do usuário com URL direta),
+    // com decodificação por hardware do aparelho (MediaCodec, o
+    // padrão do ExoPlayer), buffer curto para vídeo curto e
+    // pré-carga pausada/muda do próximo direto, quando houver.
+
+    private ExoPlayer buildDirectExoPlayer() {
+        // Buffer pensado para clipe curto: começa com pouco (não
+        // espera baixar tudo) e guarda alguns segundos à frente
+        // para a internet fraca não picotar a cada instante. Em
+        // rede lenta, teto menor para não gastar dados à toa de
+        // quem desliza rápido.
+        boolean slow = isSlowNetwork();
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                        slow ? 10000 : 15000,
+                        slow ? 30000 : 45000,
+                        1000,
+                        2000)
+                .build();
+        return new ExoPlayer.Builder(this)
+                .setLoadControl(loadControl)
+                .build();
+    }
+
+    private void releaseCurrentExo() {
+        if (currentExoPlayer != null) {
+            try {
+                currentExoPlayer.setPlayWhenReady(false);
+                currentExoPlayer.clearVideoSurfaceView(
+                        currentExoSurface);
+                currentExoPlayer.release();
+            } catch (Throwable ignored) {
+            }
+            currentExoPlayer = null;
+        }
+        currentExoSurface = null;
+        currentExoUri = "";
+        currentExoRendered = false;
+    }
+
+    private void releasePreloadExo() {
+        if (preloadExoPlayer != null) {
+            try {
+                preloadExoPlayer.setPlayWhenReady(false);
+                preloadExoPlayer.release();
+            } catch (Throwable ignored) {
+            }
+            preloadExoPlayer = null;
+        }
+        preloadExoUri = "";
+    }
+
+    // Pré-carrega o próximo arquivo direto (pausado e mudo) só
+    // depois que o atual já está tocando, para não roubar rede de
+    // quem está na tela. Qualquer falha aqui é silenciosa: o
+    // próximo simplesmente carrega na hora, como hoje.
+    private void preloadNextDirectVideo() {
+        try {
+            if (preloadExoPlayer != null
+                    || currentExoPlayer == null
+                    || !"home".equals(section)) {
+                return;
+            }
+            int nextIndex = feedIndex + 1;
+            if (nextIndex < 0 || nextIndex >= feedItems.size()) return;
+            VideoStore.VideoItem next = feedItems.get(nextIndex);
+            if (!isDirectHttpVideo(next.uri)
+                    || isBrokenFeedVideo(next)
+                    || shouldHideCached(next)) {
+                return;
+            }
+            ExoPlayer player = buildDirectExoPlayer();
+            player.setVolume(0f);
+            player.setRepeatMode(Player.REPEAT_MODE_OFF);
+            player.setMediaItem(MediaItem.fromUri(next.uri));
+            player.setPlayWhenReady(false);
+            player.prepare();
+            preloadExoPlayer = player;
+            preloadExoUri = next.uri;
+        } catch (Throwable ignored) {
+            releasePreloadExo();
+        }
+    }
+
+    // Devolve false se não conseguiu nem criar o player: quem
+    // chamou cai no VideoView atual, sem tela preta.
+    private boolean addDirectExoPlayerView(FrameLayout page,
+            VideoStore.VideoItem video) {
+        ImageView thumb = null;
+        SurfaceView surface = null;
+        try {
+            thumb = addThumbnailBehind(page, video, "");
+            currentFeedThumb = thumb;
+            surface = new SurfaceView(this);
+            currentExoSurface = surface;
+
+            ExoPlayer player;
+            boolean adopted = preloadExoPlayer != null
+                    && video.uri.equals(preloadExoUri)
+                    && preloadExoPlayer.getPlayerError() == null;
+            if (adopted) {
+                // Já vinha pré-carregado: só liga a tela e o som.
+                player = preloadExoPlayer;
+                preloadExoPlayer = null;
+                preloadExoUri = "";
+            } else {
+                releasePreloadExo();
+                player = buildDirectExoPlayer();
+                player.setMediaItem(MediaItem.fromUri(video.uri));
+            }
+            currentExoPlayer = player;
+            currentExoUri = video.uri;
+            currentExoRendered = false;
+            player.setVolume(1f);
+            player.setRepeatMode(Player.REPEAT_MODE_OFF);
+            player.setVideoScalingMode(
+                    C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING);
+            final ExoPlayer watched = player;
+            final SurfaceView watchedSurface = surface;
+            player.addListener(new Player.Listener() {
+                @Override
+                public void onRenderedFirstFrame() {
+                    if (currentExoPlayer != watched) return;
+                    currentExoRendered = true;
+                    consecutiveBrokenSkips = 0;
+                    stopEntryVibration();
+                    // Miniatura por cima até tocar de verdade.
+                    hideFeedThumb();
+                    preloadNextDirectVideo();
+                }
+
+                @Override
+                public void onVideoSizeChanged(VideoSize size) {
+                    if (currentExoPlayer != watched
+                            || size.width <= 0 || size.height <= 0) {
+                        return;
+                    }
+                    // Tela cheia com corte no centro, igual ao
+                    // vídeo direto de hoje (sem faixa preta enorme).
+                    watchedSurface.post(() -> {
+                        try {
+                            if (currentExoSurface != watchedSurface) {
+                                return;
+                            }
+                            int pageWidth = page.getWidth();
+                            int pageHeight = page.getHeight();
+                            if (pageWidth <= 0 || pageHeight <= 0) return;
+                            float scale = Math.max(
+                                    (float) pageWidth / size.width,
+                                    (float) pageHeight / size.height);
+                            watchedSurface.setLayoutParams(
+                                    new FrameLayout.LayoutParams(
+                                            Math.round(size.width * scale),
+                                            Math.round(size.height * scale),
+                                            Gravity.CENTER));
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                }
+
+                @Override
+                public void onPlaybackStateChanged(int state) {
+                    if (state != Player.STATE_ENDED
+                            || currentExoPlayer != watched
+                            || !"home".equals(section)
+                            || userPausedVideo) {
+                        return;
+                    }
+                    // Terminou, avança sozinho na mesma fila.
+                    if (!advanceFeed(1)) {
+                        watched.seekTo(0);
+                        watched.play();
+                    }
+                }
+
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    if (currentExoPlayer != watched) return;
+                    // Erro de rede passageiro não condena o vídeo
+                    // para sempre; formato/decodificador/arquivo
+                    // ruim marca quebrado e ele não volta ao feed.
+                    int code = error == null ? 0 : error.errorCode;
+                    if (code != PlaybackException
+                            .ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                            && code != PlaybackException
+                            .ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
+                        markDirectBroken(video.uri);
+                    }
+                    userPausedVideo = false;
+                    handler.post(
+                            MainActivity.this::skipBrokenFeedVideo);
+                }
+            });
+            page.addView(surface, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            // Miniatura visível por cima até o primeiro frame;
+            // informações e botões laterais entram depois dela.
+            page.bringChildToFront(thumb);
+            player.setVideoSurfaceView(surface);
+            if (!adopted) player.prepare();
+            player.setPlayWhenReady(!userPausedVideo
+                    && "home".equals(section));
+            // Vigia: não tocou em poucos segundos, pula sozinho
+            // (sem marcar quebrado: pode ser só rede fraca).
+            handler.postDelayed(() -> {
+                try {
+                    if (currentExoPlayer == watched
+                            && "home".equals(section)
+                            && !userPausedVideo
+                            && !currentExoRendered
+                            && !watched.isPlaying()) {
+                        skipBrokenFeedVideo();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }, isSlowNetwork() ? 8000 : 4000);
+            return true;
+        } catch (Throwable failed) {
+            // Criar o ExoPlayer falhou: limpa e devolve false para
+            // o caminho atual (VideoView) tocar como sempre.
+            releaseCurrentExo();
+            try {
+                if (surface != null
+                        && surface.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) surface.getParent())
+                            .removeView(surface);
+                }
+                if (thumb != null
+                        && thumb.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) thumb.getParent()).removeView(thumb);
+                }
+            } catch (Throwable ignored) {
+            }
+            return false;
         }
     }
 
@@ -3562,6 +4190,7 @@ public class MainActivity extends Activity {
         currentYoutubeId = videoId;
         currentYoutubePlaying = false;
         WebView webView = obtainYoutubeWebView(videoId, true);
+        webView.setElevation(0);
         currentYoutubeWebView = webView;
         youtubeLoadingChecks = 0;
         youtubeWatchStartedAt = System.currentTimeMillis();
@@ -3682,16 +4311,22 @@ public class MainActivity extends Activity {
         }
         // 0.47.27: já falhou nesta sessão? Nem mostra: pula
         // direto para o próximo tocável, sem tela preta parada.
-        if (isYoutubeEmbed(video.uri)
-                && brokenYoutubeIds.contains(
-                        youtubeEmbedId(video.uri))) {
+        // Vale para YouTube e para arquivo direto quebrado.
+        if (isBrokenFeedVideo(video)) {
             handler.post(() -> {
                 if (!advanceFeed(1)) loadNextFeedPage();
             });
             return;
         }
         VideoStore.addHistory(this, video);
+        markFeedVideoSeen(video.id);
         pauseCurrentVideo();
+        // Pré-carga direta só sobrevive se for exatamente este
+        // vídeo; senão solta o decodificador/rede na hora.
+        if (preloadExoPlayer != null
+                && !preloadExoUri.equals(video.uri)) {
+            releasePreloadExo();
+        }
         feedContainer.removeAllViews();
 
         FrameLayout page = new FrameLayout(this);
@@ -3703,6 +4338,14 @@ public class MainActivity extends Activity {
         if (isYoutubeEmbed(video.uri)) {
             addYoutubeEmbedView(page, video);
         } else if (video.uri != null && !video.uri.isEmpty()) {
+            // 0.47.51 (Media3 híbrido): MP4/M4V direto https toca
+            // no ExoPlayer (decodificação do aparelho, buffer e
+            // pré-carga do próximo direto). Se criar o player
+            // falhar por qualquer motivo, cai no VideoView atual,
+            // sem mudar fila, deslize, corações ou botões.
+            boolean exoStarted = isDirectHttpVideo(video.uri)
+                    && addDirectExoPlayerView(page, video);
+            if (!exoStarted) {
             // Miniatura atrás também no vídeo direto: troca com
             // clareza, sem tela escura enquanto o próximo carrega.
             ImageView thumb = addThumbnailBehind(page, video, "");
@@ -3788,6 +4431,7 @@ public class MainActivity extends Activity {
                 }
                 return true;
             });
+            }
         } else {
             View cover = new View(this);
             int baseColor = video.coverColor == 0 ? 0xFF263238 : video.coverColor;
@@ -3848,6 +4492,7 @@ public class MainActivity extends Activity {
         page.addView(gradient, gradientParams);
 
         LinearLayout info = new LinearLayout(this);
+        info.setElevation(dp(4));
         info.setOrientation(LinearLayout.VERTICAL);
         info.setPadding(dp(16), dp(12), dp(92), dp(18));
         FrameLayout.LayoutParams infoParams = new FrameLayout.LayoutParams(
@@ -3872,6 +4517,7 @@ public class MainActivity extends Activity {
         // do nome do usuário, acima.
 
         LinearLayout actions = new LinearLayout(this);
+        actions.setElevation(dp(4));
         actions.setOrientation(LinearLayout.VERTICAL);
         actions.setGravity(Gravity.CENTER_HORIZONTAL);
         actions.setPadding(dp(4), dp(8), dp(8), dp(12));
@@ -3898,7 +4544,10 @@ public class MainActivity extends Activity {
                 if (!realOwner) {
                     boolean next = VideoStore.toggleFollowing(this, video.ownerName);
                     Toast.makeText(this, next ? "Você está seguindo " + video.ownerName + "." : "Você deixou de seguir " + video.ownerName + ".", Toast.LENGTH_SHORT).show();
-                    renderFeedItem(video);
+                    follow.setText(next ? "Seguindo" : "Seguir");
+                    follow.setBackgroundResource(next
+                            ? R.drawable.bg_following_pill
+                            : R.drawable.bg_follow_pill);
                     return;
                 }
                 follow.setEnabled(false);
@@ -3912,12 +4561,19 @@ public class MainActivity extends Activity {
                                         ? "Você está seguindo " + video.ownerName + "."
                                         : "Você deixou de seguir " + video.ownerName + ".",
                                         Toast.LENGTH_SHORT).show();
-                                renderFeedItem(video);
+                                follow.setEnabled(true);
+                                follow.setText(nowFollowing
+                                        ? "Seguindo" : "Seguir");
+                                follow.setBackgroundResource(nowFollowing
+                                        ? R.drawable.bg_following_pill
+                                        : R.drawable.bg_follow_pill);
                             }
                             @Override public void onError(String message) {
                                 Toast.makeText(MainActivity.this, message,
                                         Toast.LENGTH_LONG).show();
-                                renderFeedItem(video);
+                                follow.setEnabled(true);
+                                follow.setText(following
+                                        ? "Seguindo" : "Seguir");
                             }
                         });
             });
@@ -3942,7 +4598,13 @@ public class MainActivity extends Activity {
                 remoteLikeCounts.put(video.id,
                         Math.max(0, knownLikes + (next ? 1 : -1)));
             }
-            renderFeedItem(video);
+            // Só o botão muda: reconstruir o item reiniciava o
+            // vídeo do começo e despausava quem tinha pausado.
+            updateActionButton(v, next ? "♥" : "♡",
+                    formatCount(Math.max(0, (knownLikes != null
+                            ? remoteLikeCounts.get(video.id)
+                            : video.baseLikes + (next ? 1 : 0)))),
+                    next ? "#FF2E4D" : "#FFFFFF");
             if (next) burstHearts(currentFeedPage);
             // Vídeo real registrado no servidor: curtida cruza para o dono
             // em até 25 segundos e aparece no painel dele com coração.
@@ -3954,10 +4616,15 @@ public class MainActivity extends Activity {
                         RealLikes.count(video.id, new RealLikes.LikesCallback() {
                             @Override public void onResult(List<String> likers, boolean mine) {
                                 remoteLikeCounts.put(video.id, likers.size());
-                                if ("home".equals(section) && !feedItems.isEmpty()
-                                        && feedItems.get(feedIndex).id.equals(video.id)) {
-                                    renderFeedItem(video);
-                                }
+                                updateActionButton(v,
+                                        VideoStore.isLiked(
+                                                MainActivity.this,
+                                                video.id) ? "♥" : "♡",
+                                        formatCount(likers.size()),
+                                        VideoStore.isLiked(
+                                                MainActivity.this,
+                                                video.id)
+                                                ? "#FF2E4D" : "#FFFFFF");
                             }
                             @Override public void onError(String message) {}
                         });
@@ -3971,7 +4638,14 @@ public class MainActivity extends Activity {
                         }
                         Toast.makeText(MainActivity.this, message,
                                 Toast.LENGTH_LONG).show();
-                        if ("home".equals(section)) renderFeedItem(video);
+                        boolean nowLiked = VideoStore.isLiked(
+                                MainActivity.this, video.id);
+                        Integer shown = remoteLikeCounts.get(video.id);
+                        updateActionButton(v, nowLiked ? "♥" : "♡",
+                                formatCount(shown != null ? shown
+                                        : video.baseLikes
+                                                + (nowLiked ? 1 : 0)),
+                                nowLiked ? "#FF2E4D" : "#FFFFFF");
                     }
                 });
             }
@@ -3995,7 +4669,9 @@ public class MainActivity extends Activity {
                 CloudSync.setSaved(video.id, next);
             }
             Toast.makeText(this, next ? "Vídeo salvo no seu perfil." : "Vídeo removido dos salvos.", Toast.LENGTH_SHORT).show();
-            renderFeedItem(video);
+            updateActionButton(v, next ? "🔖" : "♡",
+                    next ? "Salvo" : "Salvar",
+                    next ? "#35A05E" : "#F5E9DC");
         }));
 
         if (profileFeedMode) {
@@ -4131,7 +4807,26 @@ public class MainActivity extends Activity {
                             "var v=document.querySelector('video');"
                             + (userPausedVideo
                                     ? "if(v){v.pause();}"
-                                    : "if(v){v.play();}"), null);
+                                    : "if(v){v.muted=false;v.play();}"),
+                            null);
+                    if (!userPausedVideo) {
+                        youtubeWatchStartedAt =
+                                System.currentTimeMillis();
+                        if (currentYoutubePlaying) {
+                            watchYoutubeEnded(currentYoutubeWebView);
+                        } else {
+                            watchYoutubePlayer(currentYoutubeWebView);
+                        }
+                    }
+                } else if (currentExoPlayer != null) {
+                    // Mesmo toque de sempre: pausa/toca, sem ícone.
+                    if (currentExoPlayer.isPlaying()) {
+                        userPausedVideo = true;
+                        currentExoPlayer.pause();
+                    } else {
+                        userPausedVideo = false;
+                        currentExoPlayer.play();
+                    }
                 } else if (currentVideoView != null) {
                     // Clicou, pausa e fica pausado até clicar de novo
                     // para despausar. Nada retoma o som sozinho.
@@ -4155,6 +4850,10 @@ public class MainActivity extends Activity {
         // pausar/despausar e passar o dedo sem depender da página.
         if (currentVideoView != null) {
             currentVideoView.setOnTouchListener(
+                    (v, event) -> detector.onTouchEvent(event));
+        }
+        if (currentExoSurface != null) {
+            currentExoSurface.setOnTouchListener(
                     (v, event) -> detector.onTouchEvent(event));
         }
         if (currentYoutubeWebView != null) {
@@ -4265,6 +4964,18 @@ public class MainActivity extends Activity {
             }
             overlay.start(() -> page.removeView(overlay));
         });
+    }
+
+    private void updateActionButton(View button, String icon,
+                                    String label, String color) {
+        if (!(button instanceof LinearLayout)) return;
+        LinearLayout box = (LinearLayout) button;
+        if (box.getChildCount() < 2) return;
+        TextView iconView = (TextView) box.getChildAt(0);
+        TextView labelView = (TextView) box.getChildAt(1);
+        iconView.setText(icon);
+        iconView.setTextColor(Color.parseColor(color));
+        labelView.setText(label);
     }
 
     private LinearLayout actionButton(String icon, String label, String color, View.OnClickListener listener) {
@@ -4698,7 +5409,10 @@ public class MainActivity extends Activity {
         if (supportChatListener != null) supportChatListener.remove();
         supportChatListener = FirebaseBackend.firestore()
                 .collection("support_chats").document(myUid).collection("messages")
-                .orderBy("createdAt").limit(50)
+                .orderBy("createdAt",
+                        com.google.firebase.firestore.Query
+                                .Direction.DESCENDING)
+                .limit(100)
                 .addSnapshotListener((snap, err) -> {
                     if (snap == null) return;
                     chatBox.removeAllViews();
@@ -4707,7 +5421,13 @@ public class MainActivity extends Activity {
                                 "#666666", 15, false));
                         return;
                     }
-                    for (com.google.firebase.firestore.DocumentSnapshot doc : snap.getDocuments()) {
+                    // Vieram as 100 mais recentes (desc): mostra
+                    // em ordem de conversa, resposta nova visível.
+                    java.util.List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs =
+                            new ArrayList<>(snap.getDocuments());
+                    Collections.reverse(docs);
+                    for (com.google.firebase.firestore.DocumentSnapshot doc : docs) {
                         String from = String.valueOf(doc.get("from"));
                         String textMsg = String.valueOf(doc.get("text"));
                         boolean mine = "user".equals(from);
@@ -4745,7 +5465,9 @@ public class MainActivity extends Activity {
                         Toast.LENGTH_SHORT).show();
                 return;
             }
-            sendSupportChatMessage(myUid, message, messageInput);
+            sendArrow.setEnabled(false);
+            sendSupportChatMessage(myUid, message, messageInput,
+                    sendArrow);
         });
         sendRow.addView(sendArrow);
         content.addView(sendRow);
@@ -4771,7 +5493,8 @@ public class MainActivity extends Activity {
     }
 
     private void sendSupportChatMessage(String uid, String message,
-                                        EditText messageInput) {
+                                        EditText messageInput,
+                                        View sendArrow) {
         SharedPreferences prefs = VideoStore.prefs(this);
         String senderName = prefs.getString("profile_name", "");
         if (senderName == null || senderName.trim().isEmpty()) senderName = "Usuário do Via Láxia";
@@ -4799,14 +5522,18 @@ public class MainActivity extends Activity {
         batch.set(chatRef.collection("messages").document(), msg);
         batch.commit()
                 .addOnSuccessListener(ignored -> {
+                    sendArrow.setEnabled(true);
                     messageInput.setText("");
                     Toast.makeText(this,
                             "Mensagem enviada ao suporte! O Marco vai responder "
                                     + "para você por aqui.",
                             Toast.LENGTH_LONG).show();
                 })
-                .addOnFailureListener(e -> Toast.makeText(this,
-                        supportSendError(e), Toast.LENGTH_LONG).show());
+                .addOnFailureListener(e -> {
+                    sendArrow.setEnabled(true);
+                    Toast.makeText(this, supportSendError(e),
+                            Toast.LENGTH_LONG).show();
+                });
     }
 
     // Motivo real, em linguagem simples: recusa de regra NÃO é internet.
@@ -5063,6 +5790,7 @@ public class MainActivity extends Activity {
             }
             currentVideoView = null;
         }
+        releaseCurrentExo();
         if (currentYoutubeWebView != null) {
             try {
                 // Pausa de verdade (sem som fora da tela) e guarda a
@@ -6756,6 +7484,35 @@ public class MainActivity extends Activity {
     // carrega miniaturas leves em páginas e o vídeo toca por
     // streaming com a pré-carga do feed, miniatura sempre
     // visível e indisponível pulando sozinho.
+    // Vídeo novo que chega do Firebase entra também no perfil
+    // oficial (tocável, sem quebrado/webm/sem URL), sem esperar
+    // fechar e abrir o aplicativo.
+    private void mergeOfficialVideos(
+            List<VideoStore.VideoItem> videos) {
+        if (videos == null || videos.isEmpty()
+                || officialVideos.isEmpty()) return;
+        java.util.Set<String> present = new HashSet<>();
+        for (VideoStore.VideoItem v : officialVideos) {
+            present.add(v.id);
+        }
+        int added = 0;
+        for (VideoStore.VideoItem v : videos) {
+            if (!present.add(v.id)) continue;
+            if (v.filePending || v.durationSeconds > 60) continue;
+            if (!RemoteVideos.isPlayableFeedUri(v.uri)) continue;
+            if (isBrokenFeedVideo(v)) continue;
+            if (ModerationStore.shouldHideVideo(this, v.id,
+                    v.status, v.title, v.caption)) continue;
+            officialVideos.add(v);
+            added++;
+        }
+        if (added > 0 && "official_profile".equals(section)
+                && officialShown <= 60) {
+            content.removeAllViews();
+            showOfficialProfile();
+        }
+    }
+
     private void showOfficialProfile() {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -6782,15 +7539,35 @@ public class MainActivity extends Activity {
         header.setPadding(0, dp(14), 0, dp(6));
         FrameLayout photoFrame = new FrameLayout(this);
         photoFrame.setLayoutParams(new LinearLayout.LayoutParams(dp(132), dp(132)));
-        TextView logo = text("LÁXIA\nvídeos", "#000000", 24, true);
-        logo.setGravity(Gravity.CENTER);
-        GradientDrawable logoBg = new GradientDrawable();
-        logoBg.setShape(GradientDrawable.OVAL);
-        logoBg.setColor(Color.rgb(230, 0, 0));
-        logo.setBackground(logoBg);
-        photoFrame.addView(logo, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+        // Foto oficial é o ícone do aplicativo (VL azul com
+        // gatinho), redondo no centro, igual a um perfil comum.
+        Bitmap appIcon = CoverImage.bitmap(this);
+        if (appIcon != null) {
+            ImageView logo = new ImageView(this);
+            logo.setImageBitmap(appIcon);
+            logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            logo.setClipToOutline(true);
+            logo.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(),
+                            view.getHeight());
+                }
+            });
+            photoFrame.addView(logo, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            TextView logo = text("VL", "#FFFFFF", 40, true);
+            logo.setGravity(Gravity.CENTER);
+            GradientDrawable logoBg = new GradientDrawable();
+            logoBg.setShape(GradientDrawable.OVAL);
+            logoBg.setColor(Color.rgb(0, 97, 131));
+            logo.setBackground(logoBg);
+            photoFrame.addView(logo, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         kwaiPhotoRing(photoFrame);
         header.addView(photoFrame);
         TextView officialName = text("Via Láxia ✓", "#FFFFFF", 26, true);
@@ -6814,6 +7591,7 @@ public class MainActivity extends Activity {
         bio.setPadding(dp(18), dp(8), dp(18), 0);
         header.addView(bio);
         content.addView(header);
+        refreshRemoteVideos();
 
         if (officialVideos.isEmpty() && !officialLoading) {
             officialLoading = true;
@@ -6840,6 +7618,10 @@ public class MainActivity extends Activity {
                     for (VideoStore.VideoItem v : merged.values()) {
                         if (v.uri == null || v.uri.isEmpty()) continue;
                         if (v.filePending) continue;
+                        if (!RemoteVideos.isPlayableFeedUri(v.uri)) {
+                            continue;
+                        }
+                        if (isBrokenFeedVideo(v)) continue;
                         if (v.durationSeconds > 60) continue;
                         // 0.47.31 (moderação): removido/bloqueado,
                         // denunciado ou termo proibido fora do
@@ -7015,7 +7797,11 @@ public class MainActivity extends Activity {
         // aparece rápido mesmo em rede lenta, sem pesar.
         String thumbUrl = video.thumbnailUrl != null
                 && video.thumbnailUrl.startsWith("https://")
-                ? video.thumbnailUrl : "";
+                ? video.thumbnailUrl
+                : (isYoutubeEmbed(video.uri)
+                        ? "https://i.ytimg.com/vi/"
+                                + youtubeEmbedId(video.uri)
+                                + "/hqdefault.jpg" : "");
         if (!thumbUrl.isEmpty()) {
             Bitmap cached = thumbCache.get(thumbUrl);
             if (cached != null) {
@@ -8438,7 +9224,20 @@ public class MainActivity extends Activity {
     // novo travado) termina e mostra o áudio gravado; a setinha
     // para cima envia. Sem Storage/Blaze: áudio curto comprimido
     // (AAC 16 kbps, até 60 s) em base64 no documento da mensagem.
+    private TextView chatStatusView;
+
+    private void stopChatRecorderOnLeave() {
+        if (chatRecorder != null) {
+            try { chatRecorder.stop(); } catch (Exception ignored) { }
+            try { chatRecorder.release(); } catch (Exception ignored) { }
+            chatRecorder = null;
+        }
+        chatAudioLocked = false;
+        chatAudioReady = false;
+    }
+
     private void startChatRecording(TextView status) {
+        chatStatusView = status;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{
@@ -8645,6 +9444,240 @@ public class MainActivity extends Activity {
         return wrapper;
     }
 
+    private View chatMediaBubble(RealMessages.Message message,
+                                 boolean mine) {
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.HORIZONTAL);
+        wrapper.setGravity(mine ? Gravity.END : Gravity.START);
+        LinearLayout bubble = new LinearLayout(this);
+        bubble.setOrientation(LinearLayout.VERTICAL);
+        bubble.setBackgroundResource(mine
+                ? R.drawable.bg_bubble_mine : R.drawable.bg_bubble_theirs);
+        bubble.setPadding(dp(8), dp(8), dp(8), dp(8));
+        LinearLayout.LayoutParams bubbleParams =
+                new LinearLayout.LayoutParams(dp(240),
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        bubbleParams.setMargins(mine ? dp(64) : dp(4), dp(4),
+                mine ? dp(4) : dp(64), dp(4));
+        bubble.setLayoutParams(bubbleParams);
+        if ("image".equals(message.kind)) {
+            ImageView image = new ImageView(this);
+            image.setAdjustViewBounds(true);
+            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            image.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(240)));
+            bubble.addView(image);
+            new Thread(() -> {
+                try {
+                    byte[] bytes = android.util.Base64.decode(
+                            message.mediaData,
+                            android.util.Base64.DEFAULT);
+                    Bitmap bitmap = android.graphics.BitmapFactory
+                            .decodeByteArray(bytes, 0, bytes.length);
+                    if (bitmap != null) {
+                        runOnUiThread(() -> image.setImageBitmap(bitmap));
+                    }
+                } catch (Exception ignored) { }
+            }).start();
+        } else {
+            TextView play = text("▶ Vídeo — toque para assistir",
+                    "#FFFFFF", 17, true);
+            play.setGravity(Gravity.CENTER);
+            play.setPadding(dp(10), dp(28), dp(10), dp(28));
+            bubble.addView(play);
+            bubble.setOnClickListener(v -> new Thread(() -> {
+                try {
+                    byte[] bytes = android.util.Base64.decode(
+                            message.mediaData,
+                            android.util.Base64.DEFAULT);
+                    java.io.File file = new java.io.File(getCacheDir(),
+                            "chat_video_" + message.id + ".mp4");
+                    java.io.FileOutputStream out =
+                            new java.io.FileOutputStream(file);
+                    out.write(bytes);
+                    out.close();
+                    runOnUiThread(() -> {
+                        // Toca dentro do Via Láxia mesmo.
+                        VideoView player = new VideoView(this);
+                        player.setVideoPath(file.getAbsolutePath());
+                        android.widget.MediaController controls =
+                                new android.widget.MediaController(this);
+                        controls.setAnchorView(player);
+                        player.setMediaController(controls);
+                        AlertDialog dialog = new AlertDialog.Builder(this)
+                                .setView(player)
+                                .setPositiveButton("Fechar", null)
+                                .show();
+                        dialog.setOnDismissListener(d -> {
+                            try { player.stopPlayback(); }
+                            catch (Exception ignored) { }
+                        });
+                        player.setOnPreparedListener(mp -> player.start());
+                        player.setOnErrorListener((mp, what, extra) -> {
+                            Toast.makeText(this, "Não consegui tocar "
+                                    + "este vídeo neste aparelho.",
+                                    Toast.LENGTH_LONG).show();
+                            dialog.dismiss();
+                            return true;
+                        });
+                    });
+                } catch (Exception ignored) { }
+            }).start());
+        }
+        if (message.createdAt > 0) {
+            String time = new java.text.SimpleDateFormat("HH:mm",
+                    Locale.ROOT).format(new java.util.Date(
+                            message.createdAt));
+            TextView timeView = text(time + (mine ? "  ✓✓" : ""),
+                    "#B9E7CC", 12, false);
+            timeView.setGravity(Gravity.END);
+            bubble.addView(timeView);
+        }
+        wrapper.addView(bubble);
+        return wrapper;
+    }
+
+    // Clipe/câmera de verdade: foto é reduzida/comprimida e
+    // vídeo curtinho vai como arquivo, nos limites atuais sem
+    // Storage (base64 no documento, igual ao áudio). Grande
+    // demais avisa com clareza — nada de texto fingindo foto.
+    private void sendChatMedia(Uri uri, Bitmap cameraBitmap) {
+        String owner = conversationOwner == null
+                || conversationOwner.isEmpty()
+                ? "Criador MV" : conversationOwner;
+        if (conversationUid == null || conversationUid.isEmpty()
+                || !AccountSync.isSignedIn()) {
+            Toast.makeText(this, "Abra o perfil real da outra conta "
+                    + "para enviar foto ou vídeo de verdade.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Enviando…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String kind = "image";
+            String mime = "image/jpeg";
+            String label = "📷 Foto";
+            String base64 = "";
+            String error = "";
+            try {
+                String type = uri == null ? "image/jpeg"
+                        : getContentResolver().getType(uri);
+                if (type != null && type.startsWith("video/")) {
+                    kind = "video";
+                    mime = type;
+                    label = "🎬 Vídeo";
+                    java.io.InputStream in =
+                            getContentResolver().openInputStream(uri);
+                    java.io.ByteArrayOutputStream bytes =
+                            new java.io.ByteArrayOutputStream();
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = in.read(buffer)) > 0) {
+                        bytes.write(buffer, 0, read);
+                        if (bytes.size() > 700_000) break;
+                    }
+                    in.close();
+                    if (bytes.size() > 700_000) {
+                        error = "Vídeo grande demais para enviar "
+                                + "agora (limite de vídeo bem "
+                                + "curtinho). Escolha um menor.";
+                    } else {
+                        base64 = android.util.Base64.encodeToString(
+                                bytes.toByteArray(),
+                                android.util.Base64.NO_WRAP);
+                    }
+                } else {
+                    Bitmap bitmap = cameraBitmap;
+                    if (bitmap == null && uri != null) {
+                        java.io.InputStream in = getContentResolver()
+                                .openInputStream(uri);
+                        bitmap = android.graphics.BitmapFactory
+                                .decodeStream(in);
+                        in.close();
+                    }
+                    if (bitmap == null) {
+                        error = "Não consegui ler essa foto.";
+                    } else {
+                        int maxSide = 960;
+                        int w = bitmap.getWidth();
+                        int h = bitmap.getHeight();
+                        if (Math.max(w, h) > maxSide) {
+                            float scale = (float) maxSide
+                                    / Math.max(w, h);
+                            bitmap = Bitmap.createScaledBitmap(bitmap,
+                                    Math.max(1, Math.round(w * scale)),
+                                    Math.max(1, Math.round(h * scale)),
+                                    true);
+                        }
+                        java.io.ByteArrayOutputStream bytes =
+                                new java.io.ByteArrayOutputStream();
+                        int quality = 80;
+                        bitmap.compress(Bitmap.CompressFormat.JPEG,
+                                quality, bytes);
+                        while (bytes.size() > 650_000
+                                && quality > 40) {
+                            quality -= 15;
+                            bytes.reset();
+                            bitmap.compress(
+                                    Bitmap.CompressFormat.JPEG,
+                                    quality, bytes);
+                        }
+                        if (bytes.size() > 700_000) {
+                            error = "Foto grande demais para enviar "
+                                    + "agora. Escolha uma menor.";
+                        } else {
+                            base64 = android.util.Base64
+                                    .encodeToString(
+                                            bytes.toByteArray(),
+                                            android.util.Base64.NO_WRAP);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                error = "Não consegui enviar esse arquivo agora.";
+            }
+            final String fKind = kind;
+            final String fMime = mime;
+            final String fLabel = label;
+            final String fBase64 = base64;
+            final String fError = error;
+            runOnUiThread(() -> {
+                if (!fError.isEmpty() || fBase64.isEmpty()) {
+                    Toast.makeText(this, fError.isEmpty()
+                            ? "Não consegui enviar esse arquivo agora."
+                            : fError, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                RealMessages.sendMedia(conversationUid, fKind, fBase64,
+                        fMime, fLabel, new RealMessages.SendCallback() {
+                    @Override public void onSuccess(
+                            RealMessages.Message message) {
+                        Toast.makeText(MainActivity.this,
+                                fLabel + " enviado!",
+                                Toast.LENGTH_SHORT).show();
+                        boolean already = false;
+                        for (RealMessages.Message existing
+                                : realMessages) {
+                            if (existing.id.equals(message.id)) {
+                                already = true;
+                            }
+                        }
+                        if (!already) {
+                            realMessages.add(message);
+                        }
+                        if ("conversation".equals(section)) {
+                            show("conversation");
+                        }
+                    }
+                    @Override public void onError(String message) {
+                        Toast.makeText(MainActivity.this, message,
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+        }).start();
+    }
+
     private void renderRealConversation(LinearLayout box, String owner, String myUid,
                                         String loadingText) {
         box.removeAllViews();
@@ -8667,6 +9700,11 @@ public class MainActivity extends Activity {
                     && message.audioData != null
                     && !message.audioData.isEmpty()) {
                 box.addView(chatAudioBubble(message, mine));
+            } else if (("image".equals(message.kind)
+                    || "video".equals(message.kind))
+                    && message.mediaData != null
+                    && !message.mediaData.isEmpty()) {
+                box.addView(chatMediaBubble(message, mine));
             } else {
                 box.addView(chatBubble(CleanText.clean(message.text)
                         + (message.pending ? "  · enviando..." : ""),
@@ -8975,11 +10013,8 @@ public class MainActivity extends Activity {
     }
 
 
-    // Presentes da live e diamantes: tela preparada, sem dinheiro real
-    // fingido. Comprar diamantes/sacar de verdade exige Google Play
-    // Billing, regras de pagamento e saque, imposto, antifraude e
-    // decisão do dono. O processamento no Firebase entra com as regras
-    // novas de presentes; neste teste fica registrado neste aparelho.
+    // Presentes da live e diamantes: compra pelo Pix, presente
+    // debitando/creditando na transação, saque como próxima etapa.
     private void showGifts() {
         addLightHeader("Presentes e diamantes", "creator");
         if (!AccountSync.isSignedIn()) {
@@ -8994,8 +10029,8 @@ public class MainActivity extends Activity {
         }
         final String myUid = AccountSync.currentUid();
 
-        // Saldo ao vivo do Firebase: muda na tela assim que o servidor
-        // credita a compra confirmada pelo Google Play.
+        // Saldo ao vivo: muda na tela assim que o pagamento Pix
+        // confirmado é creditado na carteira.
         if (diamondWalletListener != null) {
             diamondWalletListener.remove();
             diamondWalletListener = null;
@@ -9018,82 +10053,11 @@ public class MainActivity extends Activity {
                             + formatCount((int) received) + " 💎");
                 });
 
-        // Google Play Billing: liga uma vez; depois só retoma compras pagas
-        // que ainda não foram confirmadas no servidor.
-        if (diamondBilling == null) diamondBilling = new DiamondBilling(this);
-        final DiamondBilling billing = diamondBilling;
-        if (!diamondBillingStarted) {
-            diamondBillingStarted = true;
-            billing.start(new DiamondBilling.PurchaseCallback() {
-                @Override public void onPurchased(String productId, String purchaseToken) {
-                    Toast.makeText(MainActivity.this,
-                            "Pagamento recebido! Confirmando no servidor…",
-                            Toast.LENGTH_LONG).show();
-                    DiamondStore.verifyPurchase(productId, purchaseToken,
-                            new DiamondStore.VerifyCallback() {
-                                @Override public void onCredited(long amount, long balance) {
-                                    // Só agora o pacote pode ser comprado de
-                                    // novo: consome depois do crédito.
-                                    billing.consume(purchaseToken, null);
-                                    Toast.makeText(MainActivity.this,
-                                            "+" + formatCount((int) amount)
-                                                    + " 💎 na sua conta!",
-                                            Toast.LENGTH_LONG).show();
-                                    show("gifts");
-                                }
-
-                                @Override public void onPending(String message) {
-                                    new AlertDialog.Builder(MainActivity.this)
-                                            .setTitle("Compra aguardando confirmação")
-                                            .setMessage(message)
-                                            .setPositiveButton("Entendi", null)
-                                            .show();
-                                }
-
-                                @Override public void onError(String message) {
-                                    Toast.makeText(MainActivity.this, message,
-                                            Toast.LENGTH_LONG).show();
-                                }
-                            });
-                }
-
-                @Override public void onError(String message) {
-                    Toast.makeText(MainActivity.this, message,
-                            Toast.LENGTH_LONG).show();
-                }
-
-                @Override public void onPending(String message) {
-                    Toast.makeText(MainActivity.this, message,
-                            Toast.LENGTH_LONG).show();
-                }
-            });
-        } else {
-            billing.resumePendingPurchases();
-        }
-
-        // 0.47.45: compra manual via Pix (quadradinhos do Marco).
+        // Compra de diamantes é pelo Pix (quadradinhos do
+        // Marco), automático quando o servidor estiver no ar e
+        // manual pelo Apoio enquanto isso. Sem textos de outra
+        // loja nem IDs internos na tela do usuário.
         addPixDiamondPacks(myUid);
-
-        creatorCard("🛒 Comprar diamantes",
-                "Pague pelo Google Play, com o preço oficial da Play Store. "
-                + "Assim que o Google confirmar, os diamantes aparecem na "
-                + "sua conta na hora, igual no Kwai e no TikTok.");
-        final LinearLayout packsBox = lightCard();
-        packsBox.addView(text("Pacotes: carregando…", "#333333", 16, false));
-        content.addView(packsBox);
-        // O Play liga em segundo plano: espera um pouco antes de pedir os
-        // pacotes, e só mostra se ainda estiver nesta tela.
-        handler.postDelayed(() -> {
-            if (!"gifts".equals(section)) return;
-            loadDiamondPacks(billing, packsBox);
-        }, 1500);
-        Button pending = button("Confirmar compras pendentes", false);
-        pending.setOnClickListener(v -> {
-            billing.resumePendingPurchases();
-            Toast.makeText(this, "Conferindo compras pagas no Google Play…",
-                    Toast.LENGTH_LONG).show();
-        });
-        content.addView(pending);
 
         creatorCard("🎁 Loja de presentes da live",
                 "Rosa, Açaí, Feijoada, Castelo, Dragão e todos os presentes "
@@ -9362,6 +10326,13 @@ public class MainActivity extends Activity {
                                 + ". Confira o @ de quem recebe.");
                         return;
                     }
+                    if (found.uid == null
+                            || found.uid.equals(myUid)) {
+                        send.setEnabled(true);
+                        announce.setText("Você não pode presentear "
+                                + "a si mesmo. Escolha outra pessoa.");
+                        return;
+                    }
                     String fromName = prefs.getString("profile_name", "");
                     long fromNumber =
                             prefs.getLong("profile_member_number", 0);
@@ -9409,14 +10380,39 @@ public class MainActivity extends Activity {
     // 0.47.45 — Diamantes via Pix: quadradinhos na escala do Marco
     // (10 diamantes = 5, 20 = 10, 30 = 15, 40 = 20, 50 = 25...),
     // continuar para pagamento, QR Code em cima, código embaixo,
-    // copiar começa a contagem de 4 minutos. A liberação é manual:
-    // o Marco vê o pagamento no banco e libera pelo Apoio.
+    // copiar começa a contagem de 4 minutos.
+    // 0.47.51 — primeiro tenta o automático: o servidor do Firebase
+    // (criarCobrancaDiamantes) cria a cobrança no Mercado Pago e
+    // devolve o código copia e cola único daquela compra; o aviso
+    // do Mercado Pago libera os diamantes sozinho. Se o servidor
+    // ainda não estiver no ar ou falhar por qualquer motivo, cai
+    // na reserva manual de sempre (chave de config/pix, Marco
+    // confirma no banco e libera pelo Apoio), na mesma tela.
     private int pixSelectedDiamonds = 10;
     private android.os.CountDownTimer pixCountdown;
     private ListenerRegistration pixOrderListener;
+    private String pixWatchedOrderId;
     private String pixOrderId; private int pixOrderDiamonds;
     private int pixAttempt; private String pixUid = "";
     private String pixOrderKey; private String pixOrderName; private String pixOrderCity;
+    // Código copia e cola pronto, vindo do servidor (automático).
+    // Nulo no caminho manual, onde o código é montado da chave Pix.
+    private String pixOrderPayload;
+    // Estado do pagamento FORA da view (sobrevive a sair para o
+    // banco e voltar): já copiou, o que copiou, prazo visual de
+    // 4 min, validade real do servidor (30 min), tentativa em
+    // andamento e erro guardado — nunca branco infinito.
+    private boolean pixCopied;
+    private String pixCopiedWhat = "";
+    private long pixCopiedAt;
+    private long pixVisualDeadlineAt;
+    private long pixServerExpiresAt;
+    private boolean pixPaymentInFlight;
+    private long pixAttemptStartedAt;
+    private String pixErrorMessage;
+    private boolean pixEmailMissing;
+    private boolean pixConfirmedNotified;
+    private String pixClientOrderId;
 
     private void addPixDiamondPacks(final String myUid) {
         // 0.47.47: tela branca "Recarregar diamantes" (amostra das
@@ -9430,8 +10426,8 @@ public class MainActivity extends Activity {
         DiamondStore.listenBalance(myUid, (bal, received) ->
                 rechargeBalance.setText("Saldo: 💎 "
                         + formatCount((int) bal)));
-        card.addView(text("Escolha o pacote e confirme. Depois copie a "
-                + "chave Pix e pague em até 4 minutos. Pagamento "
+        card.addView(text("Escolha o pacote e confirme. Depois copie o "
+                + "código Pix e pague em até 4 minutos. Pagamento "
                 + "confirmado, os diamantes entram na sua carteira.",
                 "#555555", 15, false));
         final java.util.List<Button> packButtons = new ArrayList<>();
@@ -9474,13 +10470,19 @@ public class MainActivity extends Activity {
         }
         Button continueButton = button("Continuar para pagamento", true);
         continueButton.setOnClickListener(v -> {
+            // Toque duplo não empilha diálogo nem pedido.
+            if (pixPaymentInFlight) return;
+            continueButton.setEnabled(false);
             int diamonds = pixSelectedDiamonds;
             new AlertDialog.Builder(this)
                     .setTitle("Confirmar recarga")
                     .setMessage("💎 " + diamonds + " diamantes por R$ "
                             + PixDiamonds.amountReais(diamonds)
                             + " pelo Pix?")
-                    .setNegativeButton("Voltar", null)
+                    .setNegativeButton("Voltar", (d, w) ->
+                            continueButton.setEnabled(true))
+                    .setOnCancelListener(d ->
+                            continueButton.setEnabled(true))
                     .setPositiveButton("Confirmar",
                             (dialog, which) -> startPixPayment(myUid))
                     .show();
@@ -9489,60 +10491,372 @@ public class MainActivity extends Activity {
         content.addView(card);
     }
 
+    // Id da tentativa guardado no aparelho: tentar de novo depois
+    // de timeout/offline reusa o mesmo pedido manual, sem duplicar.
+    private String pixClientOrderIdFor(String myUid, int diamonds) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        String savedId = prefs.getString("pix_client_order_id", "");
+        int savedDiamonds = prefs.getInt("pix_client_order_diamonds", 0);
+        long savedAt = prefs.getLong("pix_client_order_at", 0L);
+        if (!savedId.isEmpty() && savedDiamonds == diamonds
+                && savedId.startsWith(myUid + "_")
+                && System.currentTimeMillis() - savedAt
+                        < PixDiamonds.ORDER_VALIDITY_MS) {
+            return savedId;
+        }
+        String id = myUid + "_" + System.currentTimeMillis()
+                + "_" + diamonds;
+        prefs.edit().putString("pix_client_order_id", id)
+                .putInt("pix_client_order_diamonds", diamonds)
+                .putLong("pix_client_order_at",
+                        System.currentTimeMillis()).apply();
+        return id;
+    }
+
     private void startPixPayment(final String myUid) {
+        if (pixPaymentInFlight) return;
         final int diamonds = pixSelectedDiamonds;
         final int attempt = ++pixAttempt;
+        pixPaymentInFlight = true;
+        pixAttemptStartedAt = System.currentTimeMillis();
+        pixErrorMessage = null;
+        pixEmailMissing = false;
+        pixCopied = false;
+        pixCopiedWhat = "";
+        pixCopiedAt = 0L;
+        pixVisualDeadlineAt = 0L;
+        pixServerExpiresAt = 0L;
+        pixConfirmedNotified = false;
         pixUid = myUid;
         pixOrderId = null; pixOrderDiamonds = diamonds;
-        // 0.47.50 (Marco): confirmar abre a tela de pagamento NA
-        // HORA (branca, com voltar e "preparando"), antes de falar
-        // com o Firebase. Antes a tela só trocava no retorno
-        // assíncrono; no 3G isso virava tela branca/preta vazia e
-        // o voltar caía num app quebrado com áudio vazando.
+        pixOrderKey = null; pixOrderName = null; pixOrderCity = null;
+        pixOrderPayload = null;
+        pixClientOrderId = pixClientOrderIdFor(myUid, diamonds);
+        // Confirmar abre a tela de pagamento NA HORA (branca, com
+        // voltar e "preparando"), antes de falar com o servidor.
         show("pix_payment");
+        final boolean[] concluded = {false};
+        final int[] deadlineGen = {0};
+        schedulePixTimeout(attempt, concluded, deadlineGen);
+        startAutomaticPixPayment(myUid, diamonds, attempt, concluded,
+                deadlineGen);
+    }
+
+    private void failPixAttempt(int attempt, boolean[] concluded,
+                                String message) {
+        if (attempt != pixAttempt || concluded[0]) return;
+        concluded[0] = true;
+        pixPaymentInFlight = false;
+        pixErrorMessage = message;
+        if ("pix_payment".equals(section)) showPixError(message);
+    }
+
+    private void schedulePixTimeout(final int attempt,
+                                    final boolean[] concluded,
+                                    final int[] deadlineGen) {
+        final int gen = deadlineGen[0];
         handler.postDelayed(() -> {
-            if (attempt == pixAttempt && pixOrderId == null
-                    && "pix_payment".equals(section)) {
-                showPixError("A internet demorou para responder. "
-                        + "Confira a conexão e tente de novo.");
+            if (attempt == pixAttempt && gen == deadlineGen[0]
+                    && !concluded[0] && pixOrderId == null) {
+                // Timeout não cria outro pedido nem cai na reserva:
+                // a cobrança pode ter sido criada e a resposta se
+                // perdido. Tentar de novo reusa a mesma tentativa
+                // manual; resposta atrasada é ignorada.
+                failPixAttempt(attempt, concluded,
+                        "A internet demorou para responder. Não criei "
+                        + "outro pedido para não duplicar. Confira a "
+                        + "conexão e toque em tentar de novo.");
             }
         }, 20000L);
+    }
+
+    // Caminho automático: o servidor cria a cobrança e devolve o
+    // código copia e cola único daquela compra, com a validade
+    // real (expiresAt/validadeMinutos, 30 min). Sem e-mail válido
+    // o servidor responde email_ausente: mostra o aviso e NÃO cai
+    // em silêncio na reserva manual. Servidor ainda fora do ar
+    // (not-found/unavailable/unimplemented) cai na reserva manual
+    // uma vez só. Timeout/desconhecido não cai: pode já existir
+    // cobrança criada.
+    private void startAutomaticPixPayment(final String myUid,
+                                          final int diamonds,
+                                          final int attempt,
+                                          final boolean[] concluded,
+                                          final int[] deadlineGen) {
+        final boolean[] fallbackStarted = {false};
+        Runnable fallback = () -> {
+            if (fallbackStarted[0] || concluded[0]
+                    || attempt != pixAttempt
+                    || !"pix_payment".equals(section)) return;
+            fallbackStarted[0] = true;
+            deadlineGen[0]++;
+            pixAttemptStartedAt = System.currentTimeMillis();
+            schedulePixTimeout(attempt, concluded, deadlineGen);
+            startManualPixPayment(myUid, diamonds, attempt, concluded);
+        };
+        try {
+            Map<String, Object> data = new HashMap<>();
+            data.put("diamonds", diamonds);
+            String payerEmail = VideoStore.prefs(this)
+                    .getString("profile_email", "");
+            if (payerEmail == null || !payerEmail.contains("@")) {
+                try {
+                    payerEmail = AccountSync.currentEmail();
+                } catch (Exception ignored) {
+                    payerEmail = "";
+                }
+            }
+            if (payerEmail != null && payerEmail.contains("@")
+                    && payerEmail.contains(".")) {
+                data.put("payerEmail", payerEmail.trim());
+            }
+            HttpsCallableReference ref = FirebaseFunctions
+                    .getInstance("southamerica-east1")
+                    .getHttpsCallable("criarCobrancaDiamantes");
+            ref.setTimeout(12L, TimeUnit.SECONDS);
+            ref.call(data)
+                    .addOnSuccessListener((HttpsCallableResult result) -> {
+                        if (attempt != pixAttempt || concluded[0]) return;
+                        Object raw = result == null ? null : result.getData();
+                        String orderId = null;
+                        String qrCode = null;
+                        long expiresAt = 0L;
+                        if (raw instanceof Map) {
+                            Map<?, ?> map = (Map<?, ?>) raw;
+                            Object id = map.get("orderId");
+                            Object code = map.get("qrCode");
+                            if (id instanceof String) orderId = (String) id;
+                            if (code instanceof String) qrCode = (String) code;
+                            expiresAt = parsePixExpiresAt(
+                                    map.get("expiresAt"),
+                                    map.get("validadeMinutos"));
+                        }
+                        if (orderId == null || orderId.isEmpty()
+                                || qrCode == null || qrCode.isEmpty()) {
+                            fallback.run();
+                            return;
+                        }
+                        concluded[0] = true;
+                        pixPaymentInFlight = false;
+                        pixErrorMessage = null;
+                        pixOrderId = orderId;
+                        pixOrderDiamonds = diamonds;
+                        pixOrderPayload = qrCode;
+                        pixOrderKey = null;
+                        pixOrderName = null; pixOrderCity = null;
+                        pixServerExpiresAt = expiresAt > 0 ? expiresAt
+                                : System.currentTimeMillis()
+                                        + PixDiamonds.ORDER_VALIDITY_MS;
+                        startPixOrderWatcher(orderId, diamonds);
+                        if ("pix_payment".equals(section)) {
+                            show("pix_payment");
+                        }
+                    })
+                    .addOnFailureListener(e -> {
+                        if (attempt != pixAttempt || concluded[0]) {
+                            return;
+                        }
+                        String code = "";
+                        String reason = "";
+                        if (e instanceof com.google.firebase.functions
+                                .FirebaseFunctionsException) {
+                            com.google.firebase.functions
+                                    .FirebaseFunctionsException fe =
+                                    (com.google.firebase.functions
+                                            .FirebaseFunctionsException) e;
+                            code = String.valueOf(fe.getCode());
+                            Object details = fe.getDetails();
+                            if (details instanceof Map) {
+                                Object r = ((Map<?, ?>) details)
+                                        .get("reason");
+                                if (r != null) reason = String.valueOf(r);
+                            }
+                        }
+                        if ("email_ausente".equals(reason)
+                                || "FAILED_PRECONDITION".equals(code)) {
+                            concluded[0] = true;
+                            pixPaymentInFlight = false;
+                            pixEmailMissing = true;
+                            pixErrorMessage = "Complete seu e-mail no "
+                                    + "perfil para pagar com Pix. "
+                                    + "É rapidinho: Perfil → Editar "
+                                    + "perfil → e-mail.";
+                            if ("pix_payment".equals(section)) {
+                                showPixError(pixErrorMessage);
+                            }
+                            return;
+                        }
+                        if ("NOT_FOUND".equals(code)
+                                || "UNAVAILABLE".equals(code)
+                                || "UNIMPLEMENTED".equals(code)) {
+                            fallback.run();
+                            return;
+                        }
+                        // Timeout/erro desconhecido: a cobrança pode
+                        // ter sido criada. Não duplica com reserva.
+                        failPixAttempt(attempt, concluded,
+                                "Não consegui confirmar a cobrança "
+                                + "agora e não criei outro pedido "
+                                + "para não duplicar. Confira a "
+                                + "internet e toque em tentar de novo.");
+                    });
+        } catch (Throwable e) {
+            fallback.run();
+        }
+    }
+
+    private long parsePixExpiresAt(Object expiresAt,
+                                   Object validadeMinutos) {
+        try {
+            if (expiresAt instanceof Number) {
+                long value = ((Number) expiresAt).longValue();
+                if (value > 0 && value < 100000000000L) {
+                    value *= 1000L;
+                }
+                if (value > System.currentTimeMillis()) return value;
+            } else if (expiresAt instanceof String) {
+                String text = ((String) expiresAt).trim();
+                try {
+                    long value = Long.parseLong(text);
+                    if (value > 0 && value < 100000000000L) {
+                        value *= 1000L;
+                    }
+                    if (value > System.currentTimeMillis()) {
+                        return value;
+                    }
+                } catch (NumberFormatException ignored) {
+                    long value = java.time.Instant.parse(text)
+                            .toEpochMilli();
+                    if (value > System.currentTimeMillis()) {
+                        return value;
+                    }
+                }
+            }
+            if (validadeMinutos instanceof Number) {
+                long minutes = ((Number) validadeMinutos).longValue();
+                if (minutes > 0) {
+                    return System.currentTimeMillis()
+                            + minutes * 60000L;
+                }
+            }
+        } catch (Exception ignored) { }
+        return 0L;
+    }
+
+    // Reserva manual (fluxo de sempre): chave Pix de config/pix,
+    // pedido em diamondOrders com id da tentativa (sem duplicar),
+    // Marco confirma e libera pelo Apoio.
+    private void startManualPixPayment(final String myUid,
+                                       final int diamonds,
+                                       final int attempt,
+                                       final boolean[] concluded) {
         PixDiamonds.loadConfig(new PixDiamonds.ConfigCallback() {
             @Override public void onConfig(String pixKey, String name,
                                            String city) {
-                if (attempt != pixAttempt) return;
+                if (attempt != pixAttempt || concluded[0]) return;
                 SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                 long memberNumber = prefs.getLong("profile_member_number", 0);
                 String userName = prefs.getString("profile_name", "");
                 PixDiamonds.createOrder(myUid, memberNumber, userName,
-                        diamonds, new PixDiamonds.OrderCallback() {
+                        diamonds, pixClientOrderId,
+                        new PixDiamonds.OrderCallback() {
                     @Override public void onCreated(String orderId) {
-                        if (attempt != pixAttempt) return;
+                        if (attempt != pixAttempt || concluded[0]) return;
+                        concluded[0] = true;
+                        pixPaymentInFlight = false;
+                        pixErrorMessage = null;
                         pixOrderId = orderId; pixOrderDiamonds = diamonds;
                         pixOrderKey = pixKey; pixOrderName = name; pixOrderCity = city;
-                        if ("pix_payment".equals(section)) show("pix_payment");
+                        pixOrderPayload = null;
+                        pixServerExpiresAt = System.currentTimeMillis()
+                                + PixDiamonds.ORDER_VALIDITY_MS;
+                        startPixOrderWatcher(orderId, diamonds);
+                        if ("pix_payment".equals(section)) {
+                            show("pix_payment");
+                        }
                     }
                     @Override public void onError(String message) {
-                        if (attempt == pixAttempt
-                                && "pix_payment".equals(section)) {
-                            showPixError(message);
-                        }
+                        failPixAttempt(attempt, concluded, message);
                     }
                 });
             }
             @Override public void onError(String message) {
-                if (attempt == pixAttempt
-                        && "pix_payment".equals(section)) {
-                    showPixError(message);
-                }
+                failPixAttempt(attempt, concluded, message);
             }
         });
     }
 
+    private void stopPixCountdown() {
+        if (pixCountdown != null) {
+            pixCountdown.cancel();
+            pixCountdown = null;
+        }
+    }
+
     private void stopPixPaymentWatch() {
-        if (pixCountdown != null) { pixCountdown.cancel(); pixCountdown = null; }
+        stopPixCountdown();
         if (pixOrderListener != null) {
-            pixOrderListener.remove(); pixOrderListener = null;
+            pixOrderListener.remove();
+            pixOrderListener = null;
+        }
+        pixWatchedOrderId = null;
+    }
+
+    // Ouvinte do pedido independente da tela: fica vivo com a
+    // pessoa já nos vídeos e avisa UMA vez quando confirmar.
+    private void startPixOrderWatcher(final String orderId,
+                                      final int diamonds) {
+        if (orderId == null || orderId.equals(pixWatchedOrderId)) {
+            return;
+        }
+        if (pixOrderListener != null) pixOrderListener.remove();
+        pixWatchedOrderId = orderId;
+        pixOrderListener = com.google.firebase.firestore
+                .FirebaseFirestore.getInstance()
+                .collection("diamondOrders").document(orderId)
+                .addSnapshotListener((doc, error) -> {
+                    if (doc == null || pixConfirmedNotified) return;
+                    if (!"concluido".equals(doc.getString("status"))) {
+                        return;
+                    }
+                    pixConfirmedNotified = true;
+                    pixCopied = false;
+                    stopPixCountdown();
+                    Toast.makeText(this, "✅ Pagamento confirmado! +"
+                            + diamonds + " 💎 na sua conta!",
+                            Toast.LENGTH_LONG).show();
+                    if ("pix_payment".equals(section)) {
+                        handler.postDelayed(() -> {
+                            if ("pix_payment".equals(section)) {
+                                show("home");
+                            }
+                        }, 1200L);
+                    }
+                    stopPixPaymentWatch();
+                });
+    }
+
+    // Voltar do banco sem ter copiado: redesenha o estado real
+    // (código pronto, preparando com prazo, ou erro com tentar de
+    // novo) — nunca branco infinito nem código verde reiniciado.
+    private void resumePixPaymentScreen() {
+        if (pixOrderId != null && pixOrderPayload != null) {
+            showPixPaymentPayload(pixOrderId, pixOrderDiamonds,
+                    pixOrderPayload);
+        } else if (pixOrderId != null && pixOrderKey != null) {
+            showPixPayment(pixOrderId, pixOrderDiamonds, pixOrderKey,
+                    pixOrderName, pixOrderCity);
+        } else if (pixPaymentInFlight
+                && System.currentTimeMillis() - pixAttemptStartedAt
+                        < 20000L) {
+            showPixLoading();
+        } else if (pixErrorMessage != null) {
+            showPixError(pixErrorMessage);
+        } else {
+            pixPaymentInFlight = false;
+            pixErrorMessage = "Não consegui abrir o pagamento. "
+                    + "Toque em tentar de novo ou volte aos vídeos.";
+            showPixError(pixErrorMessage);
         }
     }
 
@@ -9558,7 +10872,7 @@ public class MainActivity extends Activity {
         card.addView(text("💎 " + pixOrderDiamonds + " diamantes — R$ "
                 + PixDiamonds.amountReais(pixOrderDiamonds),
                 "#111111", 22, true));
-        card.addView(text("Preparando o QR Code e a chave Pix…\n"
+        card.addView(text("Preparando o QR Code e o código Pix…\n"
                 + "Só um instante. Se a internet estiver lenta, "
                 + "esta tela avisa e você pode tentar de novo ou "
                 + "voltar aos vídeos.", "#333333", 17, false));
@@ -9579,12 +10893,23 @@ public class MainActivity extends Activity {
         addLightHeader("Pagamento Pix", "home");
         LinearLayout card = lightCard();
         card.setBackgroundColor(Color.WHITE);
-        card.addView(text("Não consegui abrir o pagamento",
+        card.addView(text(pixEmailMissing
+                        ? "Falta seu e-mail no perfil"
+                        : "Não consegui abrir o pagamento",
                 "#B00020", 21, true));
         card.addView(text(message == null || message.isEmpty()
                 ? "Tente de novo." : message, "#333333", 17, false));
+        if (pixEmailMissing) {
+            Button complete = button("Completar e-mail no perfil", true);
+            complete.setOnClickListener(v -> show("complete_profile"));
+            card.addView(complete);
+        }
         Button retry = button("Tentar de novo", true);
-        retry.setOnClickListener(v -> startPixPayment(pixUid));
+        retry.setOnClickListener(v -> {
+            if (pixPaymentInFlight) return;
+            retry.setEnabled(false);
+            startPixPayment(pixUid);
+        });
         card.addView(retry);
         Button back = button("← Voltar aos vídeos", false);
         back.setOnClickListener(v -> show("home"));
@@ -9593,16 +10918,42 @@ public class MainActivity extends Activity {
         contentScroll.scrollTo(0, 0);
     }
 
+    // Caminho manual: o código é montado aqui da chave Pix.
     private void showPixPayment(final String orderId, final int diamonds,
                                 String pixKey, String name, String city) {
+        try {
+            final String payload = PixDiamonds.payload(
+                    pixKey, name, city, PixDiamonds.amountReais(diamonds),
+                    orderId);
+            showPixPaymentReady(orderId, diamonds, payload, pixKey);
+        } catch (Throwable e) {
+            showPixError("Não consegui abrir o pagamento Pix. "
+                    + "Tente de novo.");
+        }
+    }
+
+    // Caminho automático: código já vem pronto do servidor; não
+    // há chave Pix para mostrar, só o código daquela compra.
+    private void showPixPaymentPayload(final String orderId,
+                                       final int diamonds,
+                                       String payload) {
+        showPixPaymentReady(orderId, diamonds, payload, null);
+    }
+
+    // A MESMA tela branca de sempre: QR grande em cima, código
+    // verde que fica azul ao copiar de verdade, contagem visual
+    // de 4 minutos, voltar aos vídeos. Estado (copiado/prazo)
+    // vem dos campos, então redesenhar não reinicia nada.
+    private void showPixPaymentReady(final String orderId,
+                                     final int diamonds,
+                                     final String payload,
+                                     final String pixKey) {
       try {
         section = "pix_payment";
         contentScroll.setBackgroundColor(Color.WHITE);
         contentScroll.setVisibility(View.VISIBLE);
         feedContainer.setVisibility(View.GONE);
         final int amount = PixDiamonds.amountReais(diamonds);
-        final String payload = PixDiamonds.payload(
-                pixKey, name, city, amount, orderId);
         content.removeAllViews();
         addLightHeader("Pagamento Pix", "home");
         LinearLayout card = lightCard();
@@ -9615,13 +10966,20 @@ public class MainActivity extends Activity {
         ImageView qr = new ImageView(this);
         qr.setBackgroundColor(Color.WHITE);
         qr.setContentDescription("QR Code Pix — gerando…");
-        // QR fora da thread principal: gerar o bitmap não pode
-        // travar nem deixar a tela preta em aparelho fraco.
+        final TextView qrWarning = text(
+                "⚠️ O QR Code não carregou. Copie o código Pix "
+                + "abaixo e cole no seu banco — funciona igual.",
+                "#B00020", 16, true);
+        qrWarning.setVisibility(View.GONE);
         new Thread(() -> {
             Bitmap qrBitmap = PixDiamonds.qrBitmap(payload, dp(280));
             runOnUiThread(() -> {
-                if (qrBitmap != null) qr.setImageBitmap(qrBitmap);
-                else qr.setContentDescription("Use o código Pix abaixo");
+                if (qrBitmap != null) {
+                    qr.setImageBitmap(qrBitmap);
+                } else {
+                    qr.setContentDescription("Use o código Pix abaixo");
+                    qrWarning.setVisibility(View.VISIBLE);
+                }
             });
         }).start();
         LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(
@@ -9630,11 +10988,19 @@ public class MainActivity extends Activity {
         qp.setMargins(0, dp(14), 0, dp(6));
         qr.setLayoutParams(qp);
         card.addView(qr);
-        final TextView keyView = text("Chave Pix: " + pixKey,
-                "#1B8A2A", 15, true);
-        keyView.setPadding(0, dp(8), 0, 0);
-        card.addView(keyView);
-        final TextView codeView = text(payload, "#1B8A2A", 13, false);
+        card.addView(qrWarning);
+        final TextView keyView = pixKey == null || pixKey.isEmpty()
+                ? null
+                : text("Chave Pix: " + pixKey,
+                        pixCopied && "key".equals(pixCopiedWhat)
+                                ? "#1565C0" : "#1B8A2A", 15, true);
+        if (keyView != null) {
+            keyView.setPadding(0, dp(8), 0, 0);
+            card.addView(keyView);
+        }
+        final TextView codeView = text(payload,
+                pixCopied && "code".equals(pixCopiedWhat)
+                        ? "#1565C0" : "#1B8A2A", 13, false);
         codeView.setTextIsSelectable(true);
         codeView.setPadding(0, dp(8), 0, dp(8));
         card.addView(codeView);
@@ -9656,116 +11022,115 @@ public class MainActivity extends Activity {
         contentScroll.scrollTo(0, 0);
         contentScroll.post(() -> contentScroll.scrollTo(0, 0));
 
-        final boolean[] copied = {false};
-        View.OnClickListener copyAction = v -> {
-            ClipboardManager clipboard = (ClipboardManager)
-                    getSystemService(Context.CLIPBOARD_SERVICE);
-            if (clipboard != null) {
-                clipboard.setPrimaryClip(
-                        ClipData.newPlainText("Pix Via Láxia", payload));
+        if (pixCopied && pixVisualDeadlineAt > 0) {
+            startPixVisualCountdown(timerView);
+        }
+
+        View.OnClickListener copyCode = v -> {
+            if (!copyToClipboard("Pix Via Láxia", payload)) {
+                Toast.makeText(this, "Não consegui copiar agora. "
+                        + "Segure o código e copie manualmente.",
+                        Toast.LENGTH_LONG).show();
+                return;
             }
-            keyView.setTextColor(Color.rgb(21, 101, 192));
             codeView.setTextColor(Color.rgb(21, 101, 192));
             Toast.makeText(this, "Código Pix copiado! "
                     + "Cole no banco e pague em até 4 minutos.",
                     Toast.LENGTH_LONG).show();
-            if (copied[0]) return;
-            copied[0] = true;
-            PixDiamonds.markCopied(orderId);
-            if (pixCountdown != null) pixCountdown.cancel();
-            pixCountdown = new android.os.CountDownTimer(4L * 60L * 1000L,
-                    1000L) {
-                @Override public void onTick(long millisLeft) {
-                    long seconds = millisLeft / 1000L;
-                    timerView.setText(String.format(Locale.ROOT,
-                            "⏱ Tempo para pagar: %d:%02d",
-                            seconds / 60L, seconds % 60L));
-                }
-                @Override public void onFinish() {
-                    timerView.setText("⏱ Tempo esgotado. Se você já pagou, "
-                            + "aguarde a confirmação; senão, volte e faça "
-                            + "um novo pedido.");
-                }
-            }.start();
+            markPixCopied(orderId, "code", timerView);
         };
-        qr.setOnClickListener(copyAction);
-        keyView.setOnClickListener(copyAction);
-        codeView.setOnClickListener(copyAction);
-        copy.setOnClickListener(copyAction);
-
-        if (pixOrderListener != null) pixOrderListener.remove();
-        pixOrderListener = com.google.firebase.firestore.FirebaseFirestore
-                .getInstance().collection("diamondOrders").document(orderId)
-                .addSnapshotListener((doc, error) -> {
-                    if (doc == null) return;
-                    if ("concluido".equals(doc.getString("status"))) {
-                        statusView.setText("✅ Pagamento confirmado! Diamantes na sua carteira: +"
-                                + diamonds + " 💎 na sua conta.");
-                        if (pixCountdown != null) pixCountdown.cancel();
-                        timerView.setText("");
-                        Toast.makeText(this, "+" + diamonds
-                                + " 💎 na sua conta!", Toast.LENGTH_LONG).show();
-                        // Marco: pagou/confirmou, volta aos vídeos
-                        // automaticamente, já tocando.
-                        handler.postDelayed(() -> {
-                            if ("pix_payment".equals(section)) {
-                                show("home");
-                            }
-                        }, 3000L);
-                    }
-                });
+        qr.setOnClickListener(copyCode);
+        codeView.setOnClickListener(copyCode);
+        copy.setOnClickListener(copyCode);
+        if (keyView != null) {
+            // Tocar na chave copia A CHAVE (não o código).
+            keyView.setOnClickListener(v -> {
+                if (!copyToClipboard("Chave Pix Via Láxia", pixKey)) {
+                    Toast.makeText(this, "Não consegui copiar a "
+                            + "chave agora. Segure e copie "
+                            + "manualmente.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                keyView.setTextColor(Color.rgb(21, 101, 192));
+                Toast.makeText(this, "Chave Pix copiada! "
+                        + "Cole no banco e pague em até 4 minutos.",
+                        Toast.LENGTH_LONG).show();
+                markPixCopied(orderId, "key", timerView);
+            });
+        }
+        startPixOrderWatcher(orderId, diamonds);
       } catch (Throwable e) {
-        // Nunca tela branca/preta vazia: aviso com tentar de novo
-        // e voltar aos vídeos funcionando.
         showPixError("Não consegui abrir o pagamento Pix. "
                 + "Tente de novo.");
       }
     }
 
-    // Pacotes do Google Play: preço oficial vem da Play Store; se a lista
-    // vier vazia, os produtos ainda não foram criados no Play Console e a
-    // tela mostra os IDs exatos para criar.
-    private void loadDiamondPacks(DiamondBilling billing, LinearLayout packsBox) {
-        billing.queryProducts(new DiamondBilling.ProductsCallback() {
-            @Override public void onResult(List<com.android.billingclient.api.ProductDetails> products) {
-                packsBox.removeAllViews();
-                if (products == null || products.isEmpty()) {
-                    packsBox.addView(text("Pacotes ainda não criados no Play Console.",
-                            "#111111", 18, true));
-                    packsBox.addView(text("O dono precisa criar os produtos no "
-                            + "Play Console com estes IDs exatos (consumível):",
-                            "#333333", 16, false));
-                    for (int i = 0; i < DiamondStore.PRODUCT_IDS.length; i++) {
-                        packsBox.addView(text("• " + DiamondStore.PRODUCT_IDS[i]
-                                + " — " + DiamondStore.PRODUCT_AMOUNTS[i] + " 💎 — "
-                                + DiamondStore.PRODUCT_PRICES_SUGGESTED[i],
-                                "#333333", 16, false));
-                    }
-                    return;
+    // Só diz "copiado" (azul) se copiar de verdade.
+    private boolean copyToClipboard(String label, String value) {
+        try {
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) return false;
+            clipboard.setPrimaryClip(
+                    ClipData.newPlainText(label, value));
+            try {
+                if (clipboard.hasPrimaryClip()
+                        && clipboard.getPrimaryClip() != null
+                        && clipboard.getPrimaryClip()
+                                .getItemCount() > 0) {
+                    CharSequence copied = clipboard.getPrimaryClip()
+                            .getItemAt(0).coerceToText(this);
+                    return copied != null
+                            && value.equals(copied.toString());
                 }
-                for (com.android.billingclient.api.ProductDetails details : products) {
-                    final com.android.billingclient.api.ProductDetails item = details;
-                    int amount = DiamondStore.amountForProduct(item.getProductId());
-                    String price = item.getOneTimePurchaseOfferDetails() != null
-                            ? item.getOneTimePurchaseOfferDetails().getFormattedPrice()
-                            : DiamondStore.suggestedPriceForProduct(item.getProductId());
-                    Button buy = button("Comprar " + formatCount(amount) + " 💎 — " + price, true);
-                    buy.setOnClickListener(v -> billing.buy(item));
-                    packsBox.addView(buy);
-                }
+            } catch (Exception ignored) {
+                // Alguns aparelhos não deixam reler: confia na
+                // gravação que não deu erro.
+                return true;
             }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
-            @Override public void onError(String message) {
-                packsBox.removeAllViews();
-                packsBox.addView(text("Não consegui falar com o Google Play agora.",
-                        "#111111", 18, true));
-                packsBox.addView(text("Verifique a internet e toque em tentar de novo.",
-                        "#333333", 16, false));
-                Button retry = button("Tentar de novo", false);
-                retry.setOnClickListener(v -> loadDiamondPacks(billing, packsBox));
-                packsBox.addView(retry);
+    private void markPixCopied(String orderId, String what,
+                               TextView timerView) {
+        if (!pixCopied) {
+            pixCopied = true;
+            pixCopiedAt = System.currentTimeMillis();
+            pixVisualDeadlineAt = pixCopiedAt + 4L * 60L * 1000L;
+            // Grava só copiedAt; validade real (30 min) fica.
+            PixDiamonds.markCopied(orderId);
+            startPixVisualCountdown(timerView);
+        }
+        pixCopiedWhat = what;
+    }
+
+    private void startPixVisualCountdown(final TextView timerView) {
+        stopPixCountdown();
+        long remaining = pixVisualDeadlineAt
+                - System.currentTimeMillis();
+        if (remaining <= 0) {
+            timerView.setText("⏱ Os 4 minutos acabaram. Se você já "
+                    + "pagou, aguarde a confirmação; senão, volte e "
+                    + "faça um novo pedido.");
+            return;
+        }
+        pixCountdown = new android.os.CountDownTimer(remaining,
+                1000L) {
+            @Override public void onTick(long millisLeft) {
+                long seconds = millisLeft / 1000L;
+                timerView.setText(String.format(Locale.ROOT,
+                        "⏱ Tempo para pagar: %d:%02d",
+                        seconds / 60L, seconds % 60L));
             }
-        });
+            @Override public void onFinish() {
+                timerView.setText("⏱ Os 4 minutos acabaram. Se você "
+                        + "já pagou, aguarde a confirmação; senão, "
+                        + "volte e faça um novo pedido.");
+            }
+        }.start();
     }
 
     private void creatorCard(String title, String body) {
@@ -11558,7 +12923,7 @@ public class MainActivity extends Activity {
         addLightHeader("Sobre nós", "settings");
         LinearLayout card = lightCard();
         card.addView(text("Via Láxia", "#111111", 24, true));
-        card.addView(text("Aplicativo de vídeos curtos para publicar, assistir, comentar, compartilhar e fazer live.\n\nVersão de teste 0.42.0, conectada ao projeto MV VIDEO no Firebase. Entrada limpa por e-mail com link de confirmação, sininho com bolinha vermelha, curtidas reais no painel do dono, listas de seguidores/seguindo e distintivos por nível e sincronização de perfil já funciona; publicação na Play Store entra nas próximas etapas.", "#666666", 16, false));
+        card.addView(text("Aplicativo de vídeos curtos para publicar, assistir, comentar, compartilhar e fazer live.\n\nVersão de teste 0.42.0, conectada ao projeto MV VIDEO no Firebase. Entrada limpa por e-mail com link de confirmação, sininho com bolinha vermelha, curtidas reais no painel do dono, listas de seguidores/seguindo e distintivos por nível e sincronização de perfil já funciona.", "#666666", 16, false));
         content.addView(card);
     }
 
@@ -12173,54 +13538,23 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQ_CHAT_CAMERA && resultCode == RESULT_OK) {
-            String owner = conversationOwner == null
-                    || conversationOwner.isEmpty()
-                    ? "Criador MV" : conversationOwner;
-            if (conversationUid == null || conversationUid.isEmpty()) {
-                VideoStore.addLocalMessage(this, owner,
-                        "📷 Foto da câmera");
-                show("conversation");
+            Bitmap photo = null;
+            if (data != null && data.getExtras() != null) {
+                Object raw = data.getExtras().get("data");
+                if (raw instanceof Bitmap) photo = (Bitmap) raw;
+            }
+            if (photo == null) {
+                Toast.makeText(this, "Não consegui pegar a foto da "
+                        + "câmera. Tente de novo.",
+                        Toast.LENGTH_LONG).show();
             } else {
-                RealMessages.send(conversationUid, "📷 Foto da câmera",
-                        new RealMessages.SendCallback() {
-                            @Override public void onSuccess(
-                                    RealMessages.Message message) {
-                                Toast.makeText(MainActivity.this,
-                                        "Foto registrada na conversa.",
-                                        Toast.LENGTH_SHORT).show();
-                            }
-                            @Override public void onError(String message) {
-                                Toast.makeText(MainActivity.this, message,
-                                        Toast.LENGTH_LONG).show();
-                            }
-                        });
+                sendChatMedia(null, photo);
             }
             return;
         }
         if (requestCode == REQ_CHAT_GALLERY && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
-            // Foto da galeria no bate-papo: registrada como foto enviada;
-            // arquivo cruza quando o armazenamento gratuito estiver ligado.
-            String owner = conversationOwner == null || conversationOwner.isEmpty()
-                    ? "Criador MV" : conversationOwner;
-            if (conversationUid == null || conversationUid.isEmpty()) {
-                VideoStore.addLocalMessage(this, owner, "📷 Foto da galeria");
-                show("conversation");
-            } else {
-                RealMessages.send(conversationUid, "📷 Foto da galeria",
-                        new RealMessages.SendCallback() {
-                            @Override public void onSuccess(
-                                    RealMessages.Message message) {
-                                Toast.makeText(MainActivity.this,
-                                        "Foto registrada na conversa.",
-                                        Toast.LENGTH_SHORT).show();
-                            }
-                            @Override public void onError(String message) {
-                                Toast.makeText(MainActivity.this, message,
-                                        Toast.LENGTH_LONG).show();
-                            }
-                        });
-            }
+            sendChatMedia(data.getData(), null);
             return;
         }
         if (requestCode == REQ_PHOTO && resultCode == RESULT_OK && data != null && data.getData() != null) {

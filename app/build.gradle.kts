@@ -15,8 +15,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 115
-        versionName = "0.47.50"
+        versionCode = 116
+        versionName = "0.47.51"
         // Chaves lidas de variáveis de ambiente na hora de compilar; sem
         // valor por omissão e sem chave no código. Sem YOUTUBE_API_KEY a
         // busca fica só no Firebase (fallback desactivado).
@@ -79,6 +79,19 @@ dependencies {
     implementation("com.android.billingclient:billing:7.1.1")
     // 0.47.45 — QR Code do Pix (compra manual de diamantes).
     implementation("com.google.zxing:core:3.5.3")
+    // 0.47.51 — Jetpack Media3/ExoPlayer híbrido: SÓ arquivo
+    // direto MP4/M4V https (livre ou do usuário). YouTube
+    // incorporado continua na WebView e vídeo local no VideoView.
+    // Módulo mínimo: sem media3-ui (usa SurfaceView direto) e sem
+    // exoplayer-hls/dash (nenhum .m3u8/.mpd no catálogo).
+    // Versão 1.9.3 de propósito: é a última estável compatível
+    // com compileSdk 35 deste projeto; a 1.11.1 atual exige
+    // minCompileSdk 36 e quebraria a compilação. Medido nos AARs
+    // oficiais: ~3,3 MB de bibliotecas (exoplayer+common+
+    // extractor+datasource+decoder+container+database), ou seja
+    // o APK cresce cerca de 2 MB sem minificação — conferir o
+    // tamanho real no GitHub Actions antes de lançar na setinha.
+    implementation("androidx.media3:media3-exoplayer:1.9.3")
 }
 
 // 0.47.44

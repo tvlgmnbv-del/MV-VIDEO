@@ -35,6 +35,8 @@ final class RealMessages {
         String text = "";
         String kind = "text";
         String audioData = "";
+        String mediaData = "";
+        String mediaMime = "";
         long audioDurationMs;
         long createdAt;
         boolean pending;
@@ -44,6 +46,7 @@ final class RealMessages {
         String id = "";
         String otherUid = "";
         String lastMessageText = "";
+        String lastSenderUid = "";
         long updatedAt;
     }
 
@@ -95,7 +98,10 @@ final class RealMessages {
                 if (cancelled[0]) return;
                 // Sem orderBy no servidor: ordena no aparelho e evita
                 // depender de índice composto.
+                // Últimas 300 (não as 300 mais antigas): em
+                // conversa longa a mensagem nova não some.
                 holder[0] = FirebaseBackend.messagesCollection(conversationId)
+                        .orderBy("createdAt", Query.Direction.DESCENDING)
                         .limit(300)
                         .addSnapshotListener((snapshot, error) -> {
                             if (cancelled[0]) return;
@@ -117,6 +123,10 @@ final class RealMessages {
                                     String audio = doc.getString("audioData");
                                     message.audioData = audio == null
                                             ? "" : audio;
+                                    String media = doc.getString("mediaData");
+                                    message.mediaData = media == null
+                                            ? "" : media;
+                                    message.mediaMime = text(doc, "mediaMime");
                                     Long audioDuration =
                                             doc.getLong("audioDurationMs");
                                     message.audioDurationMs =
@@ -126,7 +136,8 @@ final class RealMessages {
                                     message.createdAt = createdAt == null ? 0 : createdAt;
                                     message.pending = doc.getMetadata().hasPendingWrites();
                                     if (!message.text.isEmpty()
-                                            || !message.audioData.isEmpty()) {
+                                            || !message.audioData.isEmpty()
+                                            || !message.mediaData.isEmpty()) {
                                         messages.add(message);
                                     }
                                 }
@@ -170,6 +181,7 @@ final class RealMessages {
                             Conversation conversation = new Conversation();
                             conversation.id = doc.getId();
                             conversation.lastMessageText = text(doc, "lastMessageText");
+                            conversation.lastSenderUid = text(doc, "lastSenderUid");
                             Long updatedAt = doc.getLong("updatedAt");
                             conversation.updatedAt = updatedAt == null ? 0 : updatedAt;
                             Object raw = doc.get("participantUids");
@@ -232,6 +244,7 @@ final class RealMessages {
                 Map<String, Object> summary = new HashMap<>();
                 summary.put("lastMessageText",
                         text.length() > 200 ? text.substring(0, 200) : text);
+                summary.put("lastSenderUid", myUid);
                 summary.put("updatedAt", now);
 
                 FirebaseFirestore db = FirebaseBackend.firestore();
@@ -289,6 +302,7 @@ final class RealMessages {
                 messageData.put("createdAt", now);
                 Map<String, Object> summary = new HashMap<>();
                 summary.put("lastMessageText", "🎧 Áudio");
+                summary.put("lastSenderUid", myUid);
                 summary.put("updatedAt", now);
                 WriteBatch batch = FirebaseBackend.firestore().batch();
                 batch.set(messageRef, messageData);
@@ -303,6 +317,69 @@ final class RealMessages {
                             message.kind = "audio";
                             message.audioData = audioData;
                             message.audioDurationMs = durationMs;
+                            message.createdAt = now;
+                            callback.onSuccess(message);
+                        })
+                        .addOnFailureListener(error ->
+                                callback.onError(friendlyError(error)));
+            }
+            @Override public void onError(String message) {
+                callback.onError(message);
+            }
+        });
+    }
+
+    // Foto/vídeo de verdade nos limites atuais (sem Storage):
+    // arquivo curto comprimido em base64 no documento da
+    // mensagem, igual ao áudio (teto ~950 mil caracteres).
+    static void sendMedia(String otherUid, String kind,
+                          String mediaData, String mediaMime,
+                          String label, SendCallback callback) {
+        String myUid = AccountSync.currentUid();
+        if (myUid.isEmpty() || otherUid == null || otherUid.isEmpty()
+                || otherUid.equals(myUid)) {
+            callback.onError("Abra o perfil real da outra conta "
+                    + "para enviar foto ou vídeo.");
+            return;
+        }
+        if (mediaData == null || mediaData.isEmpty()
+                || mediaData.length() > 950_000) {
+            callback.onError("Arquivo grande demais para enviar "
+                    + "agora. Escolha uma foto ou um vídeo bem "
+                    + "curtinho.");
+            return;
+        }
+        ensureConversation(myUid, otherUid, new EnsureCallback() {
+            @Override public void onReady(String conversationId) {
+                long now = System.currentTimeMillis();
+                DocumentReference messageRef = FirebaseBackend
+                        .messagesCollection(conversationId).document();
+                Map<String, Object> messageData = new HashMap<>();
+                messageData.put("senderUid", myUid);
+                messageData.put("text", label);
+                messageData.put("kind", kind);
+                messageData.put("mediaData", mediaData);
+                messageData.put("mediaMime",
+                        mediaMime == null ? "" : mediaMime);
+                messageData.put("createdAt", now);
+                Map<String, Object> summary = new HashMap<>();
+                summary.put("lastMessageText", label);
+                summary.put("lastSenderUid", myUid);
+                summary.put("updatedAt", now);
+                WriteBatch batch = FirebaseBackend.firestore().batch();
+                batch.set(messageRef, messageData);
+                batch.update(FirebaseBackend.conversationsCollection()
+                        .document(conversationId), summary);
+                batch.commit()
+                        .addOnSuccessListener(ignored -> {
+                            Message message = new Message();
+                            message.id = messageRef.getId();
+                            message.senderUid = myUid;
+                            message.text = label;
+                            message.kind = kind;
+                            message.mediaData = mediaData;
+                            message.mediaMime = mediaMime == null
+                                    ? "" : mediaMime;
                             message.createdAt = now;
                             callback.onSuccess(message);
                         })

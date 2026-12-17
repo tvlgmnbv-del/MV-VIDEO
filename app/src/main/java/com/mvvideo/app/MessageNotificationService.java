@@ -90,6 +90,11 @@ public class MessageNotificationService extends Service {
                                     conversation.updatedAt);
                             dirty = true;
                             if (firstSnapshot) continue;
+                            // Nunca notifica a própria mensagem.
+                            if (myUid.equals(
+                                    conversation.lastSenderUid)) {
+                                continue;
+                            }
                             notifyNewMessage(conversation);
                         }
                         if (dirty) editor.apply();

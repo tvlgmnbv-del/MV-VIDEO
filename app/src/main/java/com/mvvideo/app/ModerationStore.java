@@ -54,8 +54,9 @@ final class ModerationStore {
             + "não promete efeito jurídico além do próprio Via Láxia.\n"
             + "7. Cada usuário só edita o próprio perfil. Seus dados privados (e-mail, "
             + "telefone) não aparecem no perfil público.\n"
-            + "8. O Via Láxia não pede verificação facial para criar conta, entrar, publicar "
-            + "vídeo ou fazer live.\n"
+            + "8. O Via Láxia não pede verificação facial para criar conta, entrar ou "
+            + "publicar vídeo. Só o teste para live usa a câmera da frente, com a "
+            + "cabeça dentro do arco e os movimentos pedidos na tela.\n"
             + "9. LGPD e privacidade: coletamos só os dados necessários para a conta "
             + "funcionar (perfil, vídeos, mensagens e presença online sem localização). "
             + "E-mail/telefone ficam privados, não vendemos dados pessoais e você pode "
@@ -96,17 +97,104 @@ final class ModerationStore {
 
     private ModerationStore() {}
 
+    // Moderação é DA CONTA, não do aparelho: ao trocar de conta
+    // no mesmo celular, advertências/suspensão/bloqueio de live/
+    // vídeos escondidos da conta anterior são guardados separados
+    // e os da nova conta são restaurados. Sem servidor de
+    // moderação (escrita em moderation/{uid} é só do Apoio), este
+    // é o máximo local; bloqueio de live também vai ao Firebase
+    // em liveBlocks/{uid}.
+    private static final String[] ACCOUNT_KEYS = {
+            "moderation_warnings", "moderation_banned",
+            "moderation_suspended_from", "moderation_suspended_until",
+            "moderation_suspension_reason", "moderation_last_reason",
+            "moderation_commitment_required",
+            "moderation_commitment_signed",
+            "moderation_commitment_name", "moderation_commitment_at",
+            "moderation_commitment_refused",
+            "moderation_reports_against_me",
+            "moderation_distinct_reporters",
+            "moderation_reports_sent", "moderation_last_report",
+            "moderation_hidden_videos", "live_blocked_permanent",
+            "live_blocked_reason", "live_blocked_at"
+    };
+
+    private static String currentScope(Context context) {
+        try {
+            String uid = AccountSync.currentUid();
+            if (uid != null && !uid.isEmpty()) return uid;
+        } catch (Exception ignored) { }
+        return "local";
+    }
+
+    private static void copyKey(SharedPreferences prefs,
+                                SharedPreferences.Editor editor,
+                                String from, String to) {
+        Object value = prefs.getAll().get(from);
+        if (value instanceof Boolean) {
+            editor.putBoolean(to, (Boolean) value);
+        } else if (value instanceof Integer) {
+            editor.putInt(to, (Integer) value);
+        } else if (value instanceof Long) {
+            editor.putLong(to, (Long) value);
+        } else if (value instanceof String) {
+            editor.putString(to, (String) value);
+        } else if (value instanceof java.util.Set) {
+            java.util.Set<String> set = new java.util.HashSet<>();
+            for (Object item : (java.util.Set<?>) value) {
+                set.add(String.valueOf(item));
+            }
+            editor.putStringSet(to, set);
+        }
+    }
+
+    static synchronized void ensureAccountScope(Context context) {
+        try {
+            SharedPreferences prefs = VideoStore.prefs(context);
+            String scope = currentScope(context);
+            String stored = prefs.getString(
+                    "moderation_scope_uid", "");
+            if (scope.equals(stored)) return;
+            SharedPreferences.Editor editor = prefs.edit();
+            if (!stored.isEmpty()) {
+                for (String key : ACCOUNT_KEYS) {
+                    String saved = "modscope_" + stored + "_" + key;
+                    editor.remove(saved);
+                    if (prefs.contains(key)) {
+                        copyKey(prefs, editor, key, saved);
+                    }
+                }
+            }
+            // Primeira vez: o que já existia fica com a conta
+            // atual (não apaga punição/bloqueio já registrado).
+            if (!stored.isEmpty()) {
+                for (String key : ACCOUNT_KEYS) {
+                    editor.remove(key);
+                    String saved = "modscope_" + scope + "_" + key;
+                    if (prefs.contains(saved)) {
+                        copyKey(prefs, editor, saved, key);
+                    }
+                }
+            }
+            editor.putString("moderation_scope_uid", scope).apply();
+            HIDE_CACHE.clear();
+        } catch (Exception ignored) { }
+    }
+
     static int warnings(Context context) {
+        ensureAccountScope(context);
         return VideoStore.prefs(context).getInt("moderation_warnings", 0);
     }
 
     static boolean isBannedLocally(Context context) {
+        ensureAccountScope(context);
         return VideoStore.prefs(context).getBoolean("moderation_banned", false)
                 || warnings(context) >= MAX_WARNINGS_BEFORE_BAN;
     }
 
     /** Suspende a conta por 7 dias a partir de agora (registro local). */
     static void suspendSevenDays(Context context, String reason) {
+        ensureAccountScope(context);
         long now = System.currentTimeMillis();
         VideoStore.prefs(context).edit()
                 .putLong("moderation_suspended_from", now)
@@ -119,6 +207,7 @@ final class ModerationStore {
     }
 
     static long suspendedUntil(Context context) {
+        ensureAccountScope(context);
         return VideoStore.prefs(context).getLong("moderation_suspended_until", 0L);
     }
 
@@ -143,6 +232,7 @@ final class ModerationStore {
 
     /** Registra advertência local e devolve o total. */
     static int addWarning(Context context, String reason) {
+        ensureAccountScope(context);
         SharedPreferences prefs = VideoStore.prefs(context);
         int total = warnings(context) + 1;
         prefs.edit()
@@ -165,6 +255,7 @@ final class ModerationStore {
 
     /** Depois de conteúdo proibido, precisa assinar o termo para voltar. */
     static void requireCommitment(Context context) {
+        ensureAccountScope(context);
         VideoStore.prefs(context).edit()
                 .putBoolean("moderation_commitment_required", true)
                 .putBoolean("moderation_commitment_signed", false)
@@ -172,18 +263,21 @@ final class ModerationStore {
     }
 
     static boolean commitmentRequired(Context context) {
+        ensureAccountScope(context);
         return VideoStore.prefs(context)
                 .getBoolean("moderation_commitment_required", false)
                 && !commitmentSigned(context);
     }
 
     static boolean commitmentSigned(Context context) {
+        ensureAccountScope(context);
         return VideoStore.prefs(context)
                 .getBoolean("moderation_commitment_signed", false);
     }
 
     /** Assina o termo no aplicativo: nome, data e aceite registrados. */
     static void signCommitment(Context context, String fullName) {
+        ensureAccountScope(context);
         VideoStore.prefs(context).edit()
                 .putBoolean("moderation_commitment_signed", true)
                 .putString("moderation_commitment_name",
@@ -197,6 +291,7 @@ final class ModerationStore {
 
     /** Não assinar: banimento permanente na regra do aplicativo. */
     static void refuseCommitment(Context context) {
+        ensureAccountScope(context);
         VideoStore.prefs(context).edit()
                 .putBoolean("moderation_banned", true)
                 .putBoolean("moderation_commitment_refused", true)
@@ -208,6 +303,7 @@ final class ModerationStore {
 
     /** 3 denúncias confirmadas: suspensão de 2 meses. */
     static void suspendTwoMonths(Context context, String reason) {
+        ensureAccountScope(context);
         long now = System.currentTimeMillis();
         long until = now + 60L * DAY_MS;
         if (suspendedUntil(context) < until) {
@@ -232,6 +328,7 @@ final class ModerationStore {
      */
     static void applyReportThresholds(Context context, int confirmedReports,
                                       int distinctReporters) {
+        ensureAccountScope(context);
         VideoStore.prefs(context).edit()
                 .putInt("moderation_reports_against_me", confirmedReports)
                 .putInt("moderation_distinct_reporters", distinctReporters)
@@ -248,6 +345,7 @@ final class ModerationStore {
     }
 
     static void recordReport(Context context, String targetType, String targetName, String reason) {
+        ensureAccountScope(context);
         SharedPreferences prefs = VideoStore.prefs(context);
         int total = prefs.getInt("moderation_reports_sent", 0) + 1;
         prefs.edit()
@@ -313,6 +411,7 @@ final class ModerationStore {
 
     /** Denúncia esconde o vídeo na hora para quem denunciou. */
     static void hideReportedVideo(Context context, String videoId) {
+        ensureAccountScope(context);
         if (videoId == null || videoId.isEmpty()) return;
         java.util.Set<String> hidden = new java.util.HashSet<>(
                 VideoStore.prefs(context).getStringSet(
@@ -327,6 +426,7 @@ final class ModerationStore {
 
     static boolean isHiddenReportedVideo(Context context,
                                          String videoId) {
+        ensureAccountScope(context);
         if (videoId == null || videoId.isEmpty()) return false;
         return VideoStore.prefs(context)
                 .getStringSet("moderation_hidden_videos",
@@ -344,10 +444,12 @@ final class ModerationStore {
     // partes íntimas durante a live). O resto da conta continua
     // normal; conta em si só cai nas regras gerais de denúncia.
     static boolean isLiveBlocked(Context context) {
+        ensureAccountScope(context);
         return VideoStore.prefs(context).getBoolean("live_blocked_permanent", false);
     }
 
     static void blockLivePermanently(Context context, String reason) {
+        ensureAccountScope(context);
         VideoStore.prefs(context).edit()
                 .putBoolean("live_blocked_permanent", true)
                 .putString("live_blocked_reason", reason == null ? "" : reason)
