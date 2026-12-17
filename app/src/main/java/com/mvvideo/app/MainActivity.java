@@ -474,7 +474,16 @@ public class MainActivity extends Activity {
     }
     private int feedTotal = 0;
     private ObjectAnimator coverAnimator;
+    private ObjectAnimator coverFloatAnimator;
     private Runnable watermarkCycle;
+    // 0.47.62 (ANR): geracao da marca dagua. Sem ela, a animacao
+    // antiga terminava depois do deslize e reagendava o ciclo
+    // NOVO: cada deslize somava uma cadeia de animacao viva,
+    // sem teto, ate a tela parar de responder com video tocando.
+    private int watermarkGen = 0;
+    private View watermarkView;
+    private long lastProfileSyncAt = 0L;
+    private Runnable videoReleaseRunnable;
     private String searchQuery = "";
     private String pendingVoiceSearch = "";
     private List<VideoStore.VideoItem> feedItems = new ArrayList<>();
@@ -1386,6 +1395,22 @@ public class MainActivity extends Activity {
      */
     private void autoSyncProfile(boolean notify) {
         if (!AccountSync.isSignedIn() || profileSyncInFlight) return;
+        // 0.47.62 (ANR): perfil ja sincronizado nao sincroniza de
+        // novo a cada 45 s. Cada sync decodificava a foto do
+        // perfil em tamanho cheio na tela principal e reescrevia
+        // o perfil no Firebase, com o video tocando. So de novo
+        // apos 10 min, se ainda nao sincronizou, se falhou antes
+        // ou se foi pedido explicitamente (notify).
+        if (!notify && profileSyncRetryCount == 0
+                && System.currentTimeMillis() - lastProfileSyncAt
+                        < 600_000L
+                && "synced".equals(VideoStore.prefs(this)
+                        .getString("profile_sync_state", ""))
+                && AccountSync.currentUid().equals(
+                        VideoStore.prefs(this)
+                                .getString("profile_sync_uid", ""))) {
+            return;
+        }
         // Nunca sincronizar nome/@ da conta anterior na conta atual.
         AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
         String username = VideoStore.prefs(this).getString("profile_username", "");
@@ -1421,6 +1446,7 @@ public class MainActivity extends Activity {
     private void startProfileSync(boolean notify) {
         if (!AccountSync.isSignedIn() || profileSyncInFlight) return;
         profileSyncInFlight = true;
+        lastProfileSyncAt = System.currentTimeMillis();
         AccountSync.syncProfile(this, new AccountSync.Callback() {
             @Override public void onSuccess(String message) {
                 profileSyncInFlight = false;
@@ -1887,13 +1913,20 @@ public class MainActivity extends Activity {
                     @Override public void onResult(List<RealMessages.Conversation> list) {
                         if (!myUid.equals(AccountSync.currentUid())) return;
                         SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
+                        // 0.47.62 (ANR): um editor so por aviso.
+                        // Antes era um apply() por conversa, cada
+                        // um reescrevendo o arquivo inteiro de
+                        // preferencias durante o video.
+                        SharedPreferences.Editor editor = prefs.edit();
+                        boolean editorDirty = false;
                         int unread = 0;
                         for (RealMessages.Conversation conversation : list) {
                             if (conversation.lastMessageText.isEmpty()) continue;
                             if (myUid.equals(conversation.lastSenderUid)) {
-                                prefs.edit().putLong("conv_seen_" + myUid
+                                editor.putLong("conv_seen_" + myUid
                                         + "_" + conversation.id,
-                                        conversation.updatedAt).apply();
+                                        conversation.updatedAt);
+                                editorDirty = true;
                                 continue;
                             }
                             long seen = prefs.getLong(
@@ -1901,12 +1934,14 @@ public class MainActivity extends Activity {
                             boolean openHere = "conversation".equals(section)
                                     && conversation.otherUid.equals(conversationUid);
                             if (openHere || "messages".equals(section)) {
-                                prefs.edit().putLong("conv_seen_" + myUid + "_"
-                                        + conversation.id, conversation.updatedAt).apply();
+                                editor.putLong("conv_seen_" + myUid + "_"
+                                        + conversation.id, conversation.updatedAt);
+                                editorDirty = true;
                             } else if (conversation.updatedAt > seen) {
                                 unread++;
                             }
                         }
+                        if (editorDirty) editor.apply();
                         msgUnreadCount = "messages".equals(section) ? 0 : unread;
                         updateNav();
                     }
@@ -4953,11 +4988,11 @@ public class MainActivity extends Activity {
             coverAnimator.setRepeatMode(ValueAnimator.REVERSE);
             coverAnimator.setRepeatCount(ValueAnimator.INFINITE);
             coverAnimator.start();
-            ObjectAnimator floatY = ObjectAnimator.ofFloat(play, "translationY", 0f, -dp(18));
-            floatY.setDuration(1200);
-            floatY.setRepeatMode(ValueAnimator.REVERSE);
-            floatY.setRepeatCount(ValueAnimator.INFINITE);
-            floatY.start();
+            coverFloatAnimator = ObjectAnimator.ofFloat(play, "translationY", 0f, -dp(18));
+            coverFloatAnimator.setDuration(1200);
+            coverFloatAnimator.setRepeatMode(ValueAnimator.REVERSE);
+            coverFloatAnimator.setRepeatCount(ValueAnimator.INFINITE);
+            coverFloatAnimator.start();
         }
 
         // Selo próprio do Via Láxia no canto: só vídeo publicado e
@@ -5211,25 +5246,32 @@ public class MainActivity extends Activity {
             wmParams.setMargins(dp(14), 0, dp(14), dp(178));
             page.addView(watermark, wmParams);
             boolean[] rightCorner = {false};
+            watermarkView = watermark;
+            final int gen = ++watermarkGen;
             watermarkCycle = new Runnable() {
                 @Override public void run() {
-                    if (page.getParent() == null) return;
+                    if (gen != watermarkGen
+                            || page.getParent() == null) return;
                     wmParams.gravity = Gravity.BOTTOM
                             | (rightCorner[0] ? Gravity.END : Gravity.START);
                     // Na quina direita, sobe acima dos botões laterais.
                     wmParams.bottomMargin = rightCorner[0] ? dp(430) : dp(178);
                     watermark.setLayoutParams(wmParams);
                     watermark.animate().alpha(0.85f).setDuration(900)
-                            .withEndAction(() -> watermark.animate()
+                            .withEndAction(() -> {
+                                if (gen != watermarkGen) return;
+                                watermark.animate()
                                     .alpha(0f).setStartDelay(2200)
                                     .setDuration(1200)
                                     .withEndAction(() -> {
+                                        if (gen != watermarkGen) return;
                                         rightCorner[0] = !rightCorner[0];
                                         if (watermarkCycle != null) {
                                             handler.postDelayed(
                                                     watermarkCycle, 350);
                                         }
-                                    }).start())
+                                    }).start();
+                            })
                             .start();
                 }
             };
@@ -7421,13 +7463,22 @@ public class MainActivity extends Activity {
     }
 
     private void pauseCurrentVideo() {
+        watermarkGen++;
         if (watermarkCycle != null) {
             handler.removeCallbacks(watermarkCycle);
             watermarkCycle = null;
         }
+        if (watermarkView != null) {
+            watermarkView.animate().cancel();
+            watermarkView = null;
+        }
         if (coverAnimator != null) {
             coverAnimator.cancel();
             coverAnimator = null;
+        }
+        if (coverFloatAnimator != null) {
+            coverFloatAnimator.cancel();
+            coverFloatAnimator = null;
         }
         if (currentVideoView != null) {
             try {
@@ -7983,12 +8034,17 @@ public class MainActivity extends Activity {
 
     // Vídeo em análise libera em até 1 minuto sem bloqueio conhecido.
     private void scheduleVideoRelease() {
-        handler.postDelayed(() -> {
+        // 0.47.62 (ANR): um agendamento so, sem reconstruir a
+        // tela e sem furar o cache de videos a cada volta ao app.
+        if (videoReleaseRunnable != null) {
+            handler.removeCallbacks(videoReleaseRunnable);
+        }
+        videoReleaseRunnable = () -> {
+            videoReleaseRunnable = null;
             RemoteVideos.registerPendingLocal(this);
-            remoteVideosFetchedAt = 0;
             refreshRemoteVideos();
-            if ("profile".equals(section) || "home".equals(section)) show(section);
-        }, 62_000L);
+        };
+        handler.postDelayed(videoReleaseRunnable, 62_000L);
     }
 
     private void setLocalFollowingKeys(String name, String username, String uid,
