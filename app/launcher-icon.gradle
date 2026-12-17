@@ -1,6 +1,6 @@
-// Icone do launcher 0.47.33: camera profissional preta larga e grossa,
-// gatinho de pelucia de fone dentro da lente e "Via Laxia" em azul
-// algas marinhas embaixo, fundo transparente. Os PNGs ficam em
+// Icone do launcher 0.47.40: fundo azul aguas-marinhas escuro
+// vibrante, letras VL grandes, gatinho fofinho de fone com
+// camera, "Via Laxia" e "videos" escritos. Os PNGs ficam em
 // base64 em app/icon-src (o envio ao GitHub so leva texto) e sao
 // restaurados aqui, antes de os recursos serem juntados.
 ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'].each { density ->
