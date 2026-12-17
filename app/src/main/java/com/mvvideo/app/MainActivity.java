@@ -16,6 +16,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.SurfaceTexture;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
@@ -28,6 +29,12 @@ import android.media.MediaMuxer;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.Uri;
@@ -35,6 +42,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.provider.ContactsContract;
 import android.provider.MediaStore;
@@ -47,7 +55,9 @@ import android.text.TextWatcher;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -124,6 +134,41 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFICATIONS = 51;
     private static final int REQ_CHAT_CAMERA = 52;
     private static final int REQ_CHAT_MIC = 53;
+    // 0.47.57 (Marco): suporte ao cliente — mensagem e foto do
+    // rosto com a câmera do aparelho (frente/trás), só para o
+    // Marco no Apoio. Áudio/remoto dormentes, sem entrada
+    // visível na tela do usuário.
+    private static final int REQ_SUPPORT_CAMERA = 54;
+    private static final int REQ_SUPPORT_MIC = 55;
+    private TextView supportStatusView;
+    private TextView supportMicButton;
+    private boolean supportDeletingConversation = false;
+    private String supportPhotoPendingUid = "";
+    private String supportPhotoUid = "";
+    private boolean supportPhotoFrontCamera = true;
+    private boolean supportPhotoSending = false;
+    private AlertDialog supportPhotoDialog;
+    private TextureView supportPhotoPreview;
+    private TextView supportPhotoFacingView;
+    private CameraDevice supportCamera;
+    private CameraCaptureSession supportCameraSession;
+    // 0.47.57 (anti-travamento): geração da câmera do suporte —
+    // abertura atrasada (fechou/trocou/minimizou antes de abrir)
+    // é descartada e o aparelho de câmera é fechado, nunca fica
+    // ligado atrás de outra tela.
+    private int supportCameraGen = 0;
+    private Surface supportPreviewSurface;
+    // Prévia da câmera integrada logo abaixo da barra de escrever
+    // do suporte (Marco): abre ali mesmo, sem sair da conversa.
+    private LinearLayout supportPhotoInlineBox;
+    private HandlerThread supportCameraThread;
+    private Handler supportCameraHandler;
+    private MediaRecorder supportRecorder;
+    private java.io.File supportAudioFile;
+    private long supportAudioStartedAt;
+    private long supportAudioDurationMs;
+    private boolean supportAudioReady = false;
+    private String supportAudioPendingUid = "";
     // 0.47.44: gravação de áudio do bate-papo (segurar o microfone
     // verde grava, arrastar para baixo trava, soltar mostra o áudio
     // gravado e a setinha para cima envia).
@@ -469,6 +514,47 @@ public class MainActivity extends Activity {
             new HashSet<>();
     private static final java.util.Map<String, Bitmap> thumbCache =
             new java.util.LinkedHashMap<>();
+    // 0.47.57 (anti-travamento): teto também no disco — miniatura
+    // guardada sem limite enchia o aparelho (milhares de vídeos) e
+    // faltava espaço até para atualizar. Roda em segundo plano, no
+    // máximo a cada 10 min: acima de 300 arquivos/60 MB apaga as
+    // mais antigas até 250/48 MB. É só cache: apagar não quebra
+    // nada, a miniatura baixa de novo quando precisar.
+    private static long lastThumbPruneAt = 0L;
+
+    private static void pruneThumbDiskCache(java.io.File dir) {
+        if (dir == null) return;
+        synchronized (MainActivity.class) {
+            long now = System.currentTimeMillis();
+            if (now - lastThumbPruneAt < 600_000L) return;
+            lastThumbPruneAt = now;
+        }
+        try {
+            java.io.File[] files = dir.listFiles();
+            if (files == null || files.length <= 300) {
+                long total = 0;
+                if (files != null) {
+                    for (java.io.File f : files) total += f.length();
+                }
+                if (total <= 60L * 1024L * 1024L) return;
+            }
+            java.util.Arrays.sort(files, (a, b) -> Long.compare(
+                    a.lastModified(), b.lastModified()));
+            long total = 0;
+            for (java.io.File f : files) total += f.length();
+            int count = files.length;
+            for (java.io.File f : files) {
+                if (count <= 250
+                        && total <= 48L * 1024L * 1024L) break;
+                long len = f.length();
+                if (f.delete()) {
+                    count--;
+                    total -= len;
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
     private static void trimThumbCacheLocked() {
         long bytes = 0;
         for (Bitmap bitmap : thumbCache.values()) {
@@ -679,11 +765,9 @@ public class MainActivity extends Activity {
         }
         startMessageNotificationService();
         // Notificação de mensagem abre as conversas, não o feed.
-        if ("messages".equals(getIntent() == null ? null
-                : getIntent().getStringExtra("open_section"))) {
-            getIntent().removeExtra("open_section");
-            show("messages");
-        } else {
+        // 0.47.57: toque na notificação abre a conversa certa ou
+        // o suporte, não só a lista de conversas.
+        if (!handleOpenSectionIntent(getIntent())) {
             show("home");
         }
         // 0.47.48 (ANR): criar WebView é pesado; aquece depois
@@ -882,10 +966,7 @@ public class MainActivity extends Activity {
         setIntent(intent);
         handleProfileIntent(intent);
         handleEmailLinkIntent(intent);
-        if ("messages".equals(intent.getStringExtra("open_section"))) {
-            intent.removeExtra("open_section");
-            show("messages");
-        } else {
+        if (!handleOpenSectionIntent(intent)) {
             show("home");
         }
     }
@@ -947,6 +1028,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // 0.47.57: serviço de aviso (Som 2, dois toques) religado
+        // a cada volta ao aplicativo — cobre identidade criada
+        // depois da abertura e serviço parado pelo sistema.
+        updateOpenScreenPrefs();
+        if (notificationPermissionGranted()) {
+            startMessageNotificationService();
+        }
         // 0.47.48 (ANR): voltar ao aplicativo não reconstrói o
         // feed nem repete sincronização/listeners se acabou de
         // fazer isso — era trabalho pesado repetido na tela
@@ -1160,6 +1248,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // 0.47.57 (anti-travamento): câmera/microfone do suporte e
+        // do bate-papo desligam também no fechamento direto.
+        closeSupportPhotoCapture();
+        cancelSupportRecording();
+        stopChatRecorderOnLeave();
         stopPixPaymentWatch();
         stopConversationListeners();
         if (followersListener != null) followersListener.remove();
@@ -1203,6 +1296,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        // 0.47.57: minimizou/saiu — câmera e microfone do suporte
+        // desligam, e o aviso de mensagem volta a apitar (a tela
+        // aberta não está mais na frente da pessoa).
+        clearOpenScreenPrefs();
+        closeSupportPhotoCapture();
+        cancelSupportRecording();
         // 0.47.56: grava os vistos ao sair, para não repetir
         // vídeo ao reabrir mesmo fechando logo depois de assistir.
         if (persistentSeenLoaded
@@ -1432,7 +1531,14 @@ public class MainActivity extends Activity {
             stopChatRecorderOnLeave();
         }
         if (!"messages".equals(next)) stopConversationListListener();
+        // 0.47.57: sair do suporte desliga câmera/gravação do
+        // suporte na hora (nada fica ligado atrás de outra tela).
+        if (!"support".equals(next)) {
+            closeSupportPhotoCapture();
+            cancelSupportRecording();
+        }
         section = next;
+        updateOpenScreenPrefs();
         updateNav();
         boolean home = "home".equals(next);
         boolean entry = "account_login".equals(next);
@@ -1632,9 +1738,12 @@ public class MainActivity extends Activity {
                 .setTitle("Ative as notificações 🔔")
                 .setMessage("Esta atualização necessita da notificação "
                         + "de aviso dos usuários: quando alguém mandar "
-                        + "mensagem para você no Via Láxia, o celular "
+                        + "mensagem para você no Via Láxia, ou o Marco "
+                        + "responder no suporte ao cliente, o celular "
                         + "toca os dois toques e mostra quem mandou, "
-                        + "com o aplicativo aberto ou em segundo plano.\n\n"
+                        + "com o aplicativo aberto, minimizado ou "
+                        + "fechado pela tela de recentes. Tocar no "
+                        + "aviso abre a conversa certa.\n\n"
                         + "Sem aceitar, não tem como usar esta "
                         + "atualização.")
                 .setCancelable(false)
@@ -1662,6 +1771,68 @@ public class MainActivity extends Activity {
                     }, 1500);
                 })
                 .show();
+    }
+
+    // 0.47.57: destino do toque na notificação — conversa certa
+    // (com a pessoa certa), suporte ao cliente ou lista. Devolve
+    // false quando o intent não é de notificação.
+    private boolean handleOpenSectionIntent(Intent intent) {
+        if (intent == null) return false;
+        String target = intent.getStringExtra("open_section");
+        if (target == null) return false;
+        intent.removeExtra("open_section");
+        if ("support".equals(target)) {
+            show("support");
+            return true;
+        }
+        if ("conversation".equals(target)) {
+            String otherUid = intent.getStringExtra("open_other_uid");
+            String otherName = intent.getStringExtra("open_other_name");
+            intent.removeExtra("open_other_uid");
+            intent.removeExtra("open_other_name");
+            if (otherUid != null && !otherUid.isEmpty()
+                    && !otherUid.equals(AccountSync.currentUid())) {
+                conversationUid = otherUid;
+                conversationOwner = otherName == null
+                        || otherName.isEmpty() ? "Conversa" : otherName;
+                conversationUsername = "";
+                conversationReturn = "messages";
+                show("conversation");
+            } else {
+                show("messages");
+            }
+            return true;
+        }
+        if ("messages".equals(target)) {
+            show("messages");
+            return true;
+        }
+        return false;
+    }
+
+    // 0.47.57: o serviço de aviso lê isto para NÃO apitar a
+    // mensagem que a pessoa já está vendo na tela (conversa ou
+    // suporte abertos na frente dela). Minimizar limpa (onPause).
+    private void updateOpenScreenPrefs() {
+        try {
+            VideoStore.prefs(this).edit()
+                    .putBoolean("notif_support_open",
+                            "support".equals(section))
+                    .putString("notif_open_conversation_uid",
+                            "conversation".equals(section)
+                                    && conversationUid != null
+                                    ? conversationUid : "")
+                    .apply();
+        } catch (Exception ignored) { }
+    }
+
+    private void clearOpenScreenPrefs() {
+        try {
+            VideoStore.prefs(this).edit()
+                    .putBoolean("notif_support_open", false)
+                    .putString("notif_open_conversation_uid", "")
+                    .apply();
+        } catch (Exception ignored) { }
     }
 
     private void startMessageNotificationService() {
@@ -2975,6 +3146,9 @@ public class MainActivity extends Activity {
         Boolean cached = blockedOwnerCache.get(key);
         if (cached != null) return cached;
         boolean blocked = VideoStore.isBlocked(this, ownerName);
+        if (blockedOwnerCache.size() > 4000) {
+            blockedOwnerCache.clear();
+        }
         blockedOwnerCache.put(key, blocked);
         return blocked;
     }
@@ -3586,6 +3760,9 @@ public class MainActivity extends Activity {
                             // com qualidade rebaixada (360p), que
                             // toca em qualquer aparelho, antes de
                             // pular — sem aviso para o usuário.
+                            if (youtubeAttempts.size() > 1000) {
+                                youtubeAttempts.clear();
+                            }
                             youtubeAttempts.put(videoId, 1);
                             youtubeWatchStartedAt =
                                     System.currentTimeMillis();
@@ -3631,14 +3808,25 @@ public class MainActivity extends Activity {
     // 0.47.18: acabou um vídeo, já joga outro no lugar. Confere
     // o fim do player sem travar a tela; se o usuário pausou ou
     // saiu do feed, não avança sozinho.
+    // 0.47.57 (anti-travamento): geração do vigia de fim — voltar
+    // ao aplicativo/retomar criava outra cadeia de conferência do
+    // mesmo vídeo (várias consultando o player a cada 2,5 s e risco
+    // de pular dois vídeos no fim). Só a cadeia mais nova vive.
+    private int youtubeEndedGen = 0;
+
     private void watchYoutubeEnded(WebView webView) {
+        watchYoutubeEnded(webView, ++youtubeEndedGen);
+    }
+
+    private void watchYoutubeEnded(WebView webView, int gen) {
         handler.postDelayed(() -> {
-            if (webView != currentYoutubeWebView
+            if (gen != youtubeEndedGen
+                    || webView != currentYoutubeWebView
                     || !"home".equals(section)) return;
             if (userPausedVideo) {
                 // Pausado pela pessoa: continua vigiando para
                 // avançar quando retomar e o vídeo acabar.
-                watchYoutubeEnded(webView);
+                watchYoutubeEnded(webView, gen);
                 return;
             }
             webView.evaluateJavascript(
@@ -3649,7 +3837,8 @@ public class MainActivity extends Activity {
                     + "return 'ended';"
                     + "return 'playing';})()",
                     value -> {
-                        if (webView != currentYoutubeWebView
+                        if (gen != youtubeEndedGen
+                                || webView != currentYoutubeWebView
                                 || !"home".equals(section)) return;
                         String state = value == null ? ""
                                 : value.replace("\"", "");
@@ -3661,10 +3850,10 @@ public class MainActivity extends Activity {
                                         "var v=document.querySelector('video');"
                                         + "if(v){v.currentTime=0;v.play();}",
                                         null);
-                                watchYoutubeEnded(webView);
+                                watchYoutubeEnded(webView, gen);
                             }
                         } else {
-                            watchYoutubeEnded(webView);
+                            watchYoutubeEnded(webView, gen);
                         }
                     });
         // 0.47.48 (ANR): conferir o fim a cada 2,5 s basta.
@@ -3936,7 +4125,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         if (thumbUrl.isEmpty()) return thumb;
-        Bitmap cached = thumbCache.get(thumbUrl);
+        Bitmap cached;
+        synchronized (thumbCache) {
+            cached = thumbCache.get(thumbUrl);
+        }
         if (cached != null) {
             setSharpBitmap(thumb, cached);
             return thumb;
@@ -3970,6 +4162,8 @@ public class MainActivity extends Activity {
                                     new java.io.FileOutputStream(thumbFile);
                             bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out);
                             out.close();
+                            pruneThumbDiskCache(
+                                    thumbFile.getParentFile());
                         } catch (Exception ignored) { }
                     }
                 }
@@ -5641,36 +5835,116 @@ public class MainActivity extends Activity {
                     Collections.reverse(docs);
                     for (com.google.firebase.firestore.DocumentSnapshot doc : docs) {
                         String from = String.valueOf(doc.get("from"));
-                        String textMsg = String.valueOf(doc.get("text"));
                         boolean mine = "user".equals(from);
-                        chatBox.addView(text((mine ? "Você: " : "Marco (suporte): ") + textMsg,
-                                mine ? "#0D47A1" : "#111111", 16, !mine));
+                        String type = doc.getString("type");
+                        Object rawText = doc.get("text");
+                        String textMsg = rawText == null ? ""
+                                : String.valueOf(rawText);
+                        String who = mine ? "Você: " : "Marco (suporte): ";
+                        String color = mine ? "#0D47A1" : "#111111";
+                        if ("photo".equals(type)) {
+                            // A foto em si fica só com o Marco no
+                            // Apoio; aqui aparece o registro dela.
+                            chatBox.addView(text(who
+                                    + "📷 Foto do rosto enviada ao suporte",
+                                    color, 16, !mine));
+                        } else if ("audio".equals(type)) {
+                            long seconds = Math.max(1,
+                                    supportAudioSeconds(doc));
+                            TextView audioView = text(who + "🎧 Áudio ("
+                                    + seconds + "s) — toque para ouvir",
+                                    color, 16, !mine);
+                            final String audioData =
+                                    doc.getString("audioBase64");
+                            audioView.setOnClickListener(v ->
+                                    playSupportAudio(audioData));
+                            chatBox.addView(audioView);
+                        } else {
+                            chatBox.addView(text(who + textMsg,
+                                    color, 16, !mine));
+                        }
+                    }
+                    if ("support".equals(section)) {
+                        scrollConversationToEnd();
                     }
                 });
+        // 0.47.57 (Marco, foto da tela): para o usuário só
+        // aparece mandar mensagem e foto, e apagar a conversa.
+        // Sem cartão de foto, sem bloco de ajuda remota, sem
+        // microfone e sem acesso ao dispositivo nesta tela; o
+        // código de áudio/remoto fica dormente, sem entrada
+        // visível aqui. A foto continua com consentimento antes,
+        // câmera da frente por padrão e troca frente/trás, só
+        // para o Marco no Apoio, nunca publicada, sem galeria.
+        // Apagar a conversa: botão claro, com confirmação para
+        // não apagar sem querer. Só apaga a conversa de suporte
+        // do próprio usuário (support_chats/{uid dele}).
+        Button deleteConversation = button(
+                "🗑 Apagar conversa", false);
+        deleteConversation.setTextColor(Color.parseColor("#B71C1C"));
+        deleteConversation.setContentDescription(
+                "Apagar conversa de suporte");
+        deleteConversation.setOnClickListener(v ->
+                askDeleteSupportConversation(myUid,
+                        deleteConversation));
+        content.addView(deleteConversation);
+        final TextView status = text("", "#0D47A1", 15, true);
+        status.setPadding(dp(4), dp(12), dp(4), 0);
+        content.addView(status);
+        supportStatusView = status;
+
+        // 0.47.57 (Marco, desenho da foto): campo "Escreva sua
+        // mensagem aqui..." e, à direita, a setinha laranja de
+        // enviar apontando para CIMA; logo ABAIXO da setinha, a
+        // camerazinha da foto. Nada mais nesta barra: sem
+        // microfone visível (áudio dormente, sem entrada aqui).
+        cancelSupportRecording();
+        supportMicButton = null;
         LinearLayout sendRow = new LinearLayout(this);
         sendRow.setOrientation(LinearLayout.HORIZONTAL);
-        sendRow.setGravity(Gravity.CENTER_VERTICAL);
-        sendRow.setPadding(0, dp(8), 0, dp(4));
-        final EditText messageInput = input("Escreva sua mensagem aqui…", "");
+        sendRow.setGravity(Gravity.TOP);
+        sendRow.setPadding(0, dp(8), 0, dp(6));
+        final EditText messageInput =
+                input("Escreva sua mensagem aqui...", "");
         messageInput.setSingleLine(false);
-        messageInput.setMinLines(2);
-        messageInput.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        messageInput.setMinLines(1);
+        messageInput.setMaxLines(4);
+        messageInput.setMinHeight(dp(52));
+        LinearLayout.LayoutParams inputParams =
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        inputParams.setMargins(0, 0, 0, 0);
+        messageInput.setLayoutParams(inputParams);
         sendRow.addView(messageInput);
+        // Coluna da direita: setinha de enviar em cima, câmera
+        // pequena logo abaixo dela, como o Marco desenhou.
+        LinearLayout sendColumn = new LinearLayout(this);
+        sendColumn.setOrientation(LinearLayout.VERTICAL);
+        sendColumn.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams columnParams =
+                new LinearLayout.LayoutParams(
+                        dp(56), ViewGroup.LayoutParams.WRAP_CONTENT);
+        columnParams.setMargins(dp(8), 0, 0, 0);
+        sendColumn.setLayoutParams(columnParams);
         TextView sendArrow = new TextView(this);
-        sendArrow.setText("➤");
-        sendArrow.setTextSize(26);
+        sendArrow.setText("↑");
+        sendArrow.setTextSize(30);
         sendArrow.setTypeface(null, android.graphics.Typeface.BOLD);
         sendArrow.setTextColor(Color.WHITE);
         sendArrow.setGravity(Gravity.CENTER);
+        sendArrow.setContentDescription("Enviar mensagem");
         GradientDrawable sendCircle = new GradientDrawable();
         sendCircle.setShape(GradientDrawable.OVAL);
         sendCircle.setColor(Color.parseColor("#FF5722"));
         sendArrow.setBackground(sendCircle);
-        LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(dp(52), dp(52));
-        arrowParams.setMargins(dp(8), 0, 0, 0);
-        sendArrow.setLayoutParams(arrowParams);
+        sendArrow.setLayoutParams(
+                new LinearLayout.LayoutParams(dp(52), dp(52)));
         sendArrow.setOnClickListener(v -> {
+            if (supportDeletingConversation) {
+                Toast.makeText(this, "Espere terminar de apagar "
+                        + "a conversa.", Toast.LENGTH_SHORT).show();
+                return;
+            }
             String message = messageInput.getText().toString().trim();
             if (message.isEmpty()) {
                 Toast.makeText(this, "Escreva sua mensagem primeiro.",
@@ -5681,27 +5955,55 @@ public class MainActivity extends Activity {
             sendSupportChatMessage(myUid, message, messageInput,
                     sendArrow);
         });
-        sendRow.addView(sendArrow);
+        sendColumn.addView(sendArrow);
+        TextView cameraButton = text("📷", "#111111", 20, false);
+        cameraButton.setGravity(Gravity.CENTER);
+        cameraButton.setContentDescription(
+                "Câmera do suporte: tirar foto do rosto");
+        GradientDrawable cameraCircle = new GradientDrawable();
+        cameraCircle.setShape(GradientDrawable.OVAL);
+        cameraCircle.setColor(Color.parseColor("#FFE0B2"));
+        cameraCircle.setStroke(dp(2), Color.parseColor("#FF5722"));
+        cameraButton.setBackground(cameraCircle);
+        LinearLayout.LayoutParams cameraParams =
+                new LinearLayout.LayoutParams(dp(40), dp(40));
+        cameraParams.setMargins(0, dp(6), 0, 0);
+        cameraParams.gravity = Gravity.CENTER_HORIZONTAL;
+        cameraButton.setLayoutParams(cameraParams);
+        cameraButton.setOnClickListener(
+                v -> askSupportPhotoConsent(myUid));
+        sendColumn.addView(cameraButton);
+        sendRow.addView(sendColumn);
         content.addView(sendRow);
+        // Tocando na camerazinha, o consentimento aparece antes e
+        // a prévia abre ali mesmo, abaixo da barra, com troca
+        // frente/trás (câmera inline já existente, preservada).
+        supportPhotoInlineBox = new LinearLayout(this);
+        supportPhotoInlineBox.setOrientation(LinearLayout.VERTICAL);
+        supportPhotoInlineBox.setVisibility(View.GONE);
+        content.addView(supportPhotoInlineBox);
+        // Teclado aberto empurra a barra para cima dele (a barra é
+        // o último item da tela; rolar até o fim a deixa visível
+        // logo acima do teclado, igual bate-papo).
+        sendRow.setOnApplyWindowInsetsListener((view, insets) -> {
+            int ime = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            }
+            view.setPadding(0, dp(8), 0,
+                    ime > 0 ? ime + dp(6) : dp(6));
+            if (ime > 0 && "support".equals(section)) {
+                scrollConversationToEnd();
+            }
+            return insets;
+        });
+        sendRow.requestApplyInsets();
         messageInput.requestFocus();
         try {
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.showSoftInput(messageInput, InputMethodManager.SHOW_IMPLICIT);
         } catch (Exception ignored) {}
-
-        creatorCard("📹 Ajuda por vídeo/tela",
-                "Se você não sabe onde tocar ou onde colocar o nome, o "
-                + "Marco pode ver sua tela ou sua câmera e conversar por "
-                + "voz, mostrando onde tocar. Só começa se você liberar "
-                + "na hora, só nesta sessão, e você pode parar quando "
-                + "quiser. Ele não controla seu celular.");
-        Button help = button("📹 Pedir ajuda por vídeo/tela", false);
-        help.setOnClickListener(v -> {
-            Intent intent = new Intent(this, RemoteSupportActivity.class);
-            intent.putExtra("uid", myUid);
-            startActivity(intent);
-        });
-        content.addView(help);
+        scrollConversationToEnd();
     }
 
     private void sendSupportChatMessage(String uid, String message,
@@ -5769,6 +6071,908 @@ public class MainActivity extends Activity {
         }
         return "Não consegui enviar sua mensagem agora. Sua mensagem ficou "
                 + "escrita aqui; tente de novo em instantes.";
+    }
+
+    // ---------- 0.47.57: apagar a conversa de suporte ----------
+    // Confirmação antes, para não apagar sem querer. Apaga só a
+    // conversa do próprio usuário: todas as mensagens de
+    // support_chats/{uid dele}/messages (texto, foto e respostas
+    // que estão nela) e depois o resumo support_chats/{uid dele}.
+    // Nunca toca na conversa de outra pessoa: o caminho é sempre
+    // o uid logado e a regra do Firebase só libera o dono (ou o
+    // admin) apagar ali. A tela só limpa pelo listener, depois
+    // que o Firebase confirma; se ele recusar (regra velha em
+    // aparelho sem atualizar), mostra o erro de verdade e não
+    // finge que apagou.
+    private void askDeleteSupportConversation(String uid,
+                                              Button deleteButton) {
+        new AlertDialog.Builder(this)
+                .setTitle("🗑 Apagar conversa")
+                .setMessage("Apagar todas as mensagens desta "
+                        + "conversa de suporte, inclusive foto "
+                        + "enviada?\n\nNão dá para desfazer. "
+                        + "Só a sua conversa é apagada.")
+                .setPositiveButton("Apagar tudo", (d, w) -> {
+                    supportDeletingConversation = true;
+                    closeSupportPhotoCapture();
+                    cancelSupportRecording();
+                    deleteButton.setEnabled(false);
+                    if (supportStatusView != null) {
+                        supportStatusView.setText(
+                                "Apagando conversa…");
+                    }
+                    com.google.firebase.firestore.DocumentReference
+                            chatRef = FirebaseBackend.firestore()
+                            .collection("support_chats")
+                            .document(uid);
+                    deleteSupportMessagesPage(chatRef, deleteButton, 0);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    // Apaga as mensagens em lotes de até 400 (limite do lote do
+    // Firebase é 500) até não sobrar nenhuma; só então apaga o
+    // resumo da conversa. Se um lote falhar, para e avisa quantas
+    // já foram apagadas, sem limpar a tela na mão.
+    private void deleteSupportMessagesPage(
+            com.google.firebase.firestore.DocumentReference chatRef,
+            Button deleteButton, int deletedSoFar) {
+        chatRef.collection("messages").limit(400).get()
+                .addOnSuccessListener(snap -> {
+                    if (snap.isEmpty()) {
+                        chatRef.delete()
+                                .addOnSuccessListener(ignored -> {
+                                    supportDeletingConversation = false;
+                                    deleteButton.setEnabled(true);
+                                    if (supportStatusView != null
+                                            && "support".equals(section)) {
+                                        supportStatusView.setText(
+                                                "Conversa apagada ✅");
+                                    }
+                                    Toast.makeText(this,
+                                            "Conversa de suporte "
+                                                    + "apagada.",
+                                            Toast.LENGTH_LONG).show();
+                                })
+                                .addOnFailureListener(e -> {
+                                    supportDeletingConversation = false;
+                                    deleteButton.setEnabled(true);
+                                    String error = deletedSoFar > 0
+                                            ? "As mensagens foram "
+                                                    + "apagadas, mas o "
+                                                    + "resumo da conversa "
+                                                    + "ficou. "
+                                                    + supportDeleteError(
+                                                            e, 0)
+                                            : supportDeleteError(e, 0);
+                                    showSupportDeleteError(error);
+                                });
+                        return;
+                    }
+                    com.google.firebase.firestore.WriteBatch batch =
+                            FirebaseBackend.firestore().batch();
+                    for (com.google.firebase.firestore
+                            .DocumentSnapshot doc
+                            : snap.getDocuments()) {
+                        batch.delete(doc.getReference());
+                    }
+                    int pageSize = snap.size();
+                    batch.commit()
+                            .addOnSuccessListener(ignored ->
+                                    deleteSupportMessagesPage(chatRef,
+                                            deleteButton,
+                                            deletedSoFar + pageSize))
+                            .addOnFailureListener(e -> {
+                                supportDeletingConversation = false;
+                                deleteButton.setEnabled(true);
+                                showSupportDeleteError(
+                                        supportDeleteError(e,
+                                                deletedSoFar));
+                            });
+                })
+                .addOnFailureListener(e -> {
+                    supportDeletingConversation = false;
+                    deleteButton.setEnabled(true);
+                    showSupportDeleteError(
+                            supportDeleteError(e, deletedSoFar));
+                });
+    }
+
+    private void showSupportDeleteError(String error) {
+        if (supportStatusView != null && "support".equals(section)) {
+            supportStatusView.setText(error);
+        }
+        Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+    }
+
+    // Motivo real, em linguagem simples: recusa de regra NÃO é
+    // internet e NÃO apagou o que ficou.
+    private String supportDeleteError(Exception e, int deletedSoFar) {
+        String prefix = deletedSoFar > 0
+                ? "Apaguei " + deletedSoFar + " mensagem(ns), mas "
+                        + "o restante da conversa ficou. "
+                : "Não apaguei a conversa. ";
+        if (e instanceof com.google.firebase.firestore
+                .FirebaseFirestoreException) {
+            com.google.firebase.firestore.FirebaseFirestoreException
+                    .Code code = ((com.google.firebase.firestore
+                    .FirebaseFirestoreException) e).getCode();
+            if (code == com.google.firebase.firestore
+                    .FirebaseFirestoreException.Code
+                    .PERMISSION_DENIED) {
+                return prefix + "O Firebase recusou apagar "
+                        + "(permissão da conversa). Atualize o "
+                        + "aplicativo e tente de novo.";
+            }
+            if (code == com.google.firebase.firestore
+                    .FirebaseFirestoreException.Code.UNAUTHENTICATED) {
+                return prefix + "Sua identidade do suporte expirou. "
+                        + "Feche e abra o suporte pelo fone e tente "
+                        + "de novo.";
+            }
+            if (code == com.google.firebase.firestore
+                    .FirebaseFirestoreException.Code.UNAVAILABLE) {
+                return prefix + "Sem conexão com o Firebase agora. "
+                        + "Verifique a internet e tente de novo.";
+            }
+        }
+        return prefix + "Tente de novo em instantes.";
+    }
+
+    // ---------- 0.47.57: foto do rosto + áudio no suporte ----------
+    // Esquema no Firebase (mesma conversa do suporte):
+    // support_chats/{uid}/messages/{autoId}
+    //   foto:  from="user", type="photo", text="📷 Foto do rosto",
+    //          photoBase64 (JPEG, máx. ~650 mil caracteres),
+    //          photoMime="image/jpeg",
+    //          cameraFacing="front"|"back", senderName, userName,
+    //          userNumber (long, 0 se ainda não tem), userEmail,
+    //          uid, createdAt (serverTimestamp)
+    //   áudio: from="user", type="audio", text="🎧 Áudio (Xs)",
+    //          audioBase64 (AAC/MPEG-4, máx. 500 KB de arquivo),
+    //          audioMime="audio/mp4", audioDurationMs (long),
+    //          senderName, userName, userNumber, userEmail, uid,
+    //          createdAt (serverTimestamp)
+    // O documento da conversa (support_chats/{uid}) continua só com
+    // uid/userName/userEmail/lastMessage/status/updatedAt, igual
+    // à mensagem de texto — nada muda para quem já usa.
+    private long supportAudioSeconds(
+            com.google.firebase.firestore.DocumentSnapshot doc) {
+        Object value = doc.get("audioDurationMs");
+        if (value instanceof Number) {
+            return ((Number) value).longValue() / 1000L;
+        }
+        return 1L;
+    }
+
+    private String supportSenderName(SharedPreferences prefs) {
+        String name = prefs.getString("profile_name", "");
+        if (name == null || name.trim().isEmpty()) {
+            name = "Usuário do Via Láxia";
+        }
+        return name;
+    }
+
+    // Nome/número/e-mail vão junto da foto/áudio para o Marco saber
+    // quem mandou sem precisar procurar em outro lugar.
+    private void fillSupportIdentity(Map<String, Object> msg,
+                                     String uid,
+                                     SharedPreferences prefs) {
+        String name = supportSenderName(prefs);
+        msg.put("from", "user");
+        msg.put("senderName", name);
+        msg.put("userName", name);
+        msg.put("userNumber", prefs.getLong("profile_member_number", 0L));
+        msg.put("userEmail", prefs.getString("profile_email", ""));
+        msg.put("uid", uid);
+        msg.put("createdAt", FieldValue.serverTimestamp());
+    }
+
+    // Conversa + mensagem no mesmo lote, igual ao texto. O rótulo
+    // (lastMessage) faz o Apoio apitar/mostrar sem abrir a foto.
+    private void sendSupportMediaMessage(String uid,
+                                         Map<String, Object> msg,
+                                         String label,
+                                         Runnable onSuccess,
+                                         Runnable onFailure) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        Map<String, Object> chat = new HashMap<>();
+        chat.put("uid", uid);
+        chat.put("userName", supportSenderName(prefs));
+        chat.put("userEmail", prefs.getString("profile_email", ""));
+        chat.put("lastMessage", label);
+        chat.put("status", "open");
+        chat.put("updatedAt", FieldValue.serverTimestamp());
+        com.google.firebase.firestore.DocumentReference chatRef =
+                FirebaseBackend.firestore()
+                        .collection("support_chats").document(uid);
+        com.google.firebase.firestore.WriteBatch batch =
+                FirebaseBackend.firestore().batch();
+        batch.set(chatRef, chat, SetOptions.merge());
+        batch.set(chatRef.collection("messages").document(), msg);
+        batch.commit()
+                .addOnSuccessListener(ignored -> {
+                    if (supportStatusView != null
+                            && "support".equals(section)) {
+                        supportStatusView.setText(label
+                                + " enviado ao suporte ✅ O Marco "
+                                + "responde por aqui.");
+                    }
+                    Toast.makeText(this, label
+                            + " enviado ao suporte! O Marco vai "
+                            + "responder para você por aqui.",
+                            Toast.LENGTH_LONG).show();
+                    if (onSuccess != null) onSuccess.run();
+                })
+                .addOnFailureListener(e -> {
+                    Toast.makeText(this, supportSendError(e),
+                            Toast.LENGTH_LONG).show();
+                    if (onFailure != null) onFailure.run();
+                });
+    }
+
+    // Consentimento claro ANTES de abrir a câmera; cancelar não
+    // abre nada e nada é enviado.
+    private void askSupportPhotoConsent(String uid) {
+        if (supportDeletingConversation) {
+            Toast.makeText(this, "Espere terminar de apagar "
+                    + "a conversa.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("📷 Tirar foto do rosto")
+                .setMessage("A foto vai só para o Marco, no Apoio "
+                        + "(suporte ao cliente). Ela não é publicada, "
+                        + "não aparece no seu perfil e ninguém mais "
+                        + "vê.\n\nVocê vê a foto e confirma antes de "
+                        + "enviar. Pode trocar entre a câmera da "
+                        + "frente e a de trás, e pode cancelar quando "
+                        + "quiser — sem enviar nada.")
+                .setPositiveButton("Tirar foto", (d, w) ->
+                        ensureSupportCameraPermission(uid))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void ensureSupportCameraPermission(String uid) {
+        if (checkSelfPermission(Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            openSupportPhotoCapture(uid);
+        } else {
+            supportPhotoPendingUid = uid;
+            requestPermissions(new String[]{Manifest.permission.CAMERA},
+                    REQ_SUPPORT_CAMERA);
+        }
+    }
+
+    // Tela de captura visível: prévia ao vivo, trocar frente/trás,
+    // tirar foto ou cancelar. Sem acesso oculto, sem galeria.
+    private void openSupportPhotoCapture(String uid) {
+        if (supportPhotoPreview != null
+                || (supportPhotoDialog != null
+                        && supportPhotoDialog.isShowing())) {
+            return;
+        }
+        // Prévia abrindo logo abaixo da barra: teclado sai da
+        // frente para a câmera aparecer inteira na conversa.
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                    getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && getCurrentFocus() != null) {
+                imm.hideSoftInputFromWindow(
+                        getCurrentFocus().getWindowToken(), 0);
+            }
+        } catch (Exception ignored) { }
+        supportPhotoUid = uid;
+        supportPhotoFrontCamera = true;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(16), dp(12));
+        box.addView(text("📷 Foto para o suporte", "#111111", 20, true));
+        supportPhotoFacingView = text(
+                "Câmera da frente. Só você está vendo agora 🔒",
+                "#333333", 15, false);
+        box.addView(supportPhotoFacingView);
+        supportPhotoPreview = new TextureView(this);
+        supportPhotoPreview.setBackgroundColor(Color.BLACK);
+        LinearLayout.LayoutParams previewParams =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(380));
+        previewParams.setMargins(0, dp(10), 0, dp(10));
+        supportPhotoPreview.setLayoutParams(previewParams);
+        box.addView(supportPhotoPreview);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button switchButton = button("🔄 Trocar câmera", false);
+        switchButton.setLayoutParams(new LinearLayout.LayoutParams(
+                0, dp(56), 1));
+        switchButton.setOnClickListener(v -> switchSupportCamera());
+        row.addView(switchButton);
+        Button shotButton = button("📸 Tirar foto", true);
+        LinearLayout.LayoutParams shotParams =
+                new LinearLayout.LayoutParams(0, dp(56), 1);
+        shotParams.setMargins(dp(8), 0, 0, 0);
+        shotButton.setLayoutParams(shotParams);
+        shotButton.setOnClickListener(v -> captureSupportPhoto());
+        row.addView(shotButton);
+        box.addView(row);
+        Button cancelButton = button("Cancelar", false);
+        cancelButton.setOnClickListener(v -> {
+            closeSupportPhotoCapture();
+            Toast.makeText(this,
+                    "Foto cancelada. Nada foi enviado.",
+                    Toast.LENGTH_SHORT).show();
+        });
+        box.addView(cancelButton);
+        if (supportPhotoInlineBox != null
+                && supportPhotoInlineBox.getParent() != null
+                && "support".equals(section)) {
+            // Integrada na conversa, logo abaixo da barra de
+            // escrever (Marco). Fechar/sair/minimizar desliga a
+            // câmera igual ao diálogo (closeSupportPhotoCapture).
+            supportPhotoInlineBox.removeAllViews();
+            supportPhotoInlineBox.addView(box);
+            supportPhotoInlineBox.setVisibility(View.VISIBLE);
+            scrollConversationToEnd();
+        } else {
+            supportPhotoDialog = new AlertDialog.Builder(this)
+                    .setView(box)
+                    .setCancelable(true)
+                    .setOnCancelListener(d -> closeSupportCamera())
+                    .setOnDismissListener(d -> closeSupportCamera())
+                    .create();
+            supportPhotoDialog.show();
+        }
+        if (supportPhotoPreview.isAvailable()) {
+            openSupportCamera();
+        } else {
+            supportPhotoPreview.setSurfaceTextureListener(
+                    new TextureView.SurfaceTextureListener() {
+                        @Override public void onSurfaceTextureAvailable(
+                                SurfaceTexture surface, int w, int h) {
+                            openSupportCamera();
+                        }
+                        @Override public void onSurfaceTextureSizeChanged(
+                                SurfaceTexture surface, int w, int h) { }
+                        @Override public boolean onSurfaceTextureDestroyed(
+                                SurfaceTexture surface) {
+                            closeSupportCamera();
+                            return true;
+                        }
+                        @Override public void onSurfaceTextureUpdated(
+                                SurfaceTexture surface) { }
+                    });
+        }
+    }
+
+    // [frente, trás] — qualquer um pode vir vazio se o aparelho
+    // não tiver aquela câmera.
+    private String[] supportCameraIds() {
+        String front = "";
+        String back = "";
+        try {
+            CameraManager manager = (CameraManager)
+                    getSystemService(Context.CAMERA_SERVICE);
+            if (manager != null) {
+                for (String id : manager.getCameraIdList()) {
+                    Integer facing = manager
+                            .getCameraCharacteristics(id)
+                            .get(CameraCharacteristics.LENS_FACING);
+                    if (facing != null && facing
+                            == CameraCharacteristics.LENS_FACING_FRONT
+                            && front.isEmpty()) {
+                        front = id;
+                    } else if (facing != null && facing
+                            == CameraCharacteristics.LENS_FACING_BACK
+                            && back.isEmpty()) {
+                        back = id;
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        return new String[]{front, back};
+    }
+
+    private void openSupportCamera() {
+        closeSupportCameraDevice();
+        if (supportPhotoPreview == null) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "Sem permissão de câmera, "
+                    + "nenhuma foto foi tirada.",
+                    Toast.LENGTH_LONG).show();
+            closeSupportPhotoCapture();
+            return;
+        }
+        String[] ids = supportCameraIds();
+        String chosen = supportPhotoFrontCamera ? ids[0] : ids[1];
+        if (chosen.isEmpty()) {
+            chosen = supportPhotoFrontCamera ? ids[1] : ids[0];
+            if (!chosen.isEmpty()) {
+                supportPhotoFrontCamera = !supportPhotoFrontCamera;
+            }
+        }
+        if (chosen.isEmpty()) {
+            Toast.makeText(this,
+                    "Não encontrei câmera neste celular.",
+                    Toast.LENGTH_LONG).show();
+            closeSupportPhotoCapture();
+            return;
+        }
+        if (supportPhotoFacingView != null) {
+            supportPhotoFacingView.setText(supportPhotoFrontCamera
+                    ? "Câmera da frente ligada. Só você está vendo agora 🔒"
+                    : "Câmera de trás ligada. Só você está vendo agora 🔒");
+        }
+        final int gen = ++supportCameraGen;
+        try {
+            supportCameraThread = new HandlerThread("support-photo");
+            supportCameraThread.start();
+            supportCameraHandler =
+                    new Handler(supportCameraThread.getLooper());
+            CameraManager manager = (CameraManager)
+                    getSystemService(Context.CAMERA_SERVICE);
+            manager.openCamera(chosen,
+                    new CameraDevice.StateCallback() {
+                        @Override public void onOpened(CameraDevice device) {
+                            // Fechou/trocou/minimizou enquanto abria:
+                            // esta câmera não é mais a da tela.
+                            if (gen != supportCameraGen
+                                    || supportPhotoPreview == null) {
+                                device.close();
+                                return;
+                            }
+                            supportCamera = device;
+                            startSupportPreview(gen);
+                        }
+                        @Override public void onDisconnected(
+                                CameraDevice device) {
+                            device.close();
+                            if (supportCamera == device) {
+                                supportCamera = null;
+                            }
+                        }
+                        @Override public void onError(CameraDevice device,
+                                                      int error) {
+                            device.close();
+                            if (supportCamera == device) {
+                                supportCamera = null;
+                            }
+                            runOnUiThread(() -> Toast.makeText(
+                                    MainActivity.this,
+                                    "Não consegui abrir a câmera. "
+                                            + "Tente de novo.",
+                                    Toast.LENGTH_LONG).show());
+                        }
+                    }, supportCameraHandler);
+        } catch (Exception e) {
+            // Falhou ao abrir: solta thread/câmera na hora, sem
+            // deixar nada preso atrás da tela.
+            closeSupportCameraDevice();
+            Toast.makeText(this, "Não consegui abrir a câmera. "
+                    + "Tente de novo.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void startSupportPreview(final int gen) {
+        try {
+            if (supportPhotoPreview == null || supportCamera == null) {
+                return;
+            }
+            SurfaceTexture texture =
+                    supportPhotoPreview.getSurfaceTexture();
+            if (texture == null) return;
+            texture.setDefaultBufferSize(1280, 720);
+            Surface surface = new Surface(texture);
+            supportPreviewSurface = surface;
+            CaptureRequest.Builder builder = supportCamera
+                    .createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            builder.addTarget(surface);
+            supportCamera.createCaptureSession(
+                    Collections.singletonList(surface),
+                    new CameraCaptureSession.StateCallback() {
+                        @Override public void onConfigured(
+                                CameraCaptureSession session) {
+                            if (gen != supportCameraGen
+                                    || supportPhotoPreview == null) {
+                                session.close();
+                                return;
+                            }
+                            supportCameraSession = session;
+                            try {
+                                builder.set(
+                                        CaptureRequest.CONTROL_AF_MODE,
+                                        CaptureRequest
+                                                .CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                                session.setRepeatingRequest(
+                                        builder.build(), null,
+                                        supportCameraHandler);
+                            } catch (Exception ignored) { }
+                        }
+                        @Override public void onConfigureFailed(
+                                CameraCaptureSession session) {
+                            runOnUiThread(() -> Toast.makeText(
+                                    MainActivity.this,
+                                    "Não consegui mostrar a câmera. "
+                                            + "Tente de novo.",
+                                    Toast.LENGTH_LONG).show());
+                        }
+                    }, supportCameraHandler);
+        } catch (Exception ignored) { }
+    }
+
+    private void switchSupportCamera() {
+        String[] ids = supportCameraIds();
+        if (ids[0].isEmpty() || ids[1].isEmpty()) {
+            Toast.makeText(this,
+                    "Este celular só tem uma câmera para usar aqui.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        supportPhotoFrontCamera = !supportPhotoFrontCamera;
+        openSupportCamera();
+    }
+
+    private void closeSupportCameraDevice() {
+        // Invalida abertura/configuração ainda a caminho.
+        supportCameraGen++;
+        try {
+            if (supportCameraSession != null) {
+                supportCameraSession.close();
+            }
+        } catch (Exception ignored) { }
+        supportCameraSession = null;
+        try {
+            if (supportCamera != null) supportCamera.close();
+        } catch (Exception ignored) { }
+        supportCamera = null;
+        if (supportPreviewSurface != null) {
+            try { supportPreviewSurface.release(); }
+            catch (Exception ignored) { }
+            supportPreviewSurface = null;
+        }
+        if (supportCameraThread != null) {
+            supportCameraThread.quitSafely();
+        }
+        supportCameraThread = null;
+        supportCameraHandler = null;
+    }
+
+    private void closeSupportCamera() {
+        closeSupportCameraDevice();
+    }
+
+    private void closeSupportPhotoCapture() {
+        if (supportPhotoDialog != null && supportPhotoDialog.isShowing()) {
+            supportPhotoDialog.dismiss();
+        }
+        supportPhotoDialog = null;
+        if (supportPhotoInlineBox != null) {
+            supportPhotoInlineBox.removeAllViews();
+            supportPhotoInlineBox.setVisibility(View.GONE);
+        }
+        supportPhotoPreview = null;
+        supportPhotoFacingView = null;
+        closeSupportCamera();
+    }
+
+    private void captureSupportPhoto() {
+        Bitmap shot = null;
+        try {
+            if (supportPhotoPreview != null) {
+                int w = Math.max(2, supportPhotoPreview.getWidth());
+                int h = Math.max(2, supportPhotoPreview.getHeight());
+                float scale = Math.min(1f, 960f / Math.max(w, h));
+                shot = supportPhotoPreview.getBitmap(
+                        Math.max(2, Math.round(w * scale)),
+                        Math.max(2, Math.round(h * scale)));
+            }
+        } catch (Exception ignored) { }
+        if (shot == null) {
+            Toast.makeText(this, "Não consegui tirar a foto. "
+                    + "Espere a câmera aparecer e tente de novo.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String uid = supportPhotoUid;
+        final boolean front = supportPhotoFrontCamera;
+        final Bitmap captured = shot;
+        closeSupportPhotoCapture();
+        confirmSupportPhoto(uid, captured, front);
+    }
+
+    // A pessoa vê a própria foto e só envia se confirmar.
+    private void confirmSupportPhoto(String uid, Bitmap photo,
+                                     boolean front) {
+        ImageView image = new ImageView(this);
+        image.setImageBitmap(photo);
+        image.setAdjustViewBounds(true);
+        image.setMaxHeight(dp(420));
+        image.setPadding(dp(16), dp(8), dp(16), dp(8));
+        new AlertDialog.Builder(this)
+                .setTitle("📷 Enviar esta foto ao Marco?")
+                .setMessage("Ela vai só para o Marco no Apoio e "
+                        + "não é publicada.")
+                .setView(image)
+                .setPositiveButton("Enviar ao Marco", (d, w) ->
+                        sendSupportPhoto(uid, photo, front))
+                .setNeutralButton("Tirar outra", (d, w) ->
+                        openSupportPhotoCapture(uid))
+                .setNegativeButton("Cancelar", (d, w) ->
+                        Toast.makeText(this,
+                                "Foto cancelada. Nada foi enviado.",
+                                Toast.LENGTH_SHORT).show())
+                .show();
+    }
+
+    private void sendSupportPhoto(String uid, Bitmap photo,
+                                  boolean front) {
+        if (supportPhotoSending) return;
+        supportPhotoSending = true;
+        if (supportStatusView != null) {
+            supportStatusView.setText("Enviando foto ao suporte…");
+        }
+        new Thread(() -> {
+            String base64 = encodeSupportPhoto(photo);
+            runOnUiThread(() -> {
+                if (base64 == null || base64.isEmpty()) {
+                    supportPhotoSending = false;
+                    Toast.makeText(this, "Foto grande demais para "
+                            + "enviar agora. Tire outra, com menos "
+                            + "detalhe atrás.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Map<String, Object> msg = new HashMap<>();
+                fillSupportIdentity(msg, uid, VideoStore.prefs(this));
+                msg.put("type", "photo");
+                msg.put("text", "📷 Foto do rosto");
+                msg.put("photoBase64", base64);
+                msg.put("photoMime", "image/jpeg");
+                msg.put("cameraFacing", front ? "front" : "back");
+                sendSupportMediaMessage(uid, msg, "📷 Foto do rosto",
+                        () -> supportPhotoSending = false,
+                        () -> supportPhotoSending = false);
+            });
+        }).start();
+    }
+
+    // JPEG reduzido até caber com folga num documento do Firestore
+    // (limite de 1 MB): base64 de no máximo ~650 mil caracteres.
+    private String encodeSupportPhoto(Bitmap photo) {
+        try {
+            int[] sides = {960, 720, 540};
+            int[] qualities = {80, 65, 50, 40};
+            for (int maxSide : sides) {
+                Bitmap scaled = photo;
+                int w = photo.getWidth();
+                int h = photo.getHeight();
+                if (Math.max(w, h) > maxSide) {
+                    float scale = (float) maxSide / Math.max(w, h);
+                    scaled = Bitmap.createScaledBitmap(photo,
+                            Math.max(2, Math.round(w * scale)),
+                            Math.max(2, Math.round(h * scale)), true);
+                }
+                for (int quality : qualities) {
+                    java.io.ByteArrayOutputStream out =
+                            new java.io.ByteArrayOutputStream();
+                    scaled.compress(Bitmap.CompressFormat.JPEG,
+                            quality, out);
+                    String encoded = android.util.Base64
+                            .encodeToString(out.toByteArray(),
+                                    android.util.Base64.NO_WRAP);
+                    if (encoded.length() <= 650_000) return encoded;
+                }
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    // Áudio do suporte igual ao do bate-papo: AAC 16 kbps, até
+    // 60 s, base64 no documento. Toque no 🎙 grava, toque de novo
+    // termina, setinha laranja ↑ envia.
+    private void toggleSupportRecording(String uid, TextView status) {
+        if (supportRecorder != null) {
+            stopSupportRecording(status);
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            supportAudioPendingUid = uid;
+            requestPermissions(new String[]{
+                    Manifest.permission.RECORD_AUDIO}, REQ_SUPPORT_MIC);
+            return;
+        }
+        startSupportRecording(uid, status);
+    }
+
+    private void startSupportRecording(String uid, TextView status) {
+        if (supportRecorder != null) return;
+        try {
+            supportAudioFile = new java.io.File(getCacheDir(),
+                    "support_audio_" + System.currentTimeMillis()
+                            + ".m4a");
+            supportRecorder = new MediaRecorder();
+            supportRecorder.setAudioSource(
+                    MediaRecorder.AudioSource.MIC);
+            supportRecorder.setOutputFormat(
+                    MediaRecorder.OutputFormat.MPEG_4);
+            supportRecorder.setAudioEncoder(
+                    MediaRecorder.AudioEncoder.AAC);
+            supportRecorder.setAudioEncodingBitRate(16000);
+            supportRecorder.setAudioSamplingRate(16000);
+            supportRecorder.setMaxDuration(60000);
+            supportRecorder.setOutputFile(
+                    supportAudioFile.getAbsolutePath());
+            supportRecorder.setOnInfoListener((recorder, what, extra) -> {
+                if (what == MediaRecorder
+                        .MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                    runOnUiThread(() -> stopSupportRecording(status));
+                }
+            });
+            supportRecorder.prepare();
+            supportRecorder.start();
+            supportAudioStartedAt = System.currentTimeMillis();
+            supportAudioReady = false;
+            if (supportMicButton != null) {
+                supportMicButton.setText("⏹");
+            }
+            status.setText("🎙 Gravando… toque no ⏹ para terminar. "
+                    + "O áudio vai só para o Marco no Apoio.");
+        } catch (Exception e) {
+            // Solta o microfone mesmo se falhar ao começar.
+            if (supportRecorder != null) {
+                try { supportRecorder.release(); }
+                catch (Exception ignored) { }
+                supportRecorder = null;
+            }
+            Toast.makeText(this, "Não consegui gravar o áudio "
+                    + "neste aparelho.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void stopSupportRecording(TextView status) {
+        if (supportRecorder == null) return;
+        supportAudioDurationMs = System.currentTimeMillis()
+                - supportAudioStartedAt;
+        try {
+            supportRecorder.stop();
+        } catch (Exception ignored) { }
+        try {
+            supportRecorder.release();
+        } catch (Exception ignored) { }
+        supportRecorder = null;
+        if (supportMicButton != null) supportMicButton.setText("🎙");
+        if (supportAudioDurationMs < 700 || supportAudioFile == null
+                || !supportAudioFile.isFile()
+                || supportAudioFile.length() == 0) {
+            supportAudioReady = false;
+            status.setText("Áudio muito curto. Toque no 🎙 e fale "
+                    + "um pouco mais.");
+            return;
+        }
+        supportAudioReady = true;
+        long seconds = Math.max(1, supportAudioDurationMs / 1000);
+        status.setText("🎧 Áudio gravado (" + seconds + "s) — aperte "
+                + "a setinha laranja ↑ para enviar ao Marco, ou "
+                + "toque no 🎙 para gravar outro.");
+    }
+
+    private void cancelSupportRecording() {
+        if (supportRecorder != null) {
+            try {
+                supportRecorder.stop();
+            } catch (Exception ignored) { }
+            try {
+                supportRecorder.release();
+            } catch (Exception ignored) { }
+            supportRecorder = null;
+        }
+        supportAudioReady = false;
+        if (supportMicButton != null) supportMicButton.setText("🎙");
+    }
+
+    private void sendSupportAudio(String uid, TextView status,
+                                  View sendArrow) {
+        status.setText("Enviando áudio ao suporte…");
+        final java.io.File file = supportAudioFile;
+        final long duration = supportAudioDurationMs;
+        new Thread(() -> {
+            String base64 = "";
+            try {
+                byte[] bytes = java.nio.file.Files.readAllBytes(
+                        file.toPath());
+                if (bytes.length <= 500_000) {
+                    base64 = android.util.Base64.encodeToString(
+                            bytes, android.util.Base64.NO_WRAP);
+                }
+            } catch (Exception ignored) { }
+            final String audioData = base64;
+            runOnUiThread(() -> {
+                sendArrow.setEnabled(true);
+                if (audioData.isEmpty()) {
+                    status.setText("Áudio grande demais (máximo 60 "
+                            + "segundos). Grave um mais curto.");
+                    return;
+                }
+                long seconds = Math.max(1, duration / 1000);
+                Map<String, Object> msg = new HashMap<>();
+                fillSupportIdentity(msg, uid, VideoStore.prefs(this));
+                msg.put("type", "audio");
+                msg.put("text", "🎧 Áudio (" + seconds + "s)");
+                msg.put("audioBase64", audioData);
+                msg.put("audioMime", "audio/mp4");
+                msg.put("audioDurationMs", duration);
+                sendSupportMediaMessage(uid, msg,
+                        "🎧 Áudio (" + seconds + "s)",
+                        () -> {
+                            supportAudioReady = false;
+                            try {
+                                if (file != null) file.delete();
+                            } catch (Exception ignored) { }
+                        },
+                        () -> status.setText("Não consegui enviar o "
+                                + "áudio agora. Ele ficou gravado: "
+                                + "aperte a setinha ↑ de novo."));
+            });
+        }).start();
+    }
+
+    private void playSupportAudio(String audioBase64) {
+        if (audioBase64 == null || audioBase64.isEmpty()) {
+            Toast.makeText(this, "Áudio ainda não chegou inteiro.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new Thread(() -> {
+            try {
+                byte[] bytes = android.util.Base64.decode(audioBase64,
+                        android.util.Base64.DEFAULT);
+                java.io.File file = new java.io.File(getCacheDir(),
+                        "support_play_"
+                                + System.currentTimeMillis() + ".m4a");
+                java.io.FileOutputStream out =
+                        new java.io.FileOutputStream(file);
+                out.write(bytes);
+                out.close();
+                runOnUiThread(() -> {
+                    try {
+                        if (localPlayer != null) localPlayer.release();
+                        localPlayer = new MediaPlayer();
+                        final MediaPlayer player = localPlayer;
+                        player.setDataSource(file.getAbsolutePath());
+                        // Terminou/errou: solta o tocador e apaga o
+                        // arquivo temporário (não acumula no cache).
+                        player.setOnCompletionListener(done -> {
+                            if (localPlayer == player) {
+                                localPlayer = null;
+                            }
+                            try { player.release(); }
+                            catch (Exception ignored) { }
+                            try { file.delete(); }
+                            catch (Exception ignored) { }
+                        });
+                        player.setOnErrorListener((mp, what, extra) -> {
+                            if (localPlayer == player) {
+                                localPlayer = null;
+                            }
+                            try { player.release(); }
+                            catch (Exception ignored) { }
+                            try { file.delete(); }
+                            catch (Exception ignored) { }
+                            return true;
+                        });
+                        player.prepare();
+                        player.start();
+                    } catch (Exception e) {
+                        Toast.makeText(this,
+                                "Não consegui tocar este áudio.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Exception ignored) { }
+        }).start();
     }
 
     // Pedido de ajuda com a tela: cria support_sessions/{uid} para a
@@ -8015,7 +9219,10 @@ public class MainActivity extends Activity {
                                 + youtubeEmbedId(video.uri)
                                 + "/hqdefault.jpg" : "");
         if (!thumbUrl.isEmpty()) {
-            Bitmap cached = thumbCache.get(thumbUrl);
+            Bitmap cached;
+            synchronized (thumbCache) {
+                cached = thumbCache.get(thumbUrl);
+            }
             if (cached != null) {
                 setSharpBitmap(image, cached);
             } else {
@@ -8046,6 +9253,8 @@ public class MainActivity extends Activity {
                                         Bitmap.CompressFormat.JPEG,
                                         92, out);
                                 out.close();
+                                pruneThumbDiskCache(
+                                        gridFile.getParentFile());
                             } catch (Exception ignored) { }
                         }
                     }
@@ -9477,7 +10686,11 @@ public class MainActivity extends Activity {
                     + "arraste para baixo para travar.");
             status.setTextColor(Color.parseColor("#22C55E"));
         } catch (Exception e) {
-            chatRecorder = null;
+            if (chatRecorder != null) {
+                try { chatRecorder.release(); }
+                catch (Exception ignored) { }
+                chatRecorder = null;
+            }
             Toast.makeText(this, "Não consegui gravar o áudio "
                     + "neste aparelho.", Toast.LENGTH_LONG).show();
         }
@@ -13963,6 +15176,31 @@ public class MainActivity extends Activity {
                     ? "Microfone liberado. Segure o microfone verde para gravar."
                     : "Sem microfone, não dá para gravar áudio.",
                     Toast.LENGTH_LONG).show();
+        } else if (requestCode == REQ_SUPPORT_CAMERA) {
+            if (granted && !supportPhotoPendingUid.isEmpty()) {
+                String uid = supportPhotoPendingUid;
+                supportPhotoPendingUid = "";
+                openSupportPhotoCapture(uid);
+            } else {
+                supportPhotoPendingUid = "";
+                Toast.makeText(this, "Sem câmera, nenhuma foto foi "
+                        + "tirada. Você pode escrever sua mensagem "
+                        + "no suporte.",
+                        Toast.LENGTH_LONG).show();
+            }
+        } else if (requestCode == REQ_SUPPORT_MIC) {
+            if (granted && !supportAudioPendingUid.isEmpty()
+                    && supportStatusView != null) {
+                String uid = supportAudioPendingUid;
+                supportAudioPendingUid = "";
+                startSupportRecording(uid, supportStatusView);
+            } else {
+                supportAudioPendingUid = "";
+                Toast.makeText(this, "Sem microfone, não dá para "
+                        + "gravar áudio. Você pode escrever ou "
+                        + "tirar foto no suporte.",
+                        Toast.LENGTH_LONG).show();
+            }
         } else if (requestCode == REQ_PERMISSION) {
             if (!granted) Toast.makeText(this, "Permissão não liberada. O Via Láxia continua funcionando nas outras partes.", Toast.LENGTH_LONG).show();
             show(section);

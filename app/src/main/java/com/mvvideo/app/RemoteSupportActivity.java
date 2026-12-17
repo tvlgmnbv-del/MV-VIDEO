@@ -107,6 +107,7 @@ public class RemoteSupportActivity extends Activity {
     private android.hardware.display.VirtualDisplay virtualDisplay;
     private ImageReader screenReader;
     private CameraDevice camera;
+    private volatile int cameraGeneration = 0;
     private CameraCaptureSession cameraSession;
     private ImageReader cameraReader;
     private AudioRecord mic;
@@ -192,7 +193,7 @@ public class RemoteSupportActivity extends Activity {
         for (String[] m : modes) {
             Button b = bigButton(m[1], "#455A64");
             final String value = m[0];
-            b.setOnClickListener(v -> { mode = value; paintModes(); });
+            b.setOnClickListener(v -> switchMode(value));
             modeButtons.add(b);
             root.addView(b);
         }
@@ -246,6 +247,47 @@ public class RemoteSupportActivity extends Activity {
         Button back = bigButton("Voltar", "#757575");
         back.setOnClickListener(v -> finish());
         root.addView(back);
+    }
+
+    // 0.47.57: trocar frente/tras DURANTE o atendimento, sem
+    // parar a sessao (o Marco pediu a troca de camera). Tela
+    // continua exigindo parar e liberar de novo, porque a
+    // permissao de projecao e outra. O modo novo vai na
+    // sessao pelo sendFrame (a cada 400 ms).
+    private void switchMode(String value) {
+        if (value.equals(mode)) return;
+        if (!sharing) {
+            mode = value;
+            paintModes();
+            return;
+        }
+        if ("tela".equals(value) || "tela".equals(mode)) {
+            Toast.makeText(this, "Para trocar entre tela e "
+                    + "câmera, toque em PARAR e comece de novo "
+                    + "liberando o outro modo.",
+                    Toast.LENGTH_LONG).show();
+            paintModes();
+            return;
+        }
+        mode = value;
+        paintModes();
+        cameraGeneration++;
+        try { if (cameraSession != null) cameraSession.close(); }
+        catch (Exception ignored) {}
+        cameraSession = null;
+        try { if (camera != null) camera.close(); }
+        catch (Exception ignored) {}
+        camera = null;
+        try { if (cameraReader != null) cameraReader.close(); }
+        catch (Exception ignored) {}
+        cameraReader = null;
+        latestFrameB64 = "";
+        bannerView.setText("🔴 Você está compartilhando "
+                + modeLabel() + " com o suporte");
+        statusView.setText("Atendimento ligado. O suporte está "
+                + "vendo " + modeLabel()
+                + ". Toque em PARAR quando quiser encerrar.");
+        openCamera("frente".equals(mode));
     }
 
     private void paintModes() {
@@ -431,6 +473,7 @@ public class RemoteSupportActivity extends Activity {
     }
 
     private void openCamera(boolean front) {
+        final int generation = ++cameraGeneration;
         try {
             CameraManager cm = (CameraManager)
                     getSystemService(Context.CAMERA_SERVICE);
