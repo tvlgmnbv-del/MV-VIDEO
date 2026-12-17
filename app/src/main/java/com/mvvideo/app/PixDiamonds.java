@@ -158,8 +158,12 @@ final class PixDiamonds {
     static String payload(String pixKey, String receiverName,
                           String receiverCity, int amountReais,
                           String txid) {
+        // 0.47.63: descricao unica por pedido, junto do txid
+        // unico, para o banco nao tratar compra nova de mesmo
+        // valor/recebedor como repeticao da anterior.
         String merchant = field("00", "br.gov.bcb.pix")
-                + field("01", pixKey);
+                + field("01", pixKey)
+                + field("02", "VIALAXIA " + cleanTxid(txid));
         StringBuilder sb = new StringBuilder();
         sb.append(field("00", "01"));
         sb.append(field("26", merchant));
@@ -215,7 +219,12 @@ final class PixDiamonds {
     private static String cleanTxid(String txid) {
         String v = txid == null ? "" : txid.replaceAll("[^A-Za-z0-9]", "");
         if (v.isEmpty()) v = "VIALAXIA";
-        return v.length() > 25 ? v.substring(0, 25) : v;
+        // 0.47.63 (causa do bloqueio no banco): o id do pedido
+        // comeca pelo uid, igual em toda compra; cortar os
+        // PRIMEIROS 25 caracteres gerava o MESMO txid sempre e
+        // o banco recusava como pagamento repetido. O fim do id
+        // traz o instante da compra: unico por pedido.
+        return v.length() > 25 ? v.substring(v.length() - 25) : v;
     }
 
     private static String crc16(String data) {
