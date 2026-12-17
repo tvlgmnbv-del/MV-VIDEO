@@ -171,9 +171,11 @@ public class MainActivity extends Activity {
     private String unreadListenerUid = "";
     private final List<ListenerRegistration> likesListeners = new ArrayList<>();
     private String likesListenerUid = "";
+    private long likesListenerTriedAt = 0L;
     private final Map<String, Integer> remoteLikeCounts = new LinkedHashMap<>();
     private final List<ListenerRegistration> commentsListeners = new ArrayList<>();
     private String commentsListenerUid = "";
+    private long commentsListenerTriedAt = 0L;
     private final Map<String, Integer> remoteCommentCounts = new LinkedHashMap<>();
     private String section = "home";
     private String feedTab = "for_you";
@@ -221,7 +223,10 @@ public class MainActivity extends Activity {
     // troca ser instantânea. Um vídeo toca por vez: os pré-carregados
     // ficam pausados, sem som, e o pool nunca passa de 5 WebViews
     // para não travar o aparelho nem gastar dados à toa.
-    private static final int YOUTUBE_POOL_MAX = 5;
+    // 0.47.48 (ANR): pool enxuto — a da tela + próximo + anterior.
+    // Cinco WebViews do YouTube vivas saturavam CPU/GPU/memória
+    // de aparelho fraco e a tela principal parava de responder.
+    private static final int YOUTUBE_POOL_MAX = 3;
     private final java.util.LinkedHashMap<String, WebView> youtubePool =
             new java.util.LinkedHashMap<>();
     private String currentYoutubeId = "";
@@ -450,7 +455,9 @@ public class MainActivity extends Activity {
         }
         startMessageNotificationService();
         show("home");
-        warmUpYoutubePlayer();
+        // 0.47.48 (ANR): criar WebView é pesado; aquece depois
+        // que a primeira tela já apareceu, nunca na abertura.
+        handler.postDelayed(this::warmUpYoutubePlayer, 1500);
         loadFeedCacheInBackground();
         // 0.47.31: agenda de verdade a tarefa em segundo plano
         // que mantém catálogo e miniaturas quentes mesmo com o
@@ -507,10 +514,18 @@ public class MainActivity extends Activity {
                     "Marco Lopes, desenvolvedor da Via Láxia   ✦   ";
             final long startMs = System.currentTimeMillis();
             TextView marquee = new TextView(this) {
+                // 0.47.48 (ANR): largura e degradê calculados uma
+                // vez só; antes cada quadro (60/s) media o texto e
+                // alocava um degradê novo sobre o vídeo tocando.
+                private float cachedWidth = 0f;
+                private android.graphics.LinearGradient cachedShader;
                 @Override protected void onDraw(android.graphics.Canvas canvas) {
                     android.graphics.Paint paint = getPaint();
                     paint.setTypeface(Typeface.DEFAULT_BOLD);
-                    float textWidth = paint.measureText(phrase);
+                    if (cachedWidth <= 0) {
+                        cachedWidth = paint.measureText(phrase);
+                    }
+                    float textWidth = cachedWidth;
                     if (textWidth <= 0) return;
                     float speedPxPerSec = dp(55);
                     float travelled = (System.currentTimeMillis() - startMs)
@@ -528,16 +543,21 @@ public class MainActivity extends Activity {
                     }
                     // Dourado ouro brilhante por cima do contorno preto.
                     paint.setStyle(android.graphics.Paint.Style.FILL);
-                    paint.setShader(new android.graphics.LinearGradient(
-                            0, 0, 0, getHeight(),
-                            new int[]{0xFFFFF3A6, 0xFFFFD700, 0xFFFFAA00},
-                            null, android.graphics.Shader.TileMode.CLAMP));
+                    if (cachedShader == null) {
+                        cachedShader = new android.graphics.LinearGradient(
+                                0, 0, 0, Math.max(1, getHeight()),
+                                new int[]{0xFFFFF3A6, 0xFFFFD700, 0xFFFFAA00},
+                                null, android.graphics.Shader.TileMode.CLAMP);
+                    }
+                    paint.setShader(cachedShader);
                     for (float drawX = x; drawX < getWidth(); drawX += textWidth) {
                         canvas.drawText(phrase, drawX, baseline, paint);
                     }
                     paint.setShader(null);
                     if (getVisibility() == View.VISIBLE) {
-                        postInvalidateDelayed(16);
+                        // 10 quadros/s bastam para o letreiro e
+                        // não disputam a tela com o vídeo.
+                        postInvalidateDelayed(100);
                     }
                 }
             };
@@ -622,7 +642,7 @@ public class MainActivity extends Activity {
             startNewVideosListener();
             Presence.heartbeat();
             schedulePeriodicRefresh();
-        }, 20_000L);
+        }, 45_000L);
     }
 
     @Override
@@ -686,10 +706,26 @@ public class MainActivity extends Activity {
         if (!username.isEmpty()) pendingProfileUsername = username;
     }
 
+    private long lastResumeWorkAt = 0L;
+
     @Override
     protected void onResume() {
         super.onResume();
-        if (feedContainer != null && !"game".equals(section)) show(section);
+        // 0.47.48 (ANR): voltar ao aplicativo não reconstrói o
+        // feed nem repete sincronização/listeners se acabou de
+        // fazer isso — era trabalho pesado repetido na tela
+        // principal a cada volta (notificação, troca de app).
+        boolean homeReady = "home".equals(section)
+                && feedContainer != null && !feedItems.isEmpty()
+                && currentFeedPage != null;
+        if (feedContainer != null && !"game".equals(section)
+                && !homeReady) show(section);
+        long resumeNow = System.currentTimeMillis();
+        if (resumeNow - lastResumeWorkAt < 30_000L) {
+            Presence.heartbeat();
+            return;
+        }
+        lastResumeWorkAt = resumeNow;
         if (AccountSync.isSignedIn()) {
             AccountSync.prepareLocalProfileForUid(this, AccountSync.currentUid());
         }
@@ -1430,6 +1466,12 @@ public class MainActivity extends Activity {
         if (!AccountSync.isSignedIn()) return;
         String myUid = AccountSync.currentUid();
         if (myUid.equals(likesListenerUid) && !likesListeners.isEmpty()) return;
+        // 0.47.48 (ANR): sem vídeo próprio, não relê o arquivo
+        // local nem tenta registrar listener a cada 20/45 s.
+        if (myUid.equals(likesListenerUid)
+                && System.currentTimeMillis() - likesListenerTriedAt
+                        < 300_000L) return;
+        likesListenerTriedAt = System.currentTimeMillis();
         for (ListenerRegistration registration : likesListeners) registration.remove();
         likesListeners.clear();
         likesListenerUid = myUid;
@@ -1504,6 +1546,12 @@ public class MainActivity extends Activity {
         if (!AccountSync.isSignedIn()) return;
         String myUid = AccountSync.currentUid();
         if (myUid.equals(commentsListenerUid) && !commentsListeners.isEmpty()) return;
+        // 0.47.48 (ANR): sem vídeo próprio, não relê o arquivo
+        // local nem tenta registrar listener a cada 20/45 s.
+        if (myUid.equals(commentsListenerUid)
+                && System.currentTimeMillis() - commentsListenerTriedAt
+                        < 300_000L) return;
+        commentsListenerTriedAt = System.currentTimeMillis();
         for (ListenerRegistration registration : commentsListeners) registration.remove();
         commentsListeners.clear();
         commentsListenerUid = myUid;
@@ -2529,6 +2577,34 @@ public class MainActivity extends Activity {
         return buildAllFeedItems();
     }
 
+    // 0.47.48 (ANR): decisão de moderação/bloqueio lembrada por
+    // vídeo/autor. Antes, montar o feed normalizava título,
+    // descrição e status e copiava o conjunto de denunciados
+    // para CADA um dos 1.885 vídeos, na tela principal, toda vez.
+    private final java.util.Map<String, Boolean> hideDecisionCache =
+            new HashMap<>();
+    private final java.util.Map<String, Boolean> blockedOwnerCache =
+            new HashMap<>();
+
+    private boolean shouldHideCached(VideoStore.VideoItem video) {
+        Boolean cached = hideDecisionCache.get(video.id);
+        if (cached != null) return cached;
+        boolean hide = ModerationStore.shouldHideVideo(this, video.id,
+                video.status, video.title, video.caption);
+        if (hideDecisionCache.size() > 4000) hideDecisionCache.clear();
+        hideDecisionCache.put(video.id, hide);
+        return hide;
+    }
+
+    private boolean isBlockedCached(String ownerName) {
+        String key = ownerName == null ? "" : ownerName;
+        Boolean cached = blockedOwnerCache.get(key);
+        if (cached != null) return cached;
+        boolean blocked = VideoStore.isBlocked(this, ownerName);
+        blockedOwnerCache.put(key, blocked);
+        return blocked;
+    }
+
     private List<VideoStore.VideoItem> filterFeedItems(List<VideoStore.VideoItem> all) {
         List<VideoStore.VideoItem> filtered = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -2546,12 +2622,11 @@ public class MainActivity extends Activity {
                     && !RemoteVideos.isPlayableFeedUri(video.uri)) {
                 continue;
             }
-            if (!video.own && VideoStore.isBlocked(this, video.ownerName)) continue;
+            if (!video.own && isBlockedCached(video.ownerName)) continue;
             // 0.47.31 (moderação): removido/bloqueado, denunciado
             // por este usuário ou termo proibido no título/
             // descrição nunca aparece no feed nem na busca.
-            if (ModerationStore.shouldHideVideo(this, video.id,
-                    video.status, video.title, video.caption)) {
+            if (shouldHideCached(video)) {
                 continue;
             }
             if (!"all".equals(categoryFilter) && !categoryFilter.equals(video.category)) continue;
@@ -2698,23 +2773,29 @@ public class MainActivity extends Activity {
             if (mainFeed && seenFeedIds.contains(video.id)) continue;
             candidates.add(video);
         }
+        // 0.47.48 (ANR): uma passada só pela lista (antes
+        // remove(pick) deslocava milhares de itens por vídeo
+        // escolhido — custo quadrático na tela principal).
         int added = 0;
-        while (added < FEED_PAGE_SIZE && !candidates.isEmpty()) {
-            String lastAuthor = feedItems.isEmpty() ? null
-                    : feedAuthorKey(feedItems.get(feedItems.size() - 1));
-            int pick = 0;
-            if (lastAuthor != null && !lastAuthor.isEmpty()) {
-                for (int i = 0; i < candidates.size(); i++) {
-                    if (!lastAuthor.equals(feedAuthorKey(candidates.get(i)))) {
-                        pick = i;
-                        break;
-                    }
-                }
-            }
-            VideoStore.VideoItem video = candidates.remove(pick);
+        String lastAuthor = feedItems.isEmpty() ? null
+                : feedAuthorKey(feedItems.get(feedItems.size() - 1));
+        for (VideoStore.VideoItem video : candidates) {
+            if (added >= FEED_PAGE_SIZE) break;
+            String author = feedAuthorKey(video);
+            if (lastAuthor != null && !lastAuthor.isEmpty()
+                    && lastAuthor.equals(author)) continue;
             if (!seenFeedIds.add(video.id)) continue;
             feedItems.add(video);
+            lastAuthor = author;
             added++;
+        }
+        if (added < FEED_PAGE_SIZE) {
+            for (VideoStore.VideoItem video : candidates) {
+                if (added >= FEED_PAGE_SIZE) break;
+                if (!seenFeedIds.add(video.id)) continue;
+                feedItems.add(video);
+                added++;
+            }
         }
         return added;
     }
@@ -2961,7 +3042,7 @@ public class MainActivity extends Activity {
             if (webView != currentYoutubeWebView
                     || !"home".equals(section)) return;
             webView.evaluateJavascript(
-                    "(function(){var t=document.body?document.body.innerText:'';"
+                    "(function(){var t=document.body?(document.body.innerText||'').slice(0,600):'';"
                     + "var v=document.querySelector('video');"
                     + "if(/Erro 153|Error 153|não está disponível|"
                     + "indisponível|unavailable|não consegui tocar|"
@@ -3032,7 +3113,7 @@ public class MainActivity extends Activity {
                             renderFeedItem(feedItems.get(feedIndex));
                         }
                     });
-        }, youtubeLoadingChecks == 0 ? 450 : 500);
+        }, youtubeLoadingChecks == 0 ? 450 : 900);
         // 0.47.31: primeira conferência em ~0,45 s — detecta o
         // vídeo tocando, tira a miniatura e manda tocar mais
         // cedo; prazo total e pulos continuam os mesmos.
@@ -3071,7 +3152,8 @@ public class MainActivity extends Activity {
                             watchYoutubeEnded(webView);
                         }
                     });
-        }, 1200);
+        // 0.47.48 (ANR): conferir o fim a cada 2,5 s basta.
+        }, 2500);
     }
 
     private WebView createYoutubeWebView() {
@@ -3194,9 +3276,11 @@ public class MainActivity extends Activity {
         // com respiro entre eles, para nunca travar toque/swipe.
         // Ordem: próximo, anterior, seguintes (deslizar para baixo
         // também instantâneo).
+        // 0.47.48 (ANR): só próximo (e anterior em rede boa).
+        // Pré-carregar 4 players de uma vez era a maior fonte
+        // de saturação depois que o vídeo da tela começava.
         int[] order = slow ? new int[]{feedIndex + 1}
-                : new int[]{feedIndex + 1, feedIndex - 1,
-                        feedIndex + 2, feedIndex + 3};
+                : new int[]{feedIndex + 1, feedIndex - 1};
         int slot = 0;
         for (int i : order) {
             if (slot >= YOUTUBE_POOL_MAX - 1) break;
@@ -3214,7 +3298,7 @@ public class MainActivity extends Activity {
                 WebView preloaded = createYoutubeWebView();
                 loadYoutubePlayer(preloaded, preloadId, false);
                 youtubePool.put(preloadId, preloaded);
-            }, (slow ? 900L : 150L) + slot * 400L);
+            }, (slow ? 1200L : 700L) + slot * 900L);
             slot++;
         }
     }
@@ -3264,7 +3348,7 @@ public class MainActivity extends Activity {
     // grade oficial: um player por vez, com respiro (sem ANR e
     // sem roubar a rede das miniaturas). No 3G, só o primeiro.
     private void preloadOfficialVideos(int from) {
-        int count = isSlowNetwork() ? 1 : 4;
+        int count = isSlowNetwork() ? 1 : 2;
         int slot = 0;
         for (int i = from; i < officialVideos.size()
                 && slot < count; i++) {
@@ -3277,7 +3361,7 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> {
                 if (!"official_profile".equals(section)) return;
                 preloadOfficialVideo(preloadId);
-            }, 200L + slot * 450L);
+            }, 400L + slot * 900L);
             slot++;
         }
     }
@@ -3578,8 +3662,7 @@ public class MainActivity extends Activity {
         }
         // 0.47.31 (moderação): vídeo removido/bloqueado/
         // denunciado nunca é exibido, venha de qualquer lista.
-        if (ModerationStore.shouldHideVideo(this, video.id,
-                video.status, video.title, video.caption)) {
+        if (shouldHideCached(video)) {
             handler.post(() -> {
                 if (!advanceFeed(1)) loadNextFeedPage();
             });

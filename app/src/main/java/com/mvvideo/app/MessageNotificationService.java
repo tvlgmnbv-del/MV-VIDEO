@@ -70,6 +70,11 @@ public class MessageNotificationService extends Service {
                         SharedPreferences prefs =
                                 VideoStore.prefs(
                                         MessageNotificationService.this);
+                        // 0.47.48 (ANR): uma gravação só por
+                        // entrega do listener, não uma por
+                        // conversa, na thread principal.
+                        SharedPreferences.Editor editor = prefs.edit();
+                        boolean dirty = false;
                         for (RealMessages.Conversation conversation
                                 : list) {
                             if (conversation.lastMessageText.isEmpty()) {
@@ -81,11 +86,13 @@ public class MessageNotificationService extends Service {
                             if (conversation.updatedAt <= notified) {
                                 continue;
                             }
-                            prefs.edit().putLong(key,
-                                    conversation.updatedAt).apply();
+                            editor.putLong(key,
+                                    conversation.updatedAt);
+                            dirty = true;
                             if (firstSnapshot) continue;
                             notifyNewMessage(conversation);
                         }
+                        if (dirty) editor.apply();
                         firstSnapshot = false;
                     }
 

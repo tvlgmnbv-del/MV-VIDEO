@@ -24,7 +24,14 @@ final class Presence {
 
     private Presence() {}
 
+    private static long lastHeartbeatAt = 0L;
+
     static void heartbeat() {
+        // 0.47.48 (ANR): no máximo uma escrita a cada 45 s,
+        // mesmo com vários chamadores (abertura, volta, ciclo).
+        long now = System.currentTimeMillis();
+        if (now - lastHeartbeatAt < 45_000L) return;
+        lastHeartbeatAt = now;
         write(true);
     }
 

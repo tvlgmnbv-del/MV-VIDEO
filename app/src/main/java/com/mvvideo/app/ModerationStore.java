@@ -319,6 +319,7 @@ final class ModerationStore {
                         "moderation_hidden_videos",
                         new java.util.HashSet<>()));
         hidden.add(videoId);
+        HIDE_CACHE.clear();
         VideoStore.prefs(context).edit()
                 .putStringSet("moderation_hidden_videos", hidden)
                 .apply();
@@ -357,11 +358,27 @@ final class ModerationStore {
                         + ". O resto da sua conta continua normal.");
     }
 
+    // 0.47.48 (ANR): decisão lembrada por vídeo. Antes cada
+    // chamada copiava o conjunto de denunciados das
+    // preferências e normalizava título/descrição/status —
+    // multiplicado por 1.885 vídeos na tela principal, era
+    // uma das raízes do "não está a responder".
+    private static final java.util.Map<String, Boolean>
+            HIDE_CACHE = new java.util.HashMap<>();
+
     static boolean shouldHideVideo(Context context, String videoId,
                                    String status, String title,
                                    String caption) {
-        return isRemovedStatus(status)
+        String key = videoId + "|" + status + "|"
+                + (title == null ? 0 : title.hashCode()) + "|"
+                + (caption == null ? 0 : caption.hashCode());
+        Boolean cached = HIDE_CACHE.get(key);
+        if (cached != null) return cached;
+        boolean hide = isRemovedStatus(status)
                 || isHiddenReportedVideo(context, videoId)
                 || containsProhibitedText(title, caption);
+        if (HIDE_CACHE.size() > 6000) HIDE_CACHE.clear();
+        HIDE_CACHE.put(key, hide);
+        return hide;
     }
 }

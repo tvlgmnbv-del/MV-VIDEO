@@ -349,7 +349,19 @@ final class VideoStore {
         addHistory(context, video);
     }
 
+    // 0.47.48 (ANR): histórico fora da tela principal. Antes,
+    // cada vídeo exibido lia/reescrevia o JSON do histórico
+    // nas preferências na thread da interface.
+    private static final java.util.concurrent.ExecutorService
+            HISTORY_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
     static void addHistory(Context context, VideoItem video) {
+        final Context appContext = context.getApplicationContext();
+        HISTORY_EXECUTOR.execute(() -> addHistoryNow(appContext, video));
+    }
+
+    private static void addHistoryNow(Context context, VideoItem video) {
         List<VideoItem> all = history(context);
         for (int i = all.size() - 1; i >= 0; i--) {
             if (all.get(i).id.equals(video.id)) all.remove(i);

@@ -34,7 +34,10 @@ public class ChristmasBorderLightsView extends View {
             "Marco Lopes, desenvolvedor da Via Láxia  ✦  ";
     /** Uma volta completa ao redor da tela a cada tantos segundos. */
     private static final float LAP_SECONDS = 18f;
-    private static final long TICK_MS = 50;
+    // 0.47.48 (ANR): 8 quadros/s e redesenho só das faixas
+    // onde o trenó/nome estão. Antes invalidava a tela
+    // inteira 20x/s por cima do vídeo, sem parar, em dezembro.
+    private static final long TICK_MS = 120;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint goldPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -77,7 +80,18 @@ public class ChristmasBorderLightsView extends View {
             }
             bobPhase += dt * 6f;
             nameOffset += dp(1.6f) * (dt * 1000f / 60f);
-            invalidate();
+            // Só a faixa do nome dourado e a borda onde o trenó
+            // passa; o meio da tela (o vídeo) não redesenha.
+            int w = getWidth(), h = getHeight();
+            if (w > 0 && h > 0) {
+                int band = (int) dp(64);
+                invalidate(0, 0, w, band);
+                invalidate(0, h - band, w, h);
+                invalidate(0, 0, band, h);
+                invalidate(w - band, 0, w, h);
+            } else {
+                invalidate();
+            }
             postDelayed(this, TICK_MS);
         }
     };
