@@ -4035,6 +4035,8 @@ public class MainActivity extends Activity {
                             // vídeo da tela já toca — antes ela
                             // roubava a rede dele (tela preta no 3G).
                             preloadNextYoutubeVideos();
+                            preloadNextDirectVideo();
+                            prefetchQueueThumbnails();
                             watchYoutubeEnded(webView);
                             return;
                         }
@@ -4290,10 +4292,80 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 0.47.65 (Marco: previa pronta): miniaturas dos proximos
+    // da fila baixadas/decodificadas fora da tela principal,
+    // depois que o atual ja toca. So imagem leve em cache
+    // (memoria+disco), nunca os arquivos dos videos.
+    private void prefetchQueueThumbnails() {
+        if (!"home".equals(section)) return;
+        int count = isSlowNetwork() ? 2 : 8;
+        java.util.List<String> urls = new ArrayList<>();
+        for (int i = feedIndex + 1;
+                i < feedItems.size() && urls.size() < count; i++) {
+            VideoStore.VideoItem v = feedItems.get(i);
+            String url = v.thumbnailUrl != null
+                    && v.thumbnailUrl.startsWith("https://")
+                    ? v.thumbnailUrl : "";
+            if (url.isEmpty() && isYoutubeEmbed(v.uri)) {
+                String id = youtubeEmbedId(v.uri);
+                if (!id.isEmpty()) {
+                    url = "https://i.ytimg.com/vi/" + id
+                            + "/hqdefault.jpg";
+                }
+            }
+            if (!url.isEmpty()) urls.add(url);
+        }
+        if (urls.isEmpty()) return;
+        THUMB_EXECUTOR.execute(() -> {
+            for (String url : urls) {
+                try {
+                    synchronized (thumbCache) {
+                        if (thumbCache.containsKey(url)) continue;
+                    }
+                    java.io.File dir = new java.io.File(
+                            getCacheDir(), "thumbs");
+                    java.io.File file = new java.io.File(dir,
+                            Math.abs(url.hashCode()) + "_hd.jpg");
+                    Bitmap bitmap = null;
+                    if (file.isFile() && file.length() > 0) {
+                        bitmap = decodeSampledFile(
+                                file.getAbsolutePath(), 720);
+                    }
+                    if (bitmap == null) {
+                        bitmap = downloadSharpThumbnail(url,
+                                isSlowNetwork());
+                        if (bitmap != null
+                                && bitmap.getWidth() >= 640) {
+                            dir.mkdirs();
+                            java.io.FileOutputStream out =
+                                    new java.io.FileOutputStream(
+                                            file);
+                            bitmap.compress(
+                                    Bitmap.CompressFormat.JPEG,
+                                    92, out);
+                            out.close();
+                            pruneThumbDiskCache(dir);
+                        }
+                    }
+                    if (bitmap != null) {
+                        synchronized (thumbCache) {
+                            thumbCache.put(url, bitmap);
+                            trimThumbCacheLocked();
+                        }
+                    }
+                } catch (Exception ignored) { }
+            }
+        });
+    }
+
     private void preloadNextYoutubeVideos() {
+        preloadNextYoutubeVideos(false);
+    }
+
+    private void preloadNextYoutubeVideos(boolean currentIsDirect) {
         // 0.47.27: nada de pré-carregar competindo com o vídeo
         // da tela; no 3G, só o próximo e com respiro maior.
-        if (!currentYoutubePlaying) return;
+        if (!currentYoutubePlaying && !currentIsDirect) return;
         boolean slow = isSlowNetwork();
         // 0.47.64 (ANR concreto): no aparelho fraco ou 3G nao
         // nasce um segundo player YouTube completo atras do
@@ -4773,8 +4845,8 @@ public class MainActivity extends Activity {
     private void preloadNextDirectVideo() {
         try {
             if (preloadExoPlayer != null
-                    || currentExoPlayer == null
                     || isSlowNetwork()
+                    || isWeakDeviceForPreload()
                     || !"home".equals(section)) {
                 return;
             }
@@ -4844,6 +4916,8 @@ public class MainActivity extends Activity {
                     // Miniatura por cima até tocar de verdade.
                     hideFeedThumb();
                     preloadNextDirectVideo();
+                    preloadNextYoutubeVideos(true);
+                    prefetchQueueThumbnails();
                 }
 
                 @Override

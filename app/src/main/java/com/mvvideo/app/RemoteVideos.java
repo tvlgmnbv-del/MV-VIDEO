@@ -533,7 +533,31 @@ final class RemoteVideos {
     // toca na hora enquanto busca atrás. Cada busca nova ACUMULA
     // no compartimento (não substitui), então ele enche sozinho
     // com o uso e com a tarefa em segundo plano.
-    private static final int COMPARTMENT_MAX = 1000;
+    // 0.47.65 (Marco: todos prontos): compartimento guarda o
+    // catalogo inteiro tocavel (3.876) so de informacoes +
+    // miniaturas, sem baixar os arquivos dos videos. Parse e
+    // gravacao sempre fora da tela principal.
+    private static final int COMPARTMENT_MAX = 4000;
+
+    private static String canonicalVideoKey(String uri) {
+        if (uri == null) return "";
+        String clean = uri.trim().toLowerCase(java.util.Locale.ROOT);
+        String embed = "https://www.youtube.com/embed/";
+        if (clean.startsWith(embed)) {
+            String id = clean.substring(embed.length());
+            int cut = id.length();
+            for (char sep : new char[]{'?', '&', '#', '/'}) {
+                int i = id.indexOf(sep);
+                if (i >= 0 && i < cut) cut = i;
+            }
+            return "yt:" + id.substring(0, cut);
+        }
+        int q = clean.indexOf('?');
+        if (q >= 0) clean = clean.substring(0, q);
+        int hash = clean.indexOf('#');
+        if (hash >= 0) clean = clean.substring(0, hash);
+        return "uri:" + clean;
+    }
 
     private static java.io.File compartmentFile(Context context) {
         return new java.io.File(context.getFilesDir(),
@@ -549,12 +573,15 @@ final class RemoteVideos {
                 // os novos na frente, sem repetir.
                 java.util.LinkedHashMap<String, org.json.JSONObject> all =
                         new java.util.LinkedHashMap<>();
+                java.util.Set<String> keys = new java.util.HashSet<>();
                 for (VideoStore.VideoItem v : videos) {
+                    if (!keys.add(canonicalVideoKey(v.uri))) continue;
                     org.json.JSONObject o = compartmentJson(v);
                     if (o != null) all.put(v.id, o);
                 }
                 for (VideoStore.VideoItem v : loadFeedCache(context)) {
-                    if (!all.containsKey(v.id)) {
+                    if (!all.containsKey(v.id)
+                            && keys.add(canonicalVideoKey(v.uri))) {
                         org.json.JSONObject o = compartmentJson(v);
                         if (o != null) all.put(v.id, o);
                     }
@@ -634,7 +661,7 @@ final class RemoteVideos {
             dir.mkdirs();
             int done = 0;
             for (VideoStore.VideoItem v : videos) {
-                if (done >= 60) break;
+                if (done >= 120) break;
                 String thumbUrl = v.thumbnailUrl != null
                         && v.thumbnailUrl.startsWith("https://")
                         ? v.thumbnailUrl : "";
@@ -668,7 +695,10 @@ final class RemoteVideos {
                             new java.io.FileOutputStream(file);
                     byte[] buffer = new byte[8192];
                     int read;
+                    int total = 0;
                     while ((read = in.read(buffer)) > 0) {
+                        total += read;
+                        if (total > 512 * 1024) break;
                         out.write(buffer, 0, read);
                     }
                     out.close();
@@ -716,7 +746,13 @@ final class RemoteVideos {
                     if (o == null) continue;
                     String id = o.optString("id", "");
                     String uri = o.optString("uri", "");
-                    if (id.isEmpty() || !seen.add(id)) continue;
+                    if (id.isEmpty() || seen.contains(id)
+                            || seen.contains(
+                                    canonicalVideoKey(uri))) {
+                        continue;
+                    }
+                    seen.add(id);
+                    seen.add(canonicalVideoKey(uri));
                     if (!isPlayableFeedUri(uri)) continue;
                     VideoStore.VideoItem v = new VideoStore.VideoItem(
                             id, uri,
@@ -753,7 +789,13 @@ final class RemoteVideos {
         // curtir/descurtir e baixar normalmente. A busca no
         // Firebase corre atrás e mistura/atualiza.
         for (VideoStore.VideoItem v : loadEmbeddedCatalog(context)) {
-            if (seen.add(v.id)) result.add(v);
+            if (seen.contains(v.id)
+                    || seen.contains(canonicalVideoKey(v.uri))) {
+                continue;
+            }
+            seen.add(v.id);
+            seen.add(canonicalVideoKey(v.uri));
+            result.add(v);
         }
         return result;
     }
@@ -764,6 +806,7 @@ final class RemoteVideos {
             Context context) {
         if (embeddedCatalog != null) return embeddedCatalog;
         List<VideoStore.VideoItem> result = new ArrayList<>();
+        java.util.Set<String> embeddedKeys = new java.util.HashSet<>();
         try {
             java.io.InputStream in = context.getAssets()
                     .open("feed_catalog.json");
@@ -782,7 +825,11 @@ final class RemoteVideos {
                 if (o == null) continue;
                 String id = o.optString("id", "");
                 String uri = o.optString("uri", "");
-                if (id.isEmpty() || !isPlayableFeedUri(uri)) continue;
+                if (id.isEmpty() || !isPlayableFeedUri(uri)
+                        || !embeddedKeys.add(
+                                canonicalVideoKey(uri))) {
+                    continue;
+                }
                 VideoStore.VideoItem v = new VideoStore.VideoItem(
                         id, uri,
                         o.optString("title", "Vídeo"),
