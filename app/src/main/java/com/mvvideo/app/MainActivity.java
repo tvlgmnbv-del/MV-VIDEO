@@ -16550,7 +16550,7 @@ public class MainActivity extends Activity {
     // so o pedido de permissao vai ao Firebase/Apoio.
     private void showAccessBoard() {
         addTitle("Quadro de Acesso");
-        addText("Espaço fechado do Via Láxia. A senha ainda será gerada por Marco; por enquanto, peça permissão e aguarde a liberação dele.", "#D8D8E8", 16);
+        addText("Espaço fechado do Via Láxia. Digite o código de acesso e peça permissão; Marco libera quem ele autorizar.", "#D8D8E8", 16);
         String uid = AccountSync.currentUid();
         if (uid == null || uid.isEmpty() || !AccountSync.isSignedIn()) {
             addText("Entre na sua conta para pedir acesso.", "#FFD54F", 16);
@@ -16582,7 +16582,7 @@ public class MainActivity extends Activity {
     }
 
     private void showAccessBoardRequest(String uid) {
-        EditText code = input("Código: 4 números + 1 letra ou sinal", "");
+        EditText code = input("Código: 4 números + 2 letras", "");
         code.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         content.addView(code);
@@ -16594,8 +16594,8 @@ public class MainActivity extends Activity {
                 if (Character.isDigit(value.charAt(i))) digits++;
                 else other++;
             }
-            if (value.length() != 5 || digits != 4 || other != 1) {
-                Toast.makeText(this, "Digite 4 números e 1 letra ou sinal.",
+            if (value.length() != 6 || digits != 4 || other != 2) {
+                Toast.makeText(this, "Digite 4 números e 2 letras.",
                         Toast.LENGTH_LONG).show();
                 return;
             }
@@ -16607,10 +16607,10 @@ public class MainActivity extends Activity {
             req.put("userNumber", prefs.getLong("profile_member_number", 0L));
             req.put("userEmail", prefs.getString("profile_email", ""));
             req.put("status", "aguardando_liberacao");
-            req.put("codeFormat", "4_numeros_1_letra_ou_sinal");
+            req.put("codeFormat", "4_numeros_2_letras");
             try {
                 byte[] dig = java.security.MessageDigest.getInstance("SHA-256")
-                        .digest(value.toUpperCase(java.util.Locale.ROOT)
+                        .digest(value.toLowerCase(java.util.Locale.ROOT)
                                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 StringBuilder hex = new StringBuilder();
                 for (byte b : dig) hex.append(String.format("%02x", b));
