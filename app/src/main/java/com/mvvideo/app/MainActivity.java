@@ -9804,9 +9804,7 @@ public class MainActivity extends Activity {
                     "#FFFFFF", 13, true);
             pending.setShadowLayer(7, 0, 1, Color.BLACK);
             pending.setPadding(dp(8), dp(6), dp(8), dp(6));
-            frame.addView(pending, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+            card.addView(pending);
         }
         card.addView(text((video.draft ? "Rascunho: " : "▶ ") + displayTitle(video), "#FFFFFF", 20, true));
         if (video.caption != null && !video.caption.trim().isEmpty()) {
@@ -9960,9 +9958,7 @@ public class MainActivity extends Activity {
                     "#FFFFFF", 13, true);
             pending.setShadowLayer(7, 0, 1, Color.BLACK);
             pending.setPadding(dp(8), dp(6), dp(8), dp(6));
-            frame.addView(pending, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+            row.addView(pending);
         }
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
