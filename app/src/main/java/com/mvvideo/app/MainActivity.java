@@ -1193,6 +1193,10 @@ public class MainActivity extends Activity {
         else if ("earn_money".equals(next)) showPreparedProfilePage("Ganhar dinheiro", "Área preparada para criadores acompanharem regras de monetização quando o servidor e os pagamentos oficiais estiverem ligados.\n\nNeste teste local não há dinheiro real, moeda, empréstimo, aposta nem promessa de ganho.");
         else if ("creator".equals(next)) showCreatorStats();
         else if ("gifts".equals(next)) showGifts();
+        else if ("pix_payment".equals(next)) {
+            if (pixOrderId != null) showPixPayment(pixOrderId, pixOrderDiamonds, pixOrderKey, pixOrderName, pixOrderCity);
+            else showGifts();
+        }
         else if ("boost".equals(next)) showBoost();
         else if ("mv_shop".equals(next)) showVirtualStore();
         else if ("mv_credit".equals(next)) showPreparedProfilePage("Crédito shopping", "Área preparada para benefícios e créditos do Via Láxia quando houver regras oficiais.\n\nNão é dinheiro real neste teste: sem empréstimo, sem moeda, sem aposta e sem promessa de ganho.");
@@ -9148,6 +9152,8 @@ public class MainActivity extends Activity {
 
     private void showGiftShop(final String myUid, final String tab) {
         content.removeAllViews();
+        contentScroll.scrollTo(0, 0);
+        contentScroll.post(() -> contentScroll.scrollTo(0, 0));
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(Color.BLACK);
@@ -9407,6 +9413,8 @@ public class MainActivity extends Activity {
     private int pixSelectedDiamonds = 10;
     private android.os.CountDownTimer pixCountdown;
     private ListenerRegistration pixOrderListener;
+    private String pixOrderId; private int pixOrderDiamonds;
+    private String pixOrderKey; private String pixOrderName; private String pixOrderCity;
 
     private void addPixDiamondPacks(final String myUid) {
         // 0.47.47: tela branca "Recarregar diamantes" (amostra das
@@ -9492,7 +9500,9 @@ public class MainActivity extends Activity {
                 PixDiamonds.createOrder(myUid, memberNumber, userName,
                         diamonds, new PixDiamonds.OrderCallback() {
                     @Override public void onCreated(String orderId) {
-                        showPixPayment(orderId, diamonds, pixKey, name, city);
+                        pixOrderId = orderId; pixOrderDiamonds = diamonds;
+                        pixOrderKey = pixKey; pixOrderName = name; pixOrderCity = city;
+                        show("pix_payment");
                     }
                     @Override public void onError(String message) {
                         Toast.makeText(MainActivity.this, message,
@@ -9509,6 +9519,11 @@ public class MainActivity extends Activity {
 
     private void showPixPayment(final String orderId, final int diamonds,
                                 String pixKey, String name, String city) {
+      try {
+        section = "pix_payment";
+        contentScroll.setBackgroundColor(Color.WHITE);
+        contentScroll.setVisibility(View.VISIBLE);
+        feedContainer.setVisibility(View.GONE);
         final int amount = PixDiamonds.amountReais(diamonds);
         final String payload = PixDiamonds.payload(
                 pixKey, name, city, amount, orderId);
@@ -9522,8 +9537,17 @@ public class MainActivity extends Activity {
                 + "Você tem 4 minutos depois de copiar.",
                 "#333333", 16, false));
         ImageView qr = new ImageView(this);
-        Bitmap qrBitmap = PixDiamonds.qrBitmap(payload, dp(280));
-        if (qrBitmap != null) qr.setImageBitmap(qrBitmap);
+        qr.setBackgroundColor(Color.WHITE);
+        qr.setContentDescription("QR Code Pix — gerando…");
+        // QR fora da thread principal: gerar o bitmap não pode
+        // travar nem deixar a tela preta em aparelho fraco.
+        new Thread(() -> {
+            Bitmap qrBitmap = PixDiamonds.qrBitmap(payload, dp(280));
+            runOnUiThread(() -> {
+                if (qrBitmap != null) qr.setImageBitmap(qrBitmap);
+                else qr.setContentDescription("Use o código Pix abaixo");
+            });
+        }).start();
         LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(
                 dp(280), dp(280));
         qp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -9550,6 +9574,8 @@ public class MainActivity extends Activity {
         Button copy = button("Copiar código Pix", true);
         card.addView(copy);
         content.addView(card);
+        contentScroll.scrollTo(0, 0);
+        contentScroll.post(() -> contentScroll.scrollTo(0, 0));
 
         final boolean[] copied = {false};
         View.OnClickListener copyAction = v -> {
@@ -9602,6 +9628,13 @@ public class MainActivity extends Activity {
                                 + " 💎 na sua conta!", Toast.LENGTH_LONG).show();
                     }
                 });
+    }
+
+      } catch (Exception e) {
+        Toast.makeText(this, "Não consegui abrir o pagamento Pix. "
+                + "Tente de novo.", Toast.LENGTH_LONG).show();
+        show("gifts");
+      }
     }
 
     // Pacotes do Google Play: preço oficial vem da Play Store; se a lista
@@ -10345,7 +10378,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isLightSection(String value) {
-        return "profile_menu".equals(value) || "history".equals(value) || "offline".equals(value)
+        return "gifts".equals(value) || "pix_payment".equals(value) || "profile_menu".equals(value) || "history".equals(value) || "offline".equals(value)
                 || "qr".equals(value) || "earn_money".equals(value) || "creator".equals(value)
                 || "boost".equals(value) || "mv_shop".equals(value) || "mv_credit".equals(value)
                 || "request_publications".equals(value) || "favorite_materials".equals(value)
