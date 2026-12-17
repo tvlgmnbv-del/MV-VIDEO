@@ -307,14 +307,11 @@ public class MainActivity extends Activity {
         while (recentFeedAuthors.size() > FeedOrder.AUTHOR_GAP) {
             recentFeedAuthors.remove(0);
         }
-        try {
-            org.json.JSONArray array = new org.json.JSONArray();
-            for (String author : recentFeedAuthors) array.put(author);
-            VideoStore.prefs(this).edit()
-                    .putString("feed_recent_authors_v1",
-                            array.toString())
-                    .apply();
-        } catch (Exception ignored) { }
+        // 0.47.60 (ANR): nada de gravar preferencias a cada
+        // video. Cada apply() reescrevia o arquivo inteiro de
+        // preferencias (com a lista gigante de vistos) e a fila
+        // de escrita travava a tela principal. A janela fica em
+        // memoria e e gravada junto com os vistos, em lote.
     }
 
     // Janela que a próxima página tem que respeitar: autores do
@@ -368,6 +365,7 @@ public class MainActivity extends Activity {
     }
 
     private void trimSeenFeedIds() {
+        if (seenFeedIds.size() <= SEEN_FEED_MAX) return;
         java.util.Set<String> inFeed = new HashSet<>();
         for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
         java.util.Iterator<String> it = seenFeedIds.iterator();
@@ -381,11 +379,33 @@ public class MainActivity extends Activity {
         lastSeenSavedAt = System.currentTimeMillis();
         try {
             trimSeenFeedIds();
-            org.json.JSONArray array = new org.json.JSONArray();
-            for (String id : seenFeedIds) array.put(id);
-            VideoStore.prefs(this).edit()
-                    .putString("feed_seen_ids_v2", array.toString())
-                    .apply();
+            // 0.47.60 (ANR): serializar milhares de ids fora da
+            // tela principal; so a gravacao final volta para as
+            // preferencias. Autores recentes vao no mesmo lote.
+            final java.util.List<String> ids =
+                    new ArrayList<>(seenFeedIds);
+            final java.util.List<String> authors =
+                    new ArrayList<>(recentFeedAuthors);
+            final android.content.Context appContext =
+                    getApplicationContext();
+            new Thread(() -> {
+                try {
+                    org.json.JSONArray array =
+                            new org.json.JSONArray();
+                    for (String id : ids) array.put(id);
+                    org.json.JSONArray authorArray =
+                            new org.json.JSONArray();
+                    for (String author : authors) {
+                        authorArray.put(author);
+                    }
+                    VideoStore.prefs(appContext).edit()
+                            .putString("feed_seen_ids_v2",
+                                    array.toString())
+                            .putString("feed_recent_authors_v1",
+                                    authorArray.toString())
+                            .apply();
+                } catch (Exception ignored) { }
+            }).start();
         } catch (Exception ignored) { }
     }
 
@@ -398,7 +418,7 @@ public class MainActivity extends Activity {
         seenFeedIds.remove(videoId);
         seenFeedIds.add(videoId);
         trimSeenFeedIds();
-        if (System.currentTimeMillis() - lastSeenSavedAt > 5000L) {
+        if (System.currentTimeMillis() - lastSeenSavedAt > 15000L) {
             savePersistentSeen();
         }
     }
@@ -481,10 +501,10 @@ public class MainActivity extends Activity {
     // troca ser instantânea. Um vídeo toca por vez: os pré-carregados
     // ficam pausados, sem som, e o pool nunca passa de 5 WebViews
     // para não travar o aparelho nem gastar dados à toa.
-    // 0.47.48 (ANR): pool enxuto — a da tela + próximo + anterior.
+    // 0.47.60 (ANR): pool minimo — a da tela + proximo.
     // Cinco WebViews do YouTube vivas saturavam CPU/GPU/memória
     // de aparelho fraco e a tela principal parava de responder.
-    private static final int YOUTUBE_POOL_MAX = 3;
+    private static final int YOUTUBE_POOL_MAX = 2;
     private final java.util.LinkedHashMap<String, WebView> youtubePool =
             new java.util.LinkedHashMap<>();
     private String currentYoutubeId = "";
@@ -515,6 +535,12 @@ public class MainActivity extends Activity {
             new HashSet<>();
     private static final java.util.Map<String, Bitmap> thumbCache =
             new java.util.LinkedHashMap<>();
+    // 0.47.60 (ANR): no maximo 2 miniaturas baixando/decodificando
+    // ao mesmo tempo. Antes cada deslize criava uma thread nova
+    // sem limite, disputando CPU/memoria com o video da tela.
+    private static final java.util.concurrent.ExecutorService
+            THUMB_EXECUTOR =
+            java.util.concurrent.Executors.newFixedThreadPool(2);
     // 0.47.57 (anti-travamento): teto também no disco — miniatura
     // guardada sem limite enchia o aparelho (milhares de vídeos) e
     // faltava espaço até para atualizar. Roda em segundo plano, no
@@ -871,9 +897,9 @@ public class MainActivity extends Activity {
                     }
                     paint.setShader(null);
                     if (getVisibility() == View.VISIBLE) {
-                        // 10 quadros/s bastam para o letreiro e
+                        // 0.47.60 (ANR): letreiro a ~1,4 quadro/s;
                         // não disputam a tela com o vídeo.
-                        postInvalidateDelayed(400);
+                        postInvalidateDelayed(700);
                     }
                 }
             };
@@ -3116,7 +3142,7 @@ public class MainActivity extends Activity {
     }
 
     private List<VideoStore.VideoItem> buildAllFeedItems() {
-        return filterFeedItems(buildCatalogForFeed());
+        return filterFeedItems(buildCatalogForFeed(), true);
     }
 
     private List<VideoStore.VideoItem> buildFeedItems() {
@@ -3137,7 +3163,10 @@ public class MainActivity extends Activity {
         if (cached != null) return cached;
         boolean hide = ModerationStore.shouldHideVideo(this, video.id,
                 video.status, video.title, video.caption);
-        if (hideDecisionCache.size() > 4000) hideDecisionCache.clear();
+        if (hideDecisionCache.size() > 12000) {
+            hideDecisionCache.remove(
+                    hideDecisionCache.keySet().iterator().next());
+        }
         hideDecisionCache.put(video.id, hide);
         return hide;
     }
@@ -3147,14 +3176,16 @@ public class MainActivity extends Activity {
         Boolean cached = blockedOwnerCache.get(key);
         if (cached != null) return cached;
         boolean blocked = VideoStore.isBlocked(this, ownerName);
-        if (blockedOwnerCache.size() > 4000) {
-            blockedOwnerCache.clear();
+        if (blockedOwnerCache.size() > 12000) {
+            blockedOwnerCache.remove(
+                    blockedOwnerCache.keySet().iterator().next());
         }
         blockedOwnerCache.put(key, blocked);
         return blocked;
     }
 
-    private List<VideoStore.VideoItem> filterFeedItems(List<VideoStore.VideoItem> all) {
+    private List<VideoStore.VideoItem> filterFeedItems(
+            List<VideoStore.VideoItem> all, boolean interleave) {
         List<VideoStore.VideoItem> filtered = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         String query = searchQuery.toLowerCase(Locale.ROOT);
@@ -3195,7 +3226,11 @@ public class MainActivity extends Activity {
             }
             filtered.add(video);
         }
-        return interleaveFeedByAuthor(filtered);
+        // 0.47.60 (ANR): no feed principal quem mistura e o
+        // FeedOrder; intercalar aqui tambem agrupava/embaralhava
+        // os 3.876 videos uma segunda vez na tela principal.
+        return interleave ? interleaveFeedByAuthor(filtered)
+                : filtered;
     }
 
     // Feed variado: intercala por autor (um vídeo da conta oficial,
@@ -3286,7 +3321,7 @@ public class MainActivity extends Activity {
             if (searchQuery.isEmpty()) {
                 Collections.shuffle(catalog, new Random());
             }
-            filtered = filterFeedItems(catalog);
+            filtered = filterFeedItems(catalog, false);
         }
         feedTotal = filtered.size();
         boolean mainFeed = !showingSearchResults
@@ -4002,8 +4037,10 @@ public class MainActivity extends Activity {
         // 0.47.48 (ANR): só próximo (e anterior em rede boa).
         // Pré-carregar 4 players de uma vez era a maior fonte
         // de saturação depois que o vídeo da tela começava.
-        int[] order = slow ? new int[]{feedIndex + 1}
-                : new int[]{feedIndex + 1, feedIndex - 1};
+        // 0.47.60 (ANR): so o proximo. Anterior + proximo eram
+        // dois players YouTube completos carregando atras do
+        // video da tela no aparelho fraco.
+        int[] order = new int[]{feedIndex + 1};
         int slot = 0;
         for (int i : order) {
             if (slot >= YOUTUBE_POOL_MAX - 1) break;
@@ -4034,7 +4071,7 @@ public class MainActivity extends Activity {
                 WebView preloaded = createYoutubeWebView();
                 loadYoutubePlayer(preloaded, preloadId, false);
                 youtubePool.put(preloadId, preloaded);
-            }, (slow ? 1200L : 700L) + slot * 900L);
+            }, (slow ? 2500L : 1800L) + slot * 900L);
             slot++;
         }
     }
@@ -4084,7 +4121,7 @@ public class MainActivity extends Activity {
     // grade oficial: um player por vez, com respiro (sem ANR e
     // sem roubar a rede das miniaturas). No 3G, só o primeiro.
     private void preloadOfficialVideos(int from) {
-        int count = isSlowNetwork() ? 1 : 2;
+        int count = 1;
         int slot = 0;
         for (int i = from; i < officialVideos.size()
                 && slot < count; i++) {
@@ -4135,8 +4172,10 @@ public class MainActivity extends Activity {
             setSharpBitmap(thumb, cached);
             return thumb;
         }
-        new Thread(() -> {
+        thumb.setTag(thumbUrl);
+        THUMB_EXECUTOR.execute(() -> {
             try {
+                if (thumb.getParent() == null) return;
                 // 0.47.17: miniatura guardada no aparelho — ao abrir
                 // de novo ela aparece na hora, sem baixar de novo.
                 // 0.47.26 (nitidez): nome novo "_hd" para não reusar
@@ -4146,8 +4185,8 @@ public class MainActivity extends Activity {
                         Math.abs(thumbUrl.hashCode()) + "_hd.jpg");
                 Bitmap bitmap = null;
                 if (thumbFile.isFile() && thumbFile.length() > 0) {
-                    bitmap = android.graphics.BitmapFactory
-                            .decodeFile(thumbFile.getAbsolutePath());
+                    bitmap = decodeSampledFile(
+                            thumbFile.getAbsolutePath(), 720);
                 }
                 if (bitmap == null) {
                     // 0.47.26 (nitidez): baixa a miniatura na maior
@@ -4175,10 +4214,14 @@ public class MainActivity extends Activity {
                     trimThumbCacheLocked();
                 }
                 final Bitmap shown = bitmap;
-                runOnUiThread(() -> setSharpBitmap(thumb, shown));
+                runOnUiThread(() -> {
+                    if (thumb.getParent() != null) {
+                        setSharpBitmap(thumb, shown);
+                    }
+                });
             } catch (Exception ignored) {
             }
-        }).start();
+        });
         return thumb;
     }
 
@@ -4221,6 +4264,51 @@ public class MainActivity extends Activity {
         return downloadBitmap(thumbUrl);
     }
 
+    // 0.47.60 (ANR): miniatura decodificada no tamanho da tela
+    // (max. 720px de largura), nao em 1280px cheio na memoria.
+    private static Bitmap decodeSampledBytes(byte[] data,
+                                             int maxWidth) {
+        try {
+            android.graphics.BitmapFactory.Options bounds =
+                    new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(
+                    data, 0, data.length, bounds);
+            android.graphics.BitmapFactory.Options options =
+                    new android.graphics.BitmapFactory.Options();
+            int sample = 1;
+            while (bounds.outWidth / sample > maxWidth) {
+                sample *= 2;
+            }
+            options.inSampleSize = sample;
+            return android.graphics.BitmapFactory.decodeByteArray(
+                    data, 0, data.length, options);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap decodeSampledFile(String path,
+                                            int maxWidth) {
+        try {
+            android.graphics.BitmapFactory.Options bounds =
+                    new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(path, bounds);
+            android.graphics.BitmapFactory.Options options =
+                    new android.graphics.BitmapFactory.Options();
+            int sample = 1;
+            while (bounds.outWidth / sample > maxWidth) {
+                sample *= 2;
+            }
+            options.inSampleSize = sample;
+            return android.graphics.BitmapFactory.decodeFile(
+                    path, options);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private static Bitmap downloadBitmap(String url) {
         java.net.HttpURLConnection conn = null;
         try {
@@ -4229,8 +4317,16 @@ public class MainActivity extends Activity {
             conn.setConnectTimeout(2500);
             conn.setReadTimeout(3000);
             if (conn.getResponseCode() != 200) return null;
-            return android.graphics.BitmapFactory.decodeStream(
-                    conn.getInputStream());
+            java.io.ByteArrayOutputStream bytes =
+                    new java.io.ByteArrayOutputStream();
+            java.io.InputStream in = conn.getInputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                bytes.write(buffer, 0, read);
+            }
+            in.close();
+            return decodeSampledBytes(bytes.toByteArray(), 720);
         } catch (Exception ignored) {
             return null;
         } finally {

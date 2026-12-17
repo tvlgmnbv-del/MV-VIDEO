@@ -2,10 +2,7 @@ package com.mvvideo.app;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
 
 /**
@@ -49,30 +46,14 @@ final class FeedOrder {
         if (candidates == null || candidates.isEmpty() || limit <= 0) {
             return result;
         }
-        // Fila por autor: dentro do autor, ordem embaralhada (quem
-        // chama já embaralha o catálogo; embaralhar de novo aqui
-        // garante mistura mesmo vindo de lista ordenada).
-        Map<String, List<T>> byAuthor = new LinkedHashMap<>();
-        for (T item : candidates) {
-            String key = authorKey.of(item);
-            if (key == null) key = "";
-            List<T> queue = byAuthor.get(key);
-            if (queue == null) {
-                queue = new ArrayList<>();
-                byAuthor.put(key, queue);
-            }
-            queue.add(item);
-        }
-        List<String> authors = new ArrayList<>(byAuthor.keySet());
-        Map<String, Integer> nextIndex = new HashMap<>();
-        for (String author : authors) {
-            Collections.shuffle(byAuthor.get(author), random);
-            nextIndex.put(author, 0);
-        }
-        Collections.shuffle(authors, random);
-
-        // Janela deslizante dos últimos autores (exibidos + os que
-        // forem entrando nesta página), mais recente no fim.
+        // 0.47.60 (ANR): quem chama ja embaralha o catalogo. Antes
+        // esta classe agrupava os milhares de candidatos por autor
+        // (uma lista por autor), embaralhava cada lista e todos os
+        // autores, so para entregar uma pagina de 30 — na tela
+        // principal, com o video tocando. Agora varre a lista ja
+        // embaralhada e para assim que a pagina enche, respeitando
+        // a janela de 10 autores. So relaxa a janela (10 -> 5 -> 0)
+        // se nao houver autores suficientes para encher a pagina.
         List<String> window = new ArrayList<>();
         if (initialWindow != null) {
             for (String author : initialWindow) {
@@ -82,33 +63,24 @@ final class FeedOrder {
             }
         }
         trimWindow(window);
-
-        int cursor = authors.isEmpty() ? 0
-                : random.nextInt(authors.size());
-        while (result.size() < limit) {
-            String chosen = null;
-            // Janela cheia primeiro; só relaxa (10 -> 9 -> ... -> 0)
-            // quando nenhum autor restante cabe fora da janela.
-            for (int gap = AUTHOR_GAP; gap >= 0 && chosen == null; gap--) {
-                for (int i = 0; i < authors.size(); i++) {
-                    String author = authors.get(
-                            (cursor + i) % authors.size());
-                    if (nextIndex.get(author)
-                            >= byAuthor.get(author).size()) {
-                        continue;
-                    }
-                    if (inLast(window, author, gap)) continue;
-                    chosen = author;
-                    cursor = (cursor + i + 1) % authors.size();
-                    break;
+        java.util.Set<T> picked = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<>());
+        int[] gaps = {AUTHOR_GAP, 5, 0};
+        for (int gap : gaps) {
+            for (T item : candidates) {
+                if (result.size() >= limit) break;
+                if (picked.contains(item)) continue;
+                String author = authorKey.of(item);
+                if (author == null || author.isEmpty()) {
+                    author = "item:" + System.identityHashCode(item);
                 }
+                if (inLast(window, author, gap)) continue;
+                picked.add(item);
+                result.add(item);
+                window.add(author);
+                trimWindow(window);
             }
-            if (chosen == null) break; // acabaram os candidatos
-            int at = nextIndex.get(chosen);
-            result.add(byAuthor.get(chosen).get(at));
-            nextIndex.put(chosen, at + 1);
-            window.add(chosen);
-            trimWindow(window);
+            if (result.size() >= limit) break;
         }
         return result;
     }

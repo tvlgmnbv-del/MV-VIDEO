@@ -34,10 +34,10 @@ public class ChristmasBorderLightsView extends View {
             "Marco Lopes, desenvolvedor da Via Láxia  ✦  ";
     /** Uma volta completa ao redor da tela a cada tantos segundos. */
     private static final float LAP_SECONDS = 18f;
-    // 0.47.48 (ANR): 8 quadros/s e redesenho só das faixas
+    // 0.47.60 (ANR): ~3 quadros/s e redesenho só das faixas
     // onde o trenó/nome estão. Antes invalidava a tela
     // inteira 20x/s por cima do vídeo, sem parar, em dezembro.
-    private static final long TICK_MS = 120;
+    private static final long TICK_MS = 300;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint goldPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -84,7 +84,7 @@ public class ChristmasBorderLightsView extends View {
             // passa; o meio da tela (o vídeo) não redesenha.
             int w = getWidth(), h = getHeight();
             if (w > 0 && h > 0) {
-                int band = (int) dp(64);
+                int band = (int) dp(56);
                 invalidate(0, 0, w, band);
                 invalidate(0, h - band, w, h);
                 invalidate(0, 0, band, h);
@@ -425,17 +425,22 @@ public class ChristmasBorderLightsView extends View {
     }
 
     /** Nome dourado passando no topo, perto da câmera, sem parar. */
+    private float goldNameWidth = 0f;
+
     private void drawGoldName(Canvas canvas, int width) {
-        goldPaint.setTextSize(dp(15));
-        float textWidth = goldPaint.measureText(GOLD_NAME);
+        // 0.47.60 (ANR): largura medida uma vez e sem camada de
+        // sombra (shadowLayer redesenhava o texto borrado a cada
+        // quadro por cima do video). O dourado continua o mesmo.
+        if (goldNameWidth <= 0f) {
+            goldPaint.setTextSize(dp(15));
+            goldNameWidth = goldPaint.measureText(GOLD_NAME);
+        }
+        float textWidth = goldNameWidth;
         if (textWidth <= 0) return;
         float y = dp(26);
         float start = -(nameOffset % textWidth);
-        // Brilho dourado atrás das letras.
-        goldPaint.setShadowLayer(dp(6), 0, 0, 0xFFFFAA00);
         for (float x = start; x < width; x += textWidth) {
             canvas.drawText(GOLD_NAME, x, y, goldPaint);
         }
-        goldPaint.clearShadowLayer();
     }
 }
