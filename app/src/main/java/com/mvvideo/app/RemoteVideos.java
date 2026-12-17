@@ -37,54 +37,8 @@ final class RemoteVideos {
 
     private RemoteVideos() {}
 
-    // 0.47.65 (ANR perfil): video pendente ja sincronizado nao
-    // pode ser registrado de novo a cada 45 s. O set() renovava
-    // createdAt/status no Firebase, a liberacao era recusada e
-    // o ciclo repetia MediaMetadataRetriever + escrita sincrona
-    // de preferencias na tela principal para sempre.
-    private static final java.util.Set<String> REGISTER_IN_FLIGHT =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-    private static final java.util.Map<String, Long> REGISTER_LAST_TRY =
-            java.util.Collections.synchronizedMap(new java.util.HashMap<>());
-    private static final java.util.concurrent.ExecutorService REGISTER_EXECUTOR =
-            java.util.concurrent.Executors.newSingleThreadExecutor();
-
     /** Registra os metadados do vídeo publicado, se ainda não existirem. */
     static void registerPublished(Context context, VideoStore.VideoItem item,
-                                  RegisterCallback callback) {
-        if (item == null || item.draft) {
-            registerPublishedNow(context, item, callback);
-            return;
-        }
-        long now = System.currentTimeMillis();
-        Long last = REGISTER_LAST_TRY.get(item.id);
-        if (!REGISTER_IN_FLIGHT.add(item.id)
-                || (last != null && now - last < 600_000L)) {
-            callback.onPending("Publicacao ja esta sendo sincronizada.");
-            return;
-        }
-        REGISTER_LAST_TRY.put(item.id, now);
-        Context appContext = context.getApplicationContext();
-        REGISTER_EXECUTOR.execute(() -> {
-            try {
-                registerPublishedNow(appContext, item, new RegisterCallback() {
-                    @Override public void onRegistered(String message) {
-                        REGISTER_IN_FLIGHT.remove(item.id);
-                        callback.onRegistered(message);
-                    }
-                    @Override public void onPending(String message) {
-                        REGISTER_IN_FLIGHT.remove(item.id);
-                        callback.onPending(message);
-                    }
-                });
-            } catch (Exception e) {
-                REGISTER_IN_FLIGHT.remove(item.id);
-                callback.onPending("Publicacao guardada neste aparelho.");
-            }
-        });
-    }
-
-    private static void registerPublishedNow(Context context, VideoStore.VideoItem item,
                                   RegisterCallback callback) {
         if (item == null || item.draft) {
             callback.onPending("Rascunho fica só neste aparelho.");
@@ -191,12 +145,6 @@ final class RemoteVideos {
         for (VideoStore.VideoItem item : VideoStore.loadForAccount(context, AccountSync.currentUid(), false)) {
             if (!item.own || item.draft) continue;
             if (!"pending_review".equals(item.status)) continue;
-            if ("synced".equals(item.syncState)) {
-                // Ja registrado: so tenta liberar, sem set() novo
-                // renovando createdAt e sem retriever/commit.
-                releaseIfDue(context, item);
-                continue;
-            }
             registerPublished(context, item, new RegisterCallback() {
                 @Override public void onRegistered(String message) {
                     releaseIfDue(context, item);
@@ -226,8 +174,8 @@ final class RemoteVideos {
         update.put("updatedAt", com.google.firebase.firestore.FieldValue.serverTimestamp());
         FirebaseBackend.videoDocument(item.id).update(update)
                 .addOnSuccessListener(ignored -> {
-                    VideoStore.updateStatusAndSync(
-                            context, item.id, "approved", "synced");
+                    VideoStore.updateStatus(context, item.id, "approved");
+                    VideoStore.updateSyncState(context, item.id, "synced");
                 })
                 .addOnFailureListener(error -> {
                     // Regra nova ainda não publicada ou bloqueio no servidor:
@@ -533,31 +481,7 @@ final class RemoteVideos {
     // toca na hora enquanto busca atrás. Cada busca nova ACUMULA
     // no compartimento (não substitui), então ele enche sozinho
     // com o uso e com a tarefa em segundo plano.
-    // 0.47.65 (Marco: todos prontos): compartimento guarda o
-    // catalogo inteiro tocavel (3.876) so de informacoes +
-    // miniaturas, sem baixar os arquivos dos videos. Parse e
-    // gravacao sempre fora da tela principal.
-    private static final int COMPARTMENT_MAX = 4000;
-
-    private static String canonicalVideoKey(String uri) {
-        if (uri == null) return "";
-        String clean = uri.trim().toLowerCase(java.util.Locale.ROOT);
-        String embed = "https://www.youtube.com/embed/";
-        if (clean.startsWith(embed)) {
-            String id = clean.substring(embed.length());
-            int cut = id.length();
-            for (char sep : new char[]{'?', '&', '#', '/'}) {
-                int i = id.indexOf(sep);
-                if (i >= 0 && i < cut) cut = i;
-            }
-            return "yt:" + id.substring(0, cut);
-        }
-        int q = clean.indexOf('?');
-        if (q >= 0) clean = clean.substring(0, q);
-        int hash = clean.indexOf('#');
-        if (hash >= 0) clean = clean.substring(0, hash);
-        return "uri:" + clean;
-    }
+    private static final int COMPARTMENT_MAX = 1000;
 
     private static java.io.File compartmentFile(Context context) {
         return new java.io.File(context.getFilesDir(),
@@ -573,15 +497,12 @@ final class RemoteVideos {
                 // os novos na frente, sem repetir.
                 java.util.LinkedHashMap<String, org.json.JSONObject> all =
                         new java.util.LinkedHashMap<>();
-                java.util.Set<String> keys = new java.util.HashSet<>();
                 for (VideoStore.VideoItem v : videos) {
-                    if (!keys.add(canonicalVideoKey(v.uri))) continue;
                     org.json.JSONObject o = compartmentJson(v);
                     if (o != null) all.put(v.id, o);
                 }
                 for (VideoStore.VideoItem v : loadFeedCache(context)) {
-                    if (!all.containsKey(v.id)
-                            && keys.add(canonicalVideoKey(v.uri))) {
+                    if (!all.containsKey(v.id)) {
                         org.json.JSONObject o = compartmentJson(v);
                         if (o != null) all.put(v.id, o);
                     }
@@ -661,7 +582,7 @@ final class RemoteVideos {
             dir.mkdirs();
             int done = 0;
             for (VideoStore.VideoItem v : videos) {
-                if (done >= 120) break;
+                if (done >= 60) break;
                 String thumbUrl = v.thumbnailUrl != null
                         && v.thumbnailUrl.startsWith("https://")
                         ? v.thumbnailUrl : "";
@@ -695,10 +616,7 @@ final class RemoteVideos {
                             new java.io.FileOutputStream(file);
                     byte[] buffer = new byte[8192];
                     int read;
-                    int total = 0;
                     while ((read = in.read(buffer)) > 0) {
-                        total += read;
-                        if (total > 512 * 1024) break;
                         out.write(buffer, 0, read);
                     }
                     out.close();
@@ -746,13 +664,7 @@ final class RemoteVideos {
                     if (o == null) continue;
                     String id = o.optString("id", "");
                     String uri = o.optString("uri", "");
-                    if (id.isEmpty() || seen.contains(id)
-                            || seen.contains(
-                                    canonicalVideoKey(uri))) {
-                        continue;
-                    }
-                    seen.add(id);
-                    seen.add(canonicalVideoKey(uri));
+                    if (id.isEmpty() || !seen.add(id)) continue;
                     if (!isPlayableFeedUri(uri)) continue;
                     VideoStore.VideoItem v = new VideoStore.VideoItem(
                             id, uri,
@@ -789,13 +701,7 @@ final class RemoteVideos {
         // curtir/descurtir e baixar normalmente. A busca no
         // Firebase corre atrás e mistura/atualiza.
         for (VideoStore.VideoItem v : loadEmbeddedCatalog(context)) {
-            if (seen.contains(v.id)
-                    || seen.contains(canonicalVideoKey(v.uri))) {
-                continue;
-            }
-            seen.add(v.id);
-            seen.add(canonicalVideoKey(v.uri));
-            result.add(v);
+            if (seen.add(v.id)) result.add(v);
         }
         return result;
     }
@@ -806,7 +712,6 @@ final class RemoteVideos {
             Context context) {
         if (embeddedCatalog != null) return embeddedCatalog;
         List<VideoStore.VideoItem> result = new ArrayList<>();
-        java.util.Set<String> embeddedKeys = new java.util.HashSet<>();
         try {
             java.io.InputStream in = context.getAssets()
                     .open("feed_catalog.json");
@@ -825,11 +730,7 @@ final class RemoteVideos {
                 if (o == null) continue;
                 String id = o.optString("id", "");
                 String uri = o.optString("uri", "");
-                if (id.isEmpty() || !isPlayableFeedUri(uri)
-                        || !embeddedKeys.add(
-                                canonicalVideoKey(uri))) {
-                    continue;
-                }
+                if (id.isEmpty() || !isPlayableFeedUri(uri)) continue;
                 VideoStore.VideoItem v = new VideoStore.VideoItem(
                         id, uri,
                         o.optString("title", "Vídeo"),
@@ -854,7 +755,7 @@ final class RemoteVideos {
                 result.add(v);
             }
         } catch (Exception ignored) { }
-        if (!result.isEmpty()) embeddedCatalog = result;
+        embeddedCatalog = result;
         return result;
     }
 

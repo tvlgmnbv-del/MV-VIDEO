@@ -140,13 +140,10 @@ public class MainActivity extends Activity {
     // visível na tela do usuário.
     private static final int REQ_SUPPORT_CAMERA = 54;
     private static final int REQ_SUPPORT_MIC = 55;
-    private static final int REQ_SUPPORT_PHOTO_CAMERA = 56;
-    private static final int REQ_SUPPORT_GALLERY = 57;
     private TextView supportStatusView;
     private TextView supportMicButton;
     private boolean supportDeletingConversation = false;
     private String supportPhotoPendingUid = "";
-    private String supportGalleryPendingUid = "";
     private String supportPhotoUid = "";
     private boolean supportPhotoFrontCamera = true;
     private boolean supportPhotoSending = false;
@@ -270,43 +267,6 @@ public class MainActivity extends Activity {
     // que a memória persistente seja liberada por esgotamento.
     private final java.util.LinkedHashSet<String> sessionSeenFeedIds =
             new java.util.LinkedHashSet<>();
-    // 0.47.65 (Marco: repetindo): o mesmo video pode existir com
-    // ids diferentes (catalogo embutido x Firebase). A chave
-    // canonica e o video tocavel (id do embed ou URI limpa), e
-    // vale para fila, sessao e memoria persistente.
-    private final java.util.LinkedHashSet<String> sessionSeenFeedKeys =
-            new java.util.LinkedHashSet<>();
-
-    private String feedVideoKey(VideoStore.VideoItem video) {
-        if (video == null) return "";
-        String uri = video.uri == null ? "" : video.uri.trim();
-        if (isYoutubeEmbed(uri)) {
-            String yt = youtubeEmbedId(uri);
-            if (!yt.isEmpty()) return "yt:" + yt;
-        }
-        if (!uri.isEmpty()) {
-            String clean = uri.toLowerCase(Locale.ROOT);
-            int q = clean.indexOf('?');
-            if (q >= 0) clean = clean.substring(0, q);
-            int hash = clean.indexOf('#');
-            if (hash >= 0) clean = clean.substring(0, hash);
-            while (clean.endsWith("/")) {
-                clean = clean.substring(0, clean.length() - 1);
-            }
-            return "uri:" + clean;
-        }
-        return "id:" + (video.id == null ? "" : video.id);
-    }
-
-    private boolean feedVideoSeen(VideoStore.VideoItem video) {
-        return seenFeedIds.contains(video.id)
-                || seenFeedIds.contains(feedVideoKey(video));
-    }
-
-    private boolean feedVideoSessionSeen(VideoStore.VideoItem video) {
-        return sessionSeenFeedIds.contains(video.id)
-                || sessionSeenFeedKeys.contains(feedVideoKey(video));
-    }
     // Últimos autores exibidos no feed principal (janela de 10),
     // guardados no aparelho: a regra do autor vale ao voltar de
     // outra tela e ao reabrir o aplicativo.
@@ -351,9 +311,6 @@ public class MainActivity extends Activity {
     }
 
     private void recordRecentFeedAuthor(VideoStore.VideoItem video) {
-        if (video.id != null
-                && video.id.equals(lastRecordedFeedVideoId)) return;
-        lastRecordedFeedVideoId = video.id == null ? "" : video.id;
         loadRecentFeedAuthors();
         recentFeedAuthors.add(feedOrderAuthorKey(video));
         while (recentFeedAuthors.size() > FeedOrder.AUTHOR_GAP) {
@@ -419,10 +376,7 @@ public class MainActivity extends Activity {
     private void trimSeenFeedIds() {
         if (seenFeedIds.size() <= SEEN_FEED_MAX) return;
         java.util.Set<String> inFeed = new HashSet<>();
-        for (VideoStore.VideoItem v : feedItems) {
-            inFeed.add(v.id);
-            inFeed.add(feedVideoKey(v));
-        }
+        for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
         java.util.Iterator<String> it = seenFeedIds.iterator();
         while (seenFeedIds.size() > SEEN_FEED_MAX && it.hasNext()) {
             String id = it.next();
@@ -443,7 +397,7 @@ public class MainActivity extends Activity {
                     new ArrayList<>(recentFeedAuthors);
             final android.content.Context appContext =
                     getApplicationContext();
-            SEEN_SAVE_EXECUTOR.execute(() -> {
+            new Thread(() -> {
                 try {
                     org.json.JSONArray array =
                             new org.json.JSONArray();
@@ -460,34 +414,18 @@ public class MainActivity extends Activity {
                                     authorArray.toString())
                             .apply();
                 } catch (Exception ignored) { }
-            });
+            }).start();
         } catch (Exception ignored) { }
     }
 
     // "Visto" só quando o vídeo aparece de verdade na tela —
     // montar a página/fila não queima vídeo nenhum.
     private void markFeedVideoSeen(String videoId) {
-        markFeedVideoSeen(videoId, "");
-    }
-
-    private void markFeedVideoSeen(VideoStore.VideoItem video) {
-        if (video == null) return;
-        markFeedVideoSeen(video.id, feedVideoKey(video));
-    }
-
-    private void markFeedVideoSeen(String videoId, String videoKey) {
         if (videoId == null || videoId.isEmpty()) return;
         sessionSeenFeedIds.add(videoId);
-        if (videoKey != null && !videoKey.isEmpty()) {
-            sessionSeenFeedKeys.add(videoKey);
-        }
         loadPersistentSeen();
         seenFeedIds.remove(videoId);
         seenFeedIds.add(videoId);
-        if (videoKey != null && !videoKey.isEmpty()) {
-            seenFeedIds.remove(videoKey);
-            seenFeedIds.add(videoKey);
-        }
         trimSeenFeedIds();
         if (System.currentTimeMillis() - lastSeenSavedAt > 15000L) {
             savePersistentSeen();
@@ -517,21 +455,6 @@ public class MainActivity extends Activity {
     private boolean isDirectHttpVideo(String uri) {
         return uri != null && !isYoutubeEmbed(uri)
                 && RemoteVideos.isPlayableFeedUri(uri);
-    }
-
-    // 0.47.65 (Marco: ExoPlayer): arquivo direto de verdade no
-    // Media3/ExoPlayer — https MP4/M4V/HLS/DASH e arquivo local
-    // do aparelho (content/file). YouTube incorporado continua
-    // embed oficial, sem extrair stream protegido. VideoView
-    // fica so como reserva se criar o ExoPlayer falhar.
-    private boolean isExoDirectVideo(String uri) {
-        if (uri == null || uri.isEmpty() || isYoutubeEmbed(uri)) {
-            return false;
-        }
-        if (isDirectHttpVideo(uri)) return true;
-        String clean = uri.toLowerCase(Locale.ROOT);
-        return clean.startsWith("content://")
-                || clean.startsWith("file://");
     }
 
     private void markDirectBroken(String uri) {
@@ -575,12 +498,6 @@ public class MainActivity extends Activity {
     private List<VideoStore.VideoItem> feedItems = new ArrayList<>();
     private int feedIndex = 0;
     private boolean profileFeedMode = false;
-    private boolean mainFeedQueue = true;
-    private boolean feedCatalogLoaded = false;
-    private String lastRecordedFeedVideoId = "";
-    private static final java.util.concurrent.ExecutorService
-            SEEN_SAVE_EXECUTOR =
-            java.util.concurrent.Executors.newSingleThreadExecutor();
     private boolean userPausedVideo = false;
     private String profileFeedReturn = "profile";
     private VideoView currentVideoView;
@@ -1248,33 +1165,19 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 feedCacheLoading = false;
                 if (loaded == null || loaded.isEmpty()) return;
-                feedCatalogLoaded = true;
                 if (remoteVideos.isEmpty()) {
                     remoteVideos = loaded;
                 } else {
                     java.util.Set<String> present = new HashSet<>();
                     for (VideoStore.VideoItem v : remoteVideos) {
                         present.add(v.id);
-                        present.add(feedVideoKey(v));
                     }
                     for (VideoStore.VideoItem v : loaded) {
-                        if (present.contains(v.id)
-                                || present.contains(feedVideoKey(v))) {
-                            continue;
-                        }
-                        present.add(v.id);
-                        present.add(feedVideoKey(v));
-                        remoteVideos.add(v);
+                        if (present.add(v.id)) remoteVideos.add(v);
                     }
                 }
-                if ("home".equals(section) && mainFeedQueue) {
-                    if (feedItems.isEmpty()) {
-                        renderFeed();
-                    } else if (feedItems.size() < FEED_PAGE_SIZE) {
-                        // Abertura so com locais: completa a fila
-                        // com o catalogo que acabou de chegar.
-                        loadNextFeedPage();
-                    }
+                if ("home".equals(section) && feedItems.isEmpty()) {
+                    renderFeed();
                 }
             });
         }).start();
@@ -1302,25 +1205,14 @@ public class MainActivity extends Activity {
         remoteVideosFetchedAt = now;
         RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
-                if (videos != null && !videos.isEmpty()) {
-                    feedCatalogLoaded = true;
-                }
                 // Compartimento: junta os novos com os que já
                 // estavam guardados no aparelho, sem perder a lista
                 // grande quando o Firebase responde só uma parte.
                 java.util.LinkedHashMap<String, VideoStore.VideoItem>
                         merged = new java.util.LinkedHashMap<>();
-                java.util.Set<String> mergedKeys = new HashSet<>();
-                for (VideoStore.VideoItem v : videos) {
-                    if (mergedKeys.add(feedVideoKey(v))) {
-                        merged.put(v.id, v);
-                    }
-                }
+                for (VideoStore.VideoItem v : videos) merged.put(v.id, v);
                 for (VideoStore.VideoItem v : remoteVideos) {
-                    if (!merged.containsKey(v.id)
-                            && mergedKeys.add(feedVideoKey(v))) {
-                        merged.put(v.id, v);
-                    }
+                    if (!merged.containsKey(v.id)) merged.put(v.id, v);
                 }
                 remoteVideos = new ArrayList<>(merged.values());
                 remoteVideosError = "";
@@ -1336,10 +1228,7 @@ public class MainActivity extends Activity {
                 // só acrescenta os novos no fim da fila.
                 loadPersistentSeen();
                 java.util.Set<String> present = new HashSet<>();
-                for (VideoStore.VideoItem v : feedItems) {
-                    present.add(v.id);
-                    present.add(feedVideoKey(v));
-                }
+                for (VideoStore.VideoItem v : feedItems) present.add(v.id);
                 List<VideoStore.VideoItem> fresh = new ArrayList<>();
                 for (VideoStore.VideoItem v : videos) {
                     if (v.durationSeconds > 60) continue;
@@ -1348,15 +1237,9 @@ public class MainActivity extends Activity {
                         continue;
                     }
                     if (isBrokenFeedVideo(v)) continue;
-                    if (feedVideoSeen(v)) continue;
-                    if (feedVideoSessionSeen(v)) continue;
-                    if (present.contains(v.id)
-                            || present.contains(feedVideoKey(v))) {
-                        continue;
-                    }
-                    present.add(v.id);
-                    present.add(feedVideoKey(v));
-                    fresh.add(v);
+                    if (seenFeedIds.contains(v.id)) continue;
+                    if (sessionSeenFeedIds.contains(v.id)) continue;
+                    if (present.add(v.id)) fresh.add(v);
                 }
                 // 0.47.56: novos entram respeitando a janela de
                 // 10 autores a partir do fim da fila atual (antes
@@ -1374,9 +1257,6 @@ public class MainActivity extends Activity {
                 // Entra na fila sem marcar "visto": visto é só
                 // quando aparecer na tela.
                 feedItems.addAll(ordered);
-                if (feedItems.size() < FEED_PAGE_SIZE) {
-                    loadNextFeedPage();
-                }
                 feedTotal = feedItems.size();
                 preloadNextYoutubeVideos();
             }
@@ -1791,10 +1671,6 @@ public class MainActivity extends Activity {
             // só retoma; player morto redesenha o vídeo atual.
             // Remontar/embaralhar tudo a cada volta travava e
             // queimava vídeos como "vistos" sem assistir.
-            if (!mainFeedQueue && !profileFeedMode) {
-                renderFeed();
-                return;
-            }
             if (!feedItems.isEmpty() && currentFeedPage != null) {
                 if (feedIndex < 0) feedIndex = 0;
                 if (feedIndex >= feedItems.size()) {
@@ -2235,8 +2111,7 @@ public class MainActivity extends Activity {
             likesListeners.add(RealLikes.listen(video.id, new RealLikes.LikesCallback() {
                 @Override public void onResult(List<String> likerUids, boolean likedByMe) {
                     if (!myUid.equals(AccountSync.currentUid())) return;
-                    Integer previousLikeCount =
-                            remoteLikeCounts.put(watched.id, likerUids.size());
+                    remoteLikeCounts.put(watched.id, likerUids.size());
                     SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                     String seenKey = "likes_seen_" + myUid + "_" + watched.id;
                     boolean firstTime = !prefs.contains(seenKey);
@@ -2287,10 +2162,7 @@ public class MainActivity extends Activity {
                                     });
                         }
                     }
-                    if (previousLikeCount == null
-                            || previousLikeCount != likerUids.size()) {
-                        scheduleProfileRefresh();
-                    }
+                    scheduleProfileRefresh();
                 }
                 @Override public void onError(String message) {}
             }));
@@ -3403,10 +3275,7 @@ public class MainActivity extends Activity {
         Set<String> seen = new HashSet<>();
         String query = searchQuery.toLowerCase(Locale.ROOT);
         for (VideoStore.VideoItem video : all) {
-            if (seen.contains(video.id)
-                    || seen.contains(feedVideoKey(video))) continue;
-            seen.add(video.id);
-            seen.add(feedVideoKey(video));
+            if (!seen.add(video.id)) continue;
             if (video.durationSeconds > 60) continue;
             // Quebrado (embed recusado/indisponível) não volta ao
             // feed, nem deslizando para baixo, nem reabrindo o app.
@@ -3455,20 +3324,14 @@ public class MainActivity extends Activity {
     // ordem original/recência é preservada e nenhum vídeo é escondido;
     // se só houver um autor, mostra os vídeos dele normalmente.
     private String feedAuthorKey(VideoStore.VideoItem video) {
-        // Nome existe nas duas fontes (embutido e Firebase);
-        // username/uid so numa, e o mesmo canal contava como
-        // autores diferentes, furando a regra dos 10.
-        if (video.ownerName != null
-                && !video.ownerName.trim().isEmpty()) {
-            return video.ownerName.trim().toLowerCase(Locale.ROOT);
-        }
         if (video.ownerUsername != null && !video.ownerUsername.trim().isEmpty()) {
             return "@" + video.ownerUsername.trim().toLowerCase(Locale.ROOT);
         }
         if (video.ownerId != null && !video.ownerId.trim().isEmpty()) {
             return video.ownerId.trim();
         }
-        return "";
+        return video.ownerName == null ? ""
+                : video.ownerName.trim().toLowerCase(Locale.ROOT);
     }
 
     private List<VideoStore.VideoItem> interleaveFeedByAuthor(
@@ -3552,23 +3415,18 @@ public class MainActivity extends Activity {
                 && "for_you".equals(feedTab);
         if (mainFeed) loadPersistentSeen();
         int added = addFeedPage(filtered, mainFeed);
-        if (added == 0 && mainFeed && feedCatalogLoaded
-                && !seenFeedIds.isEmpty()) {
+        if (added == 0 && mainFeed && !seenFeedIds.isEmpty()) {
             // Esgotou os não vistos: libera só a metade mais
             // antiga da memória (nunca os da fila/sessão atual),
             // em vez de apagar tudo e repetir o que acabou de ver.
             java.util.Set<String> inFeed = new HashSet<>();
-            for (VideoStore.VideoItem v : feedItems) {
-                inFeed.add(v.id);
-                inFeed.add(feedVideoKey(v));
-            }
+            for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
             int toFree = Math.max(1, seenFeedIds.size() / 2);
             java.util.Iterator<String> it = seenFeedIds.iterator();
             while (toFree > 0 && it.hasNext()) {
                 String id = it.next();
                 if (!inFeed.contains(id)
-                        && !sessionSeenFeedIds.contains(id)
-                        && !sessionSeenFeedKeys.contains(id)) {
+                        && !sessionSeenFeedIds.contains(id)) {
                     it.remove();
                     toFree--;
                 }
@@ -3597,18 +3455,15 @@ public class MainActivity extends Activity {
         boolean variedFeed = !showingSearchResults
                 && searchQuery.isEmpty();
         java.util.Set<String> inFeed = new HashSet<>();
-        for (VideoStore.VideoItem v : feedItems) {
-            inFeed.add(v.id);
-            inFeed.add(feedVideoKey(v));
-        }
+        for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
         List<VideoStore.VideoItem> candidates = new ArrayList<>();
-        java.util.Set<String> candidateKeys = new HashSet<>();
         for (VideoStore.VideoItem video : filtered) {
-            if (inFeed.contains(video.id)
-                    || inFeed.contains(feedVideoKey(video))) continue;
-            if (mainFeed && feedVideoSeen(video)) continue;
-            if (variedFeed && feedVideoSessionSeen(video)) continue;
-            if (!candidateKeys.add(feedVideoKey(video))) continue;
+            if (inFeed.contains(video.id)) continue;
+            if (mainFeed && seenFeedIds.contains(video.id)) continue;
+            if (variedFeed
+                    && sessionSeenFeedIds.contains(video.id)) {
+                continue;
+            }
             candidates.add(video);
         }
         // Enfileirar NÃO marca "visto": visto é ao assistir.
@@ -3629,15 +3484,11 @@ public class MainActivity extends Activity {
             progress = false;
             for (VideoStore.VideoItem video : candidates) {
                 if (added >= FEED_PAGE_SIZE) break;
-                if (queued.contains(video.id)
-                        || queued.contains(feedVideoKey(video))) {
-                    continue;
-                }
+                if (queued.contains(video.id)) continue;
                 String author = feedAuthorKey(video);
                 if (lastAuthor != null && !lastAuthor.isEmpty()
                         && lastAuthor.equals(author)) continue;
                 queued.add(video.id);
-                queued.add(feedVideoKey(video));
                 feedItems.add(video);
                 lastAuthor = author;
                 added++;
@@ -3647,10 +3498,7 @@ public class MainActivity extends Activity {
         if (added < FEED_PAGE_SIZE) {
             boolean onlyLastAuthor = true;
             for (VideoStore.VideoItem video : candidates) {
-                if (queued.contains(video.id)
-                        || queued.contains(feedVideoKey(video))) {
-                    continue;
-                }
+                if (queued.contains(video.id)) continue;
                 if (lastAuthor == null
                         || !lastAuthor.equals(
                                 feedAuthorKey(video))) {
@@ -3661,12 +3509,7 @@ public class MainActivity extends Activity {
             if (onlyLastAuthor) {
                 for (VideoStore.VideoItem video : candidates) {
                     if (added >= FEED_PAGE_SIZE) break;
-                    if (queued.contains(video.id)
-                            || queued.contains(feedVideoKey(video))) {
-                        continue;
-                    }
-                    queued.add(video.id);
-                    queued.add(feedVideoKey(video));
+                    if (!queued.add(video.id)) continue;
                     feedItems.add(video);
                     added++;
                 }
@@ -3756,43 +3599,8 @@ public class MainActivity extends Activity {
     private void renderFeed() {
         updateTopTabs();
         updateCategoryTabs();
-        mainFeedQueue = true;
-        profileFeedMode = false;
-        feedIndex = 0;
         feedItems = new ArrayList<>();
         loadNextFeedPage();
-        if (feedItems.isEmpty() && !showingSearchResults
-                && searchQuery.isEmpty()
-                && "all".equals(categoryFilter)
-                && "for_you".equals(feedTab)) {
-            // 0.47.65 (Marco: as vezes nem tem video): catalogo
-            // ainda carregando nao vira tela vazia definitiva;
-            // busca compartimento/Firebase e a chegada redesenha.
-            // Se o catalogo existe mas tudo esta na memoria de
-            // vistos, libera a metade antiga (nunca a sessao) e
-            // tenta de novo antes de mostrar vazio.
-            if (remoteVideos.isEmpty()) {
-                loadFeedCacheInBackground();
-                refreshRemoteVideos();
-            } else if (feedCatalogLoaded) {
-                loadPersistentSeen();
-                if (!seenFeedIds.isEmpty()) {
-                    int toFree = Math.max(1, seenFeedIds.size() / 2);
-                    java.util.Iterator<String> it =
-                            seenFeedIds.iterator();
-                    while (toFree > 0 && it.hasNext()) {
-                        String id = it.next();
-                        if (!sessionSeenFeedIds.contains(id)
-                                && !sessionSeenFeedKeys.contains(id)) {
-                            it.remove();
-                            toFree--;
-                        }
-                    }
-                    savePersistentSeen();
-                    loadNextFeedPage();
-                }
-            }
-        }
         if (feedItems.isEmpty()) {
             String title = "following".equals(feedTab) ? "Seguindo" : "Nenhum vídeo encontrado";
             String message = "following".equals(feedTab)
@@ -4039,20 +3847,17 @@ public class MainActivity extends Activity {
                     + "&&v.readyState>=3&&v.videoWidth>0)return 'ok';"
                     + (scanErrorText
                     ? "var t=document.body?(document.body.innerText||'').slice(0,600):'';"
-                    // 0.47.68 (Marco): so erro explicito forte.
-                    // Palavra solta na pagina (idade, restricted,
-                    // watch on youtube) pulava video bom antes
-                    // de reproduzir.
-                    + "if(/Erro 153|Error 153|"
-                    + "este vídeo não está disponível|"
-                    + "this video is unavailable|"
-                    + "video unavailable|playback error|"
-                    + "sign in to confirm your age|"
-                    + "confirm your age|"
-                    + "this video is private|"
-                    + "embedding disabled|"
-                    + "playback on other websites has been "
-                    + "disabled/i.test(t))"
+                    + "if(/Erro 153|Error 153|não está disponível|"
+                    + "indisponível|unavailable|não consegui tocar|"
+                    + "não é possível reproduzir|video unavailable|"
+                    + "playback error|sign in to confirm|"
+                    + "confirm your age|restricted|"
+                    + "no disponible|indisponivel|"
+                    + "video no disponible|"
+                    + "this video is private|video privado|"
+                    + "embedding.*disabled|"
+                    + "watch on youtube|ver no youtube|"
+                    + "idade|age-restricted/i.test(t))"
                     + "return 'error';"
                     : "")
                     + "return 'loading';})()";
@@ -4074,8 +3879,6 @@ public class MainActivity extends Activity {
                             // vídeo da tela já toca — antes ela
                             // roubava a rede dele (tela preta no 3G).
                             preloadNextYoutubeVideos();
-                            preloadNextDirectVideo();
-                            prefetchQueueThumbnails();
                             watchYoutubeEnded(webView);
                             return;
                         }
@@ -4084,15 +3887,10 @@ public class MainActivity extends Activity {
                         // 0.47.27: prazo curto no Wi-Fi; no 3G um
                         // pouco mais, com a miniatura visível o
                         // tempo todo (nunca preto puro).
-                        // 0.47.68 (Marco): video da tela reproduz
-                        // do comeco ao fim; timer nao pula antes
-                        // de reproduzir. Prazo longo so para
-                        // erro real/sem rede, com miniatura.
-                        long deadline = isSlowNetwork()
-                                ? 20000 : 12000;
+                        long deadline = isSlowNetwork() ? 7000 : 3600;
                         if (!"error".equals(state)
                                 && elapsed < deadline
-                                && ++youtubeLoadingChecks < 40) {
+                                && ++youtubeLoadingChecks < 18) {
                             // Ainda carregando dentro do prazo de
                             // ~4 s: confere de novo rapidinho.
                             watchYoutubePlayer(webView);
@@ -4177,16 +3975,10 @@ public class MainActivity extends Activity {
                 return;
             }
             webView.evaluateJavascript(
-                    // 0.47.68: fim real confirmado — tocou de
-                    // verdade e chegou ao fim. ended prematuro
-                    // de previa/metadado nao pula o video.
                     "(function(){var v=document.querySelector('video');"
                     + "if(!v)return 'none';"
-                    + "if(v.duration>3&&v.currentTime>2"
-                    + "&&v.currentTime>=v.duration-0.35)"
-                    + "return 'ended';"
-                    + "if(v.ended&&v.duration>0"
-                    + "&&v.currentTime>=v.duration-1)"
+                    + "if(v.ended)return 'ended';"
+                    + "if(v.duration>0&&v.currentTime>=v.duration-0.25)"
                     + "return 'ended';"
                     + "return 'playing';})()",
                     value -> {
@@ -4196,7 +3988,6 @@ public class MainActivity extends Activity {
                         String state = value == null ? ""
                                 : value.replace("\"", "");
                         if ("ended".equals(state)) {
-                            loadNextFeedPage();
                             if (!advanceFeed(1)) {
                                 // Último da lista: repete este em
                                 // vez de deixar a tela parada.
@@ -4343,80 +4134,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    // 0.47.65 (Marco: previa pronta): miniaturas dos proximos
-    // da fila baixadas/decodificadas fora da tela principal,
-    // depois que o atual ja toca. So imagem leve em cache
-    // (memoria+disco), nunca os arquivos dos videos.
-    private void prefetchQueueThumbnails() {
-        if (!"home".equals(section)) return;
-        int count = isSlowNetwork() ? 2 : 8;
-        java.util.List<String> urls = new ArrayList<>();
-        for (int i = feedIndex + 1;
-                i < feedItems.size() && urls.size() < count; i++) {
-            VideoStore.VideoItem v = feedItems.get(i);
-            String url = v.thumbnailUrl != null
-                    && v.thumbnailUrl.startsWith("https://")
-                    ? v.thumbnailUrl : "";
-            if (url.isEmpty() && isYoutubeEmbed(v.uri)) {
-                String id = youtubeEmbedId(v.uri);
-                if (!id.isEmpty()) {
-                    url = "https://i.ytimg.com/vi/" + id
-                            + "/hqdefault.jpg";
-                }
-            }
-            if (!url.isEmpty()) urls.add(url);
-        }
-        if (urls.isEmpty()) return;
-        THUMB_EXECUTOR.execute(() -> {
-            for (String url : urls) {
-                try {
-                    synchronized (thumbCache) {
-                        if (thumbCache.containsKey(url)) continue;
-                    }
-                    java.io.File dir = new java.io.File(
-                            getCacheDir(), "thumbs");
-                    java.io.File file = new java.io.File(dir,
-                            Math.abs(url.hashCode()) + "_hd.jpg");
-                    Bitmap bitmap = null;
-                    if (file.isFile() && file.length() > 0) {
-                        bitmap = decodeSampledFile(
-                                file.getAbsolutePath(), 720);
-                    }
-                    if (bitmap == null) {
-                        bitmap = downloadSharpThumbnail(url,
-                                isSlowNetwork());
-                        if (bitmap != null
-                                && bitmap.getWidth() >= 640) {
-                            dir.mkdirs();
-                            java.io.FileOutputStream out =
-                                    new java.io.FileOutputStream(
-                                            file);
-                            bitmap.compress(
-                                    Bitmap.CompressFormat.JPEG,
-                                    92, out);
-                            out.close();
-                            pruneThumbDiskCache(dir);
-                        }
-                    }
-                    if (bitmap != null) {
-                        synchronized (thumbCache) {
-                            thumbCache.put(url, bitmap);
-                            trimThumbCacheLocked();
-                        }
-                    }
-                } catch (Exception ignored) { }
-            }
-        });
-    }
-
     private void preloadNextYoutubeVideos() {
-        preloadNextYoutubeVideos(false);
-    }
-
-    private void preloadNextYoutubeVideos(boolean currentIsDirect) {
         // 0.47.27: nada de pré-carregar competindo com o vídeo
         // da tela; no 3G, só o próximo e com respiro maior.
-        if (!currentYoutubePlaying && !currentIsDirect) return;
+        if (!currentYoutubePlaying) return;
         boolean slow = isSlowNetwork();
         // 0.47.64 (ANR concreto): no aparelho fraco ou 3G nao
         // nasce um segundo player YouTube completo atras do
@@ -4716,7 +4437,6 @@ public class MainActivity extends Activity {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) > 0) {
-                if (bytes.size() + read > 2_000_000) return null;
                 bytes.write(buffer, 0, read);
             }
             in.close();
@@ -4896,15 +4616,15 @@ public class MainActivity extends Activity {
     private void preloadNextDirectVideo() {
         try {
             if (preloadExoPlayer != null
+                    || currentExoPlayer == null
                     || isSlowNetwork()
-                    || isWeakDeviceForPreload()
                     || !"home".equals(section)) {
                 return;
             }
             int nextIndex = feedIndex + 1;
             if (nextIndex < 0 || nextIndex >= feedItems.size()) return;
             VideoStore.VideoItem next = feedItems.get(nextIndex);
-            if (!isExoDirectVideo(next.uri)
+            if (!isDirectHttpVideo(next.uri)
                     || isBrokenFeedVideo(next)
                     || shouldHideCached(next)) {
                 return;
@@ -4967,8 +4687,6 @@ public class MainActivity extends Activity {
                     // Miniatura por cima até tocar de verdade.
                     hideFeedThumb();
                     preloadNextDirectVideo();
-                    preloadNextYoutubeVideos(true);
-                    prefetchQueueThumbnails();
                 }
 
                 @Override
@@ -5022,8 +4740,7 @@ public class MainActivity extends Activity {
                     // para sempre; formato/decodificador/arquivo
                     // ruim marca quebrado e ele não volta ao feed.
                     int code = error == null ? 0 : error.errorCode;
-                    if (isDirectHttpVideo(video.uri)
-                            && code != PlaybackException
+                    if (code != PlaybackException
                             .ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                             && code != PlaybackException
                             .ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
@@ -5046,21 +4763,18 @@ public class MainActivity extends Activity {
                     && "home".equals(section));
             // Vigia: não tocou em poucos segundos, pula sozinho
             // (sem marcar quebrado: pode ser só rede fraca).
-            // 0.47.68: sem pulo por timer curto; so erro real
-            // do player pula. Vigia longo so se nunca comecou.
             handler.postDelayed(() -> {
                 try {
                     if (currentExoPlayer == watched
                             && "home".equals(section)
                             && !userPausedVideo
                             && !currentExoRendered
-                            && watched.getCurrentPosition() <= 0
                             && !watched.isPlaying()) {
                         skipBrokenFeedVideo();
                     }
                 } catch (Throwable ignored) {
                 }
-            }, isSlowNetwork() ? 20000 : 12000);
+            }, isSlowNetwork() ? 8000 : 4000);
             return true;
         } catch (Throwable failed) {
             // Criar o ExoPlayer falhou: limpa e devolve false para
@@ -5222,7 +4936,7 @@ public class MainActivity extends Activity {
             return;
         }
         VideoStore.addHistory(this, video);
-        markFeedVideoSeen(video);
+        markFeedVideoSeen(video.id);
         if (isMainFeedNow()) recordRecentFeedAuthor(video);
         pauseCurrentVideo();
         // Pré-carga direta só sobrevive se for exatamente este
@@ -5247,7 +4961,7 @@ public class MainActivity extends Activity {
             // pré-carga do próximo direto). Se criar o player
             // falhar por qualquer motivo, cai no VideoView atual,
             // sem mudar fila, deslize, corações ou botões.
-            boolean exoStarted = isExoDirectVideo(video.uri)
+            boolean exoStarted = isDirectHttpVideo(video.uri)
                     && addDirectExoPlayerView(page, video);
             if (!exoStarted) {
             // Miniatura atrás também no vídeo direto: troca com
@@ -5265,11 +4979,10 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> {
                 if (currentVideoView == videoView
                         && "home".equals(section) && !userPausedVideo
-                        && videoView.getCurrentPosition() <= 0
                         && !videoView.isPlaying()) {
                     skipBrokenFeedVideo();
                 }
-            }, isSlowNetwork() ? 20000 : 12000);
+            }, isSlowNetwork() ? 8000 : 4000);
             videoView.setOnPreparedListener(mp -> {
                 // 0.47.18: sem loop — terminou, avança sozinho.
                 mp.setLooping(false);
@@ -6496,13 +6209,12 @@ public class MainActivity extends Activity {
         cameraButton.setOnClickListener(
                 v -> askSupportPhotoConsent(myUid));
         sendColumn.addView(cameraButton);
-        // 0.47.65 (Marco): so UMA camera no suporte. O segundo
-        // botao e galeria/arquivo; captura do problema fica
-        // dentro do menu da camera, sem duas cameras na tela.
-        TextView shotButton = text("🖼", "#111111", 18, false);
+        // 0.47.58: captura do problema e alto-falante de
+        // acompanhamento, pequenos, só com permissão da pessoa.
+        TextView shotButton = text("📸", "#111111", 18, false);
         shotButton.setGravity(Gravity.CENTER);
         shotButton.setContentDescription(
-                "Galeria e arquivos: escolher foto para o suporte");
+                "Enviar captura de tela do problema ao suporte");
         GradientDrawable shotCircle = new GradientDrawable();
         shotCircle.setShape(GradientDrawable.OVAL);
         shotCircle.setColor(Color.parseColor("#E1F5FE"));
@@ -6514,7 +6226,7 @@ public class MainActivity extends Activity {
         shotParams.gravity = Gravity.CENTER_HORIZONTAL;
         shotButton.setLayoutParams(shotParams);
         shotButton.setOnClickListener(
-                v -> askSupportGalleryConsent(myUid));
+                v -> askSupportScreenshotConsent(myUid));
         sendColumn.addView(shotButton);
         TextView speakerButton = text("🔊", "#111111", 18, false);
         speakerButton.setGravity(Gravity.CENTER);
@@ -6535,10 +6247,9 @@ public class MainActivity extends Activity {
         sendColumn.addView(speakerButton);
         sendRow.addView(sendColumn);
         content.addView(sendRow);
-        // Tocando na camerazinha, o consentimento aparece antes.
-        // 0.47.65: foto pela camera do sistema (a interna
-        // Camera2 jogava a pessoa para fora em aparelho fraco
-        // com WebView/ExoPlayer vivos); galeria ao lado.
+        // Tocando na camerazinha, o consentimento aparece antes e
+        // a prévia abre ali mesmo, abaixo da barra, com troca
+        // frente/trás (câmera inline já existente, preservada).
         supportPhotoInlineBox = new LinearLayout(this);
         supportPhotoInlineBox.setOrientation(LinearLayout.VERTICAL);
         supportPhotoInlineBox.setVisibility(View.GONE);
@@ -6963,14 +6674,7 @@ public class MainActivity extends Activity {
     }
 
     // Consentimento claro ANTES de abrir a câmera; cancelar não
-    // abre nada e nada é enviado. 0.47.65 (Marco): uma camera
-    // so + galeria/arquivo. A foto sai pela camera do sistema:
-    // a Camera2 interna (TextureView 1280x720 + thread propria,
-    // com WebViews do YouTube e ExoPlayer vivos no mesmo
-    // processo sem largeHeap) jogava a pessoa para fora do app
-    // em aparelho fraco. Camera do sistema roda fora do
-    // processo, nao precisa permissao CAMERA do Via Laxia e
-    // devolve a foto para confirmar antes de enviar.
+    // abre nada e nada é enviado.
     private void askSupportPhotoConsent(String uid) {
         if (supportDeletingConversation) {
             Toast.makeText(this, "Espere terminar de apagar "
@@ -6983,159 +6687,24 @@ public class MainActivity extends Activity {
                         + "(suporte ao cliente). Ela não é publicada, "
                         + "não aparece no seu perfil e ninguém mais "
                         + "vê.\n\nVocê vê a foto e confirma antes de "
-                        + "enviar. Pode cancelar quando quiser — "
-                        + "sem enviar nada.\n\nSe o problema é na "
-                        + "tela, toque em Captura do problema.")
+                        + "enviar. Pode trocar entre a câmera da "
+                        + "frente e a de trás, e pode cancelar quando "
+                        + "quiser — sem enviar nada.")
                 .setPositiveButton("Tirar foto", (d, w) ->
-                        launchSupportSystemCamera(uid))
-                .setNeutralButton("Captura do problema", (d, w) ->
-                        askSupportScreenshotConsent(uid))
+                        ensureSupportCameraPermission(uid))
                 .setNegativeButton("Cancelar", null)
                 .show();
     }
 
-    private void launchSupportSystemCamera(String uid) {
-        supportPhotoPendingUid = uid;
-        VideoStore.prefs(this).edit()
-                .putString("support_photo_pending_uid", uid)
-                .commit();
-        try {
-            Intent intent = new Intent(
-                    android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
-            // Pede a camera da frente quando o aparelho aceita;
-            // quem nao aceita abre a camera normal e a pessoa
-            // troca la dentro, sem sair do fluxo.
-            intent.putExtra(
-                    "android.intent.extras.CAMERA_FACING", 1);
-            intent.putExtra(
-                    "android.intent.extra.USE_FRONT_CAMERA", true);
-            startActivityForResult(intent,
-                    REQ_SUPPORT_PHOTO_CAMERA);
-        } catch (Exception e) {
-            supportPhotoPendingUid = "";
-            Toast.makeText(this, "Não consegui abrir a câmera "
-                    + "deste celular. Use a galeria 🖼 ao lado "
-                    + "ou escreva sua mensagem.",
-                    Toast.LENGTH_LONG).show();
+    private void ensureSupportCameraPermission(String uid) {
+        if (checkSelfPermission(Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            openSupportPhotoCapture(uid);
+        } else {
+            supportPhotoPendingUid = uid;
+            requestPermissions(new String[]{Manifest.permission.CAMERA},
+                    REQ_SUPPORT_CAMERA);
         }
-    }
-
-    private void askSupportGalleryConsent(String uid) {
-        if (supportDeletingConversation) {
-            Toast.makeText(this, "Espere terminar de apagar "
-                    + "a conversa.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("🖼 Escolher foto da galeria")
-                .setMessage("A foto escolhida vai só para o Marco, "
-                        + "no Apoio (suporte ao cliente). Ela não é "
-                        + "publicada e ninguém mais vê.\n\nVocê vê "
-                        + "a foto e confirma antes de enviar. Pode "
-                        + "cancelar quando quiser — sem enviar nada.")
-                .setPositiveButton("Escolher arquivo", (d, w) ->
-                        launchSupportGallery(uid))
-                .setNegativeButton("Cancelar", null)
-                .show();
-    }
-
-    private void launchSupportGallery(String uid) {
-        supportGalleryPendingUid = uid;
-        VideoStore.prefs(this).edit()
-                .putString("support_gallery_pending_uid", uid)
-                .commit();
-        try {
-            Intent intent = new Intent(
-                    Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("image/*");
-            startActivityForResult(intent, REQ_SUPPORT_GALLERY);
-        } catch (Exception e) {
-            supportGalleryPendingUid = "";
-            Toast.makeText(this, "Não consegui abrir a galeria "
-                    + "deste celular. Use a câmera 📷 ao lado.",
-                    Toast.LENGTH_LONG).show();
-        }
-    }
-
-    // Foto da galeria decodificada reduzida fora da tela
-    // principal (executor; app Java, sem biblioteca nova):
-    // arquivo grande nao estoura memoria nem trava a tela.
-    private void handleSupportGalleryPhoto(String uid, Uri uri) {
-        THUMB_EXECUTOR.execute(() -> {
-            Bitmap photo = null;
-            try {
-                android.graphics.BitmapFactory.Options bounds =
-                        new android.graphics.BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                try (java.io.InputStream in = getContentResolver()
-                        .openInputStream(uri)) {
-                    if (in != null) {
-                        android.graphics.BitmapFactory
-                                .decodeStream(in, null, bounds);
-                    }
-                }
-                int sample = 1;
-                while (Math.max(bounds.outWidth, bounds.outHeight)
-                        / sample > 960) {
-                    sample *= 2;
-                }
-                android.graphics.BitmapFactory.Options options =
-                        new android.graphics.BitmapFactory.Options();
-                options.inSampleSize = sample;
-                try (java.io.InputStream in = getContentResolver()
-                        .openInputStream(uri)) {
-                    if (in != null) {
-                        photo = android.graphics.BitmapFactory
-                                .decodeStream(in, null, options);
-                    }
-                }
-            } catch (Exception ignored) { }
-            if (photo != null) {
-                try (java.io.InputStream in = getContentResolver()
-                        .openInputStream(uri)) {
-                    if (in != null) {
-                        android.media.ExifInterface exif =
-                                new android.media.ExifInterface(in);
-                        int orientation = exif.getAttributeInt(
-                                android.media.ExifInterface
-                                        .TAG_ORIENTATION,
-                                android.media.ExifInterface
-                                        .ORIENTATION_NORMAL);
-                        int degrees = orientation
-                                == android.media.ExifInterface
-                                        .ORIENTATION_ROTATE_90 ? 90
-                                : orientation
-                                == android.media.ExifInterface
-                                        .ORIENTATION_ROTATE_180 ? 180
-                                : orientation
-                                == android.media.ExifInterface
-                                        .ORIENTATION_ROTATE_270
-                                        ? 270 : 0;
-                        if (degrees != 0) {
-                            android.graphics.Matrix matrix =
-                                    new android.graphics.Matrix();
-                            matrix.postRotate(degrees);
-                            photo = Bitmap.createBitmap(photo, 0, 0,
-                                    photo.getWidth(),
-                                    photo.getHeight(), matrix, true);
-                        }
-                    }
-                } catch (Exception ignored) { }
-            }
-            final Bitmap decoded = photo;
-            runOnUiThread(() -> {
-                if (decoded == null) {
-                    Toast.makeText(this, "Não consegui abrir "
-                            + "essa foto. Escolha outra da "
-                            + "galeria 🖼.", Toast.LENGTH_LONG).show();
-                    return;
-                }
-                handler.postDelayed(() ->
-                        confirmSupportPhoto(uid, decoded, false,
-                                "🖼 Foto da galeria"), 300);
-            });
-        });
     }
 
     // Tela de captura visível: prévia ao vivo, trocar frente/trás,
@@ -7477,11 +7046,6 @@ public class MainActivity extends Activity {
     // A pessoa vê a própria foto e só envia se confirmar.
     private void confirmSupportPhoto(String uid, Bitmap photo,
                                      boolean front) {
-        confirmSupportPhoto(uid, photo, front, "📷 Foto do rosto");
-    }
-
-    private void confirmSupportPhoto(String uid, Bitmap photo,
-                                     boolean front, String label) {
         ImageView image = new ImageView(this);
         image.setImageBitmap(photo);
         image.setAdjustViewBounds(true);
@@ -7493,14 +7057,9 @@ public class MainActivity extends Activity {
                         + "não é publicada.")
                 .setView(image)
                 .setPositiveButton("Enviar ao Marco", (d, w) ->
-                        sendSupportPhoto(uid, photo, front, label))
-                .setNeutralButton("Trocar foto", (d, w) -> {
-                    if (label.startsWith("🖼")) {
-                        launchSupportGallery(uid);
-                    } else {
-                        launchSupportSystemCamera(uid);
-                    }
-                })
+                        sendSupportPhoto(uid, photo, front))
+                .setNeutralButton("Tirar outra", (d, w) ->
+                        openSupportPhotoCapture(uid))
                 .setNegativeButton("Cancelar", (d, w) ->
                         Toast.makeText(this,
                                 "Foto cancelada. Nada foi enviado.",
@@ -7509,7 +7068,7 @@ public class MainActivity extends Activity {
     }
 
     private void sendSupportPhoto(String uid, Bitmap photo,
-                                  boolean front, String label) {
+                                  boolean front) {
         if (supportPhotoSending) return;
         supportPhotoSending = true;
         if (supportStatusView != null) {
@@ -7529,11 +7088,11 @@ public class MainActivity extends Activity {
                 Map<String, Object> msg = new HashMap<>();
                 fillSupportIdentity(msg, uid, VideoStore.prefs(this));
                 msg.put("type", "photo");
-                msg.put("text", label);
+                msg.put("text", "📷 Foto do rosto");
                 msg.put("photoBase64", base64);
                 msg.put("photoMime", "image/jpeg");
                 msg.put("cameraFacing", front ? "front" : "back");
-                sendSupportMediaMessage(uid, msg, label,
+                sendSupportMediaMessage(uid, msg, "📷 Foto do rosto",
                         () -> supportPhotoSending = false,
                         () -> supportPhotoSending = false);
             });
@@ -9227,19 +8786,14 @@ public class MainActivity extends Activity {
     // proprios) reconstruiam o perfil inteiro um atras do outro
     // na tela principal. Agora juntam num redesenho so.
     private boolean profileRefreshScheduled = false;
-    private long lastProfileRefreshAt = 0L;
 
     private void scheduleProfileRefresh() {
         if (profileRefreshScheduled) return;
-        // 0.47.65 (ANR perfil): snapshots espacados nao podem
-        // reconstruir a grade inteira em cascata.
-        if (System.currentTimeMillis() - lastProfileRefreshAt < 5_000L) return;
         if (!"profile".equals(section)
                 && !"creator".equals(section)) return;
         profileRefreshScheduled = true;
         handler.postDelayed(() -> {
             profileRefreshScheduled = false;
-            lastProfileRefreshAt = System.currentTimeMillis();
             if ("profile".equals(section)) {
                 content.removeAllViews();
                 showProfile();
@@ -9824,14 +9378,10 @@ public class MainActivity extends Activity {
         java.util.Set<String> present = new HashSet<>();
         for (VideoStore.VideoItem v : officialVideos) {
             present.add(v.id);
-            present.add(feedVideoKey(v));
         }
         int added = 0;
         for (VideoStore.VideoItem v : videos) {
-            if (present.contains(v.id)
-                    || present.contains(feedVideoKey(v))) continue;
-            present.add(v.id);
-            present.add(feedVideoKey(v));
+            if (!present.add(v.id)) continue;
             if (v.filePending || v.durationSeconds > 60) continue;
             if (!RemoteVideos.isPlayableFeedUri(v.uri)) continue;
             if (isBrokenFeedVideo(v)) continue;
@@ -9862,23 +9412,6 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         top.addView(topName);
         content.addView(top);
-
-        // 0.47.67 (Marco): capa do Via Laxia no topo da conta
-        // oficial, sem contagem de seguidor.
-        Bitmap coverIcon = CoverImage.bitmap(this);
-        if (coverIcon != null) {
-            ImageView cover = new ImageView(this);
-            cover.setImageBitmap(coverIcon);
-            cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            cover.setContentDescription("Capa do Via Láxia");
-            LinearLayout.LayoutParams coverParams =
-                    new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            dp(180));
-            coverParams.setMargins(0, dp(4), 0, 0);
-            cover.setLayoutParams(coverParams);
-            content.addView(cover);
-        }
 
         // 0.47.30 (pedido do Marco): perfil igual ao de qualquer
         // usuário — foto do aplicativo redonda no centro, nome
@@ -9955,19 +9488,13 @@ public class MainActivity extends Activity {
                     officialLoading = false;
                     java.util.LinkedHashMap<String, VideoStore.VideoItem>
                             merged = new java.util.LinkedHashMap<>();
-                    java.util.Set<String> officialKeys =
-                            new HashSet<>();
                     if (loaded != null) {
                         for (VideoStore.VideoItem v : loaded) {
-                            if (officialKeys.add(feedVideoKey(v))) {
-                                merged.put(v.id, v);
-                            }
+                            merged.put(v.id, v);
                         }
                     }
                     for (VideoStore.VideoItem v : remoteVideos) {
-                        if (!merged.containsKey(v.id)
-                                && officialKeys.add(
-                                        feedVideoKey(v))) {
+                        if (!merged.containsKey(v.id)) {
                             merged.put(v.id, v);
                         }
                     }
@@ -10010,8 +9537,25 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // 0.47.67 (Marco): sem mostrar seguidor nem contagem
-        // na conta oficial. So o botao Seguir, para quem quiser.
+        java.util.Set<String> authors = new HashSet<>();
+        long likes = 0;
+        for (VideoStore.VideoItem v : officialVideos) {
+            if (v.ownerName != null && !v.ownerName.isEmpty()) {
+                authors.add(v.ownerName);
+            }
+            likes += v.baseLikes;
+        }
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        stats.setPadding(0, dp(10), 0, dp(4));
+        stats.addView(profileStat(
+                formatCount(officialVideos.size()), "Vídeos"));
+        stats.addView(profileStat(
+                formatCount(authors.size()), "Criadores"));
+        stats.addView(profileStat(
+                formatCount((int) Math.min(Integer.MAX_VALUE, likes)),
+                "Curtidas"));
+        content.addView(stats);
 
         // Botões iguais aos de um perfil comum: Seguir (guardado
         // no aparelho) e Compartilhar perfil. Sem Editar perfil:
@@ -10040,6 +9584,12 @@ public class MainActivity extends Activity {
             showOfficialProfile();
         });
         buttons.addView(follow);
+        Button shareOfficial = profileButton("Compartilhar perfil");
+        shareOfficial.setOnClickListener(v -> shareProfile(
+                "Via Láxia", "@vialaxia.oficial",
+                "Conta oficial do Via Láxia — aqui você brilha e tem "
+                        + "toda a atenção do mundo ✨"));
+        buttons.addView(shareOfficial);
         content.addView(buttons);
 
         // 0.47.37: perfil só dela — uma aba só, Publicações,
@@ -10096,80 +9646,22 @@ public class MainActivity extends Activity {
             }
         }
         officialShown = to;
-        prefetchOfficialThumbnails(to,
-                Math.min(officialVideos.size(), to + 60));
         // 0.47.31: os primeiros vídeos desta página já ficam
         // pré-carregados para o toque tocar em ~0,5-1 s.
         preloadOfficialVideos(from);
         if (officialShown < officialVideos.size()) {
-            Button more = button("Mostrar mais vídeos", false);
+            Button more = button("Mostrar mais vídeos ("
+                    + officialShown + " de " + officialVideos.size()
+                    + ")", false);
             more.setOnClickListener(v -> {
                 content.removeView(more);
                 appendOfficialPage();
             });
             content.addView(more);
         } else if (!officialVideos.isEmpty()) {
-            addText("Você viu todos os vídeos oficiais ⭐",
-                    "#CFCFD8", 15);
+            addText("Você viu todos os " + officialVideos.size()
+                    + " vídeos oficiais ⭐", "#CFCFD8", 15);
         }
-    }
-
-    // Previas da proxima pagina oficial prontas no cache,
-    // fora da tela principal e sem criar players.
-    private void prefetchOfficialThumbnails(int from, int to) {
-        if (from >= to) return;
-        java.util.List<String> urls = new ArrayList<>();
-        for (int i = from; i < to; i++) {
-            VideoStore.VideoItem v = officialVideos.get(i);
-            String url = v.thumbnailUrl != null
-                    && v.thumbnailUrl.startsWith("https://")
-                    ? v.thumbnailUrl : "";
-            if (url.isEmpty() && isYoutubeEmbed(v.uri)) {
-                String id = youtubeEmbedId(v.uri);
-                if (!id.isEmpty()) {
-                    url = "https://i.ytimg.com/vi/" + id
-                            + "/hqdefault.jpg";
-                }
-            }
-            if (!url.isEmpty()) urls.add(url);
-        }
-        if (urls.isEmpty()) return;
-        THUMB_EXECUTOR.execute(() -> {
-            for (String url : urls) {
-                try {
-                    synchronized (thumbCache) {
-                        if (thumbCache.containsKey(url)) continue;
-                    }
-                    java.io.File dir = new java.io.File(
-                            getCacheDir(), "thumbs");
-                    java.io.File file = new java.io.File(dir,
-                            Math.abs(url.hashCode()) + "_grid.jpg");
-                    Bitmap bitmap = null;
-                    if (file.isFile() && file.length() > 0) {
-                        bitmap = android.graphics.BitmapFactory
-                                .decodeFile(file.getAbsolutePath());
-                    }
-                    if (bitmap == null) {
-                        bitmap = downloadBitmap(url);
-                        if (bitmap != null) {
-                            dir.mkdirs();
-                            java.io.FileOutputStream out =
-                                    new java.io.FileOutputStream(file);
-                            bitmap.compress(
-                                    Bitmap.CompressFormat.JPEG, 92, out);
-                            out.close();
-                            pruneThumbDiskCache(dir);
-                        }
-                    }
-                    if (bitmap != null) {
-                        synchronized (thumbCache) {
-                            thumbCache.put(url, bitmap);
-                            trimThumbCacheLocked();
-                        }
-                    }
-                } catch (Exception ignored) { }
-            }
-        });
     }
 
     private FrameLayout officialGridItem(int index) {
@@ -10265,6 +9757,14 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
+        TextView views = text("▶ " + formatCount(
+                VideoStore.viewCount(this, video)), "#FFFFFF", 15, true);
+        views.setShadowLayer(7, 0, 1, Color.BLACK);
+        views.setPadding(dp(8), dp(6), dp(8), dp(6));
+        frame.addView(views, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.START));
         // Tocar abre em tela cheia igual ao feed: curtir, comentar,
         // compartilhar, baixar e deslizar para o próximo oficial.
         // Voltar retorna ao perfil oficial. Sem edição nem apagar.
@@ -10293,7 +9793,6 @@ public class MainActivity extends Activity {
             feedTotal = officialVideos.size();
             profileFeedReturn = "official_profile";
             profileFeedMode = true;
-            mainFeedQueue = false;
             userPausedVideo = false;
             show("home");
         });
@@ -10410,7 +9909,6 @@ public class MainActivity extends Activity {
             feedTotal = videos.size();
             profileFeedReturn = section;
             profileFeedMode = true;
-            mainFeedQueue = false;
             userPausedVideo = false;
             show("home");
         });
@@ -12901,9 +12399,9 @@ public class MainActivity extends Activity {
                 (bal, received) ->
                 rechargeBalance.setText("Saldo: 💎 "
                         + formatCount((int) bal)));
-        card.addView(text("Caro usuário, após fazer o pagamento, "
-                + "vá no atendimento ao cliente e envie o "
-                + "comprovante para validar a sua compra.",
+        card.addView(text("Escolha o pacote e confirme. Depois copie o "
+                + "código Pix e pague em até 4 minutos. Pagamento "
+                + "confirmado, os diamantes entram na sua carteira.",
                 "#555555", 15, false));
         if (pixCopied && pixOrderId != null
                 && !pixConfirmedNotified) {
@@ -16189,70 +15687,6 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (requestCode == REQ_SUPPORT_PHOTO_CAMERA) {
-            String uid = supportPhotoPendingUid;
-            supportPhotoPendingUid = "";
-            if (uid == null || uid.isEmpty()) {
-                uid = VideoStore.prefs(this).getString(
-                        "support_photo_pending_uid", "");
-            }
-            VideoStore.prefs(this).edit()
-                    .remove("support_photo_pending_uid").apply();
-            if (uid == null || uid.isEmpty()) {
-                uid = AccountSync.currentUid();
-            }
-            if (resultCode != RESULT_OK) {
-                Toast.makeText(this, "Foto cancelada. Nada foi "
-                        + "enviado.", Toast.LENGTH_SHORT).show();
-                if ("support".equals(section)) show("support");
-                return;
-            }
-            Bitmap photo = null;
-            if (data != null && data.getExtras() != null) {
-                Object raw = data.getExtras().get("data");
-                if (raw instanceof Bitmap) photo = (Bitmap) raw;
-            }
-            if (photo == null) {
-                Toast.makeText(this, "Não consegui pegar a foto "
-                        + "da câmera. Tente de novo ou use a "
-                        + "galeria 🖼.", Toast.LENGTH_LONG).show();
-                if ("support".equals(section)) show("support");
-            } else {
-                if ("support".equals(section)) show("support");
-                final String photoUid = uid;
-                final Bitmap captured = photo;
-                // Resultado chega antes do onResume, que
-                // reconstrói a tela: confirma depois dele.
-                handler.postDelayed(() ->
-                        confirmSupportPhoto(photoUid, captured, true),
-                        700);
-            }
-            return;
-        }
-        if (requestCode == REQ_SUPPORT_GALLERY) {
-            String uid = supportGalleryPendingUid;
-            supportGalleryPendingUid = "";
-            if (uid == null || uid.isEmpty()) {
-                uid = VideoStore.prefs(this).getString(
-                        "support_gallery_pending_uid", "");
-            }
-            VideoStore.prefs(this).edit()
-                    .remove("support_gallery_pending_uid").apply();
-            if (uid == null || uid.isEmpty()) {
-                uid = AccountSync.currentUid();
-            }
-            if (resultCode != RESULT_OK || data == null
-                    || data.getData() == null) {
-                Toast.makeText(this, "Nenhuma foto escolhida. "
-                        + "Nada foi enviado.",
-                        Toast.LENGTH_SHORT).show();
-                if ("support".equals(section)) show("support");
-                return;
-            }
-            if ("support".equals(section)) show("support");
-            handleSupportGalleryPhoto(uid, data.getData());
-            return;
-        }
         if (requestCode == REQ_CHAT_CAMERA && resultCode == RESULT_OK) {
             Bitmap photo = null;
             if (data != null && data.getExtras() != null) {
@@ -16320,7 +15754,7 @@ public class MainActivity extends Activity {
             if (granted && !supportPhotoPendingUid.isEmpty()) {
                 String uid = supportPhotoPendingUid;
                 supportPhotoPendingUid = "";
-                launchSupportSystemCamera(uid);
+                openSupportPhotoCapture(uid);
             } else {
                 supportPhotoPendingUid = "";
                 Toast.makeText(this, "Sem câmera, nenhuma foto foi "
@@ -16378,61 +15812,20 @@ public class MainActivity extends Activity {
         });
     }
 
-    private static final java.util.Set<String> LOCAL_THUMB_IN_FLIGHT =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-
     private void loadThumbnail(ImageView image, Uri uri) {
-        // 0.47.65 (ANR perfil): frame local em resolucao cheia,
-        // sem cache e repetido a cada rebuild da grade, retinha
-        // varios MB por celula e enfileirava retrievers sem teto.
+        // 0.47.61 (ANR grade): embed nao e arquivo;
+        // MediaMetadataRetriever nele prendia threads sem limite.
         String uriText = uri == null ? "" : uri.toString();
-        if (uriText.isEmpty() || uriText.startsWith("http://")
+        if (uriText.startsWith("http://")
                 || uriText.startsWith("https://")) return;
-        String cacheKey = "local:" + uriText;
-        image.setTag(cacheKey);
-        Bitmap cached;
-        synchronized (thumbCache) {
-            cached = thumbCache.get(cacheKey);
-        }
-        if (cached != null) {
-            image.setImageBitmap(cached);
-            return;
-        }
-        if (!LOCAL_THUMB_IN_FLIGHT.add(cacheKey)) return;
         THUMB_EXECUTOR.execute(() -> {
             MediaMetadataRetriever retriever = new MediaMetadataRetriever();
             try {
-                if (image.getParent() == null
-                        || !cacheKey.equals(image.getTag())) return;
                 retriever.setDataSource(this, uri);
-                Bitmap bitmap;
-                if (Build.VERSION.SDK_INT >= 27) {
-                    bitmap = retriever.getScaledFrameAtTime(
-                            1_000_000,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            360, 570);
-                } else {
-                    Bitmap full = retriever.getFrameAtTime(
-                            1_000_000,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                    bitmap = full == null ? null
-                            : Bitmap.createScaledBitmap(full, 360, 570, true);
-                    if (full != null && bitmap != full) full.recycle();
-                }
-                if (bitmap == null) return;
-                synchronized (thumbCache) {
-                    thumbCache.put(cacheKey, bitmap);
-                    trimThumbCacheLocked();
-                }
-                runOnUiThread(() -> {
-                    if (image.getParent() != null
-                            && cacheKey.equals(image.getTag())) {
-                        image.setImageBitmap(bitmap);
-                    }
-                });
+                Bitmap bitmap = retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                if (bitmap != null) runOnUiThread(() -> image.setImageBitmap(bitmap));
             } catch (Exception ignored) {
             } finally {
-                LOCAL_THUMB_IN_FLIGHT.remove(cacheKey);
                 try { retriever.release(); } catch (Exception ignored) {}
             }
         });
