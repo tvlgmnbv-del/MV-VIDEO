@@ -168,6 +168,29 @@ public class MainActivity extends Activity {
     private static final int FEED_PAGE_SIZE = 30;
     private static final int EXAMPLE_CATALOG_SIZE = 240;
     private final Set<String> seenFeedIds = new HashSet<>();
+    // 0.47.37: já vistos lembrados entre aberturas — o feed usa
+    // o catálogo inteiro (1.885) antes de repetir, em vez de
+    // sortear quase os mesmos a cada abertura.
+    private boolean persistentSeenLoaded = false;
+
+    private void loadPersistentSeen() {
+        if (persistentSeenLoaded) return;
+        persistentSeenLoaded = true;
+        try {
+            java.util.Set<String> saved = VideoStore.prefs(this)
+                    .getStringSet("feed_seen_ids_v1", null);
+            if (saved != null) seenFeedIds.addAll(saved);
+        } catch (Exception ignored) { }
+    }
+
+    private void savePersistentSeen() {
+        try {
+            VideoStore.prefs(this).edit()
+                    .putStringSet("feed_seen_ids_v1",
+                            new HashSet<>(seenFeedIds))
+                    .apply();
+        } catch (Exception ignored) { }
+    }
     private int feedTotal = 0;
     private ObjectAnimator coverAnimator;
     private Runnable watermarkCycle;
@@ -741,15 +764,22 @@ public class MainActivity extends Activity {
                 // 0.47.17: já tem vídeo tocando (cache local): não
                 // reconstrói o feed nem reinicia o vídeo da tela;
                 // só acrescenta os novos no fim da fila.
+                loadPersistentSeen();
                 java.util.Set<String> present = new HashSet<>();
                 for (VideoStore.VideoItem v : feedItems) present.add(v.id);
+                List<VideoStore.VideoItem> fresh = new ArrayList<>();
                 for (VideoStore.VideoItem v : videos) {
                     if (v.durationSeconds > 60) continue;
-                    if (present.add(v.id)) {
-                        feedItems.add(v);
-                        seenFeedIds.add(v.id);
-                    }
+                    if (seenFeedIds.contains(v.id)) continue;
+                    if (present.add(v.id)) fresh.add(v);
                 }
+                Collections.shuffle(fresh, new Random());
+                for (VideoStore.VideoItem v
+                        : interleaveFeedByAuthor(fresh)) {
+                    feedItems.add(v);
+                    seenFeedIds.add(v.id);
+                }
+                savePersistentSeen();
                 feedTotal = feedItems.size();
                 preloadNextYoutubeVideos();
             }
@@ -2522,25 +2552,41 @@ public class MainActivity extends Activity {
             }
         }
         feedTotal = filtered.size();
-        int added = addFeedPage(filtered);
-        if (added == 0 && !seenFeedIds.isEmpty()) {
-            // Já viu tudo nesta sessão: recomeça do início em vez de
-            // deixar o feed vazio.
+        boolean mainFeed = !showingSearchResults
+                && searchQuery.isEmpty()
+                && "all".equals(categoryFilter)
+                && "for_you".equals(feedTab);
+        if (mainFeed) loadPersistentSeen();
+        int added = addFeedPage(filtered, mainFeed);
+        if (added == 0 && mainFeed && !seenFeedIds.isEmpty()) {
+            // Esgotou o catálogo inteiro: só agora recomeça,
+            // mantendo os da tela atual fora da nova rodada.
             seenFeedIds.clear();
-            added = addFeedPage(filtered);
+            for (VideoStore.VideoItem v : feedItems) {
+                seenFeedIds.add(v.id);
+            }
+            savePersistentSeen();
+            added = addFeedPage(filtered, true);
         }
+        if (mainFeed) savePersistentSeen();
         return added;
     }
 
-    private int addFeedPage(List<VideoStore.VideoItem> filtered) {
+    private int addFeedPage(List<VideoStore.VideoItem> filtered,
+            boolean mainFeed) {
         // 0.47.18: monta a página sem repetir vídeo na sessão e
         // sem deixar dois vídeos do mesmo autor colados, nem na
         // virada de uma página para outra, quando houver outro
         // autor disponível.
+        // Catálogo inteiro como candidato (sem corte nos
+        // primeiros): vídeos escondidos também entram na fila.
+        java.util.Set<String> inFeed = new HashSet<>();
+        for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
         List<VideoStore.VideoItem> candidates = new ArrayList<>();
         for (VideoStore.VideoItem video : filtered) {
-            if (candidates.size() >= FEED_PAGE_SIZE * 3) break;
-            if (!seenFeedIds.contains(video.id)) candidates.add(video);
+            if (inFeed.contains(video.id)) continue;
+            if (mainFeed && seenFeedIds.contains(video.id)) continue;
+            candidates.add(video);
         }
         int added = 0;
         while (added < FEED_PAGE_SIZE && !candidates.isEmpty()) {
