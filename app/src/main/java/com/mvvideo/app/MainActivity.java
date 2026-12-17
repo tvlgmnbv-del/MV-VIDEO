@@ -873,7 +873,7 @@ public class MainActivity extends Activity {
                     if (getVisibility() == View.VISIBLE) {
                         // 10 quadros/s bastam para o letreiro e
                         // não disputam a tela com o vídeo.
-                        postInvalidateDelayed(250);
+                        postInvalidateDelayed(400);
                     }
                 }
             };
@@ -3800,7 +3800,7 @@ public class MainActivity extends Activity {
                             }
                         }
                     });
-        }, youtubeLoadingChecks == 0 ? 450 : 900);
+        }, youtubeLoadingChecks == 0 ? 900 : 1800);
         // 0.47.31: primeira conferência em ~0,45 s — detecta o
         // vídeo tocando, tira a miniatura e manda tocar mais
         // cedo; prazo total e pulos continuam os mesmos.
@@ -3857,8 +3857,9 @@ public class MainActivity extends Activity {
                             watchYoutubeEnded(webView, gen);
                         }
                     });
-        // 0.47.48 (ANR): conferir o fim a cada 2,5 s basta.
-        }, 2500);
+        // 0.47.59 (ANR no feed): conferir o fim a cada 3,5 s
+        // basta e disputa menos com o vídeo tocando.
+        }, 3500);
     }
 
     private WebView createYoutubeWebView() {
