@@ -92,6 +92,7 @@ import java.util.Random;
 
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
@@ -3946,6 +3947,26 @@ public class MainActivity extends Activity {
     // padrão do ExoPlayer), buffer curto para vídeo curto e
     // pré-carga pausada/muda do próximo direto, quando houver.
 
+    // MP4/M4V direto, HLS (.m3u8) e MPEG-DASH (.mpd): o tipo
+    // vai explícito para o ExoPlayer escolher o módulo certo
+    // mesmo quando a URL tem parâmetros depois da extensão.
+    private MediaItem directMediaItem(String uri) {
+        String clean = uri == null ? ""
+                : uri.toLowerCase(Locale.ROOT);
+        int q = clean.indexOf('?');
+        if (q >= 0) clean = clean.substring(0, q);
+        int hash = clean.indexOf('#');
+        if (hash >= 0) clean = clean.substring(0, hash);
+        MediaItem.Builder builder = new MediaItem.Builder()
+                .setUri(uri);
+        if (clean.endsWith(".m3u8")) {
+            builder.setMimeType(MimeTypes.APPLICATION_M3U8);
+        } else if (clean.endsWith(".mpd")) {
+            builder.setMimeType(MimeTypes.APPLICATION_MPD);
+        }
+        return builder.build();
+    }
+
     private ExoPlayer buildDirectExoPlayer() {
         // Buffer pensado para clipe curto: começa com pouco (não
         // espera baixar tudo) e guarda alguns segundos à frente
@@ -4015,7 +4036,7 @@ public class MainActivity extends Activity {
             ExoPlayer player = buildDirectExoPlayer();
             player.setVolume(0f);
             player.setRepeatMode(Player.REPEAT_MODE_OFF);
-            player.setMediaItem(MediaItem.fromUri(next.uri));
+            player.setMediaItem(directMediaItem(next.uri));
             player.setPlayWhenReady(false);
             player.prepare();
             preloadExoPlayer = player;
@@ -4049,7 +4070,7 @@ public class MainActivity extends Activity {
             } else {
                 releasePreloadExo();
                 player = buildDirectExoPlayer();
-                player.setMediaItem(MediaItem.fromUri(video.uri));
+                player.setMediaItem(directMediaItem(video.uri));
             }
             currentExoPlayer = player;
             currentExoUri = video.uri;

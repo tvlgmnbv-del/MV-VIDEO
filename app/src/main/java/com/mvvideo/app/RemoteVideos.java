@@ -771,7 +771,12 @@ final class RemoteVideos {
         String clean = uri.toLowerCase(java.util.Locale.ROOT);
         int q = clean.indexOf('?');
         if (q >= 0) clean = clean.substring(0, q);
-        return clean.endsWith(".mp4") || clean.endsWith(".m4v");
+        int hash = clean.indexOf('#');
+        if (hash >= 0) clean = clean.substring(0, hash);
+        // MP4/M4V direto + streaming HLS (.m3u8) e MPEG-DASH
+        // (.mpd) pelo Media3/ExoPlayer (módulos gratuitos).
+        return clean.endsWith(".mp4") || clean.endsWith(".m4v")
+                || clean.endsWith(".m3u8") || clean.endsWith(".mpd");
     }
 
     private static VideoStore.VideoItem fromDocument(DocumentSnapshot doc) {

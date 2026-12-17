@@ -82,8 +82,7 @@ dependencies {
     // 0.47.51 — Jetpack Media3/ExoPlayer híbrido: SÓ arquivo
     // direto MP4/M4V https (livre ou do usuário). YouTube
     // incorporado continua na WebView e vídeo local no VideoView.
-    // Módulo mínimo: sem media3-ui (usa SurfaceView direto) e sem
-    // exoplayer-hls/dash (nenhum .m3u8/.mpd no catálogo).
+    // Módulo mínimo: sem media3-ui (usa SurfaceView direto).
     // Versão 1.9.3 de propósito: é a última estável compatível
     // com compileSdk 35 deste projeto; a 1.11.1 atual exige
     // minCompileSdk 36 e quebraria a compilação. Medido nos AARs
@@ -92,6 +91,10 @@ dependencies {
     // o APK cresce cerca de 2 MB sem minificação — conferir o
     // tamanho real no GitHub Actions antes de lançar na setinha.
     implementation("androidx.media3:media3-exoplayer:1.9.3")
+    // 0.47.51 (Marco, 11:42) — protocolos de streaming gratuitos
+    // do Media3: HLS (.m3u8) e MPEG-DASH (.mpd), mesma versão.
+    implementation("androidx.media3:media3-exoplayer-hls:1.9.3")
+    implementation("androidx.media3:media3-exoplayer-dash:1.9.3")
 }
 
 // 0.47.44
