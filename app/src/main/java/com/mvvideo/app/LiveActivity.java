@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.PointF;
 import android.graphics.SurfaceTexture;
 import android.media.FaceDetector;
 import android.hardware.camera2.CameraAccessException;
@@ -61,6 +62,17 @@ public class LiveActivity extends Activity {
     // 0.47.38: foto do Marco no meio da tela da live. Some assim
     // que o teste facial começa e não fica durante a live.
     private ImageView marcoPhoto;
+    // 0.47.39: aviso amarelo (só antes do teste), quadradinho de
+    // espectadores perto do LIVE e estado do teste facial guiado.
+    private TextView warning;
+    private TextView viewerCount;
+    private int viewerTotal;
+    private int faceStep;
+    private long faceStepStartedAt;
+    private float faceBaseX = -1f;
+    private float faceBaseY = -1f;
+    private int firstSideSign;
+    private int firstTiltSign;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -74,6 +86,9 @@ public class LiveActivity extends Activity {
         // 0.47.21: foto do Marco logo abaixo do LIVE.
         marcoPhoto = findViewById(R.id.live_marco_photo);
         if (marcoPhoto != null) marcoPhoto.setImageBitmap(MarcoLivePhoto.bitmap());
+        warning = findViewById(R.id.live_warning);
+        viewerCount = findViewById(R.id.live_viewer_count);
+        setViewerCount(0);
         followers = Math.max(0, VideoStore.prefs(this).getInt("profile_followers", 0));
         likes = 0;
         for (VideoStore.VideoItem video : VideoStore.loadForAccount(
@@ -112,15 +127,44 @@ public class LiveActivity extends Activity {
     // imediatamente, deixando o espaço limpo para a câmera/rosto
     // da pessoa durante a verificação facial e a live. Se voltar
     // ou cancelar sem live, a foto volta como era.
+    // 0.47.39: assim que o teste começa, foto E aviso amarelo
+    // somem e não voltam em nenhum estado do teste/live — a
+    // câmera da pessoa aparece limpa. Só voltam se cancelar,
+    // negar permissão ou o teste ficar inconclusivo sem live.
     private void hideMarcoPhoto() {
         if (marcoPhoto != null) {
             marcoPhoto.setVisibility(android.view.View.GONE);
         }
+        if (warning != null) {
+            warning.setVisibility(android.view.View.GONE);
+        }
     }
 
     private void showMarcoPhoto() {
-        if (marcoPhoto != null && !live && !faceTestRunning) {
+        if (live || faceTestRunning || faceTestPassed) {
+            hideMarcoPhoto();
+            return;
+        }
+        if (marcoPhoto != null) {
             marcoPhoto.setVisibility(android.view.View.VISIBLE);
+        }
+        if (warning != null) {
+            warning.setVisibility(android.view.View.VISIBLE);
+        }
+    }
+
+    // Contador de espectadores do quadradinho perto do LIVE.
+    // Sem servidor de live ainda: número local honesto (0 =
+    // ninguém assistindo neste teste), sem inventar gente.
+    // Quando o servidor ligar, ele chama este mesmo método a
+    // cada pessoa que entrar/sair.
+    private void setViewerCount(int total) {
+        viewerTotal = Math.max(0, total);
+        if (viewerCount != null) {
+            viewerCount.setText(String.valueOf(viewerTotal));
+        }
+        if (viewers != null) {
+            viewers.setText(viewerTotal + " assistindo");
         }
     }
 
@@ -174,13 +218,14 @@ public class LiveActivity extends Activity {
         paused = true;
         closeCamera();
         status.setText("⏸ Live pausada — ninguém está vendo ou ouvindo você agora. Toque em Retomar Live para voltar.");
-        viewers.setText("Live pausada");
+        hideMarcoPhoto();
         updateLiveControls();
         Toast.makeText(this, "Live pausada.", Toast.LENGTH_SHORT).show();
     }
 
     private void resumeLive() {
         if (!live || !paused) return;
+        hideMarcoPhoto();
         paused = false;
         status.setText("Retomando a live…");
         updateLiveControls();
@@ -357,6 +402,7 @@ public class LiveActivity extends Activity {
         // denúncias, sem limite de lives por dia. Só maior de idade
         // aprovado no teste facial; live bloqueada permanentemente
         // nesta conta não faz mais live (resto da conta normal).
+        if (faceTestPassed || live || faceTestRunning) hideMarcoPhoto();
         if (!live) {
             boolean blocked = ModerationStore.isLiveBlocked(this);
             toggle.setEnabled(!blocked);
@@ -413,7 +459,7 @@ public class LiveActivity extends Activity {
         status.setText("Live bloqueada permanentemente nesta conta: " + reason
                 + ". O resto da sua conta continua normal.");
         faceTestRunning = false;
-        showMarcoPhoto();
+        hideMarcoPhoto();
         updateLiveGate(false);
     }
 
@@ -473,7 +519,7 @@ public class LiveActivity extends Activity {
         }
         faceTestRunning = true;
         status.setVisibility(android.view.View.VISIBLE);
-        status.setText("Teste facial: olhe para a câmera da frente…");
+        status.setText("Teste facial (uns 10 segundos): olhe para a câmera da frente…");
         // Abre a câmera só para o teste; ao detectar rosto, libera
         // começar a live naquele exato momento.
         if (!preview.isAvailable()) {
@@ -489,14 +535,40 @@ public class LiveActivity extends Activity {
     }
 
     private void openCameraForFaceTest() {
+        hideMarcoPhoto();
         openCamera();
-        // Dá tempo da imagem aparecer e procura rosto algumas vezes.
-        preview.postDelayed(() -> detectFaceAttempt(0), 1200);
+        faceStep = 0;
+        firstSideSign = 0;
+        firstTiltSign = 0;
+        faceBaseX = -1f;
+        faceBaseY = -1f;
+        faceStepStartedAt = System.currentTimeMillis();
+        showFaceStepPrompt();
+        // Dá tempo da imagem aparecer e começa a guiar a pessoa.
+        preview.postDelayed(this::detectFaceStep, 1200);
     }
 
-    private void detectFaceAttempt(int attempt) {
+    // 0.47.39: teste facial guiado de uns 10 segundos, um pedido
+    // por vez — olhar para a câmera, virar a cabeça para um lado,
+    // para o outro, para cima e para baixo. Obedeceu = aprovado.
+    private void showFaceStepPrompt() {
+        String[] prompts = {
+                "1 de 5 — Olhe para a câmera da frente 🙂",
+                "2 de 5 — Vire a cabeça para um lado ↩️",
+                "3 de 5 — Agora vire para o outro lado ↪️",
+                "4 de 5 — Levante a cabeça, olhe para cima ⬆️",
+                "5 de 5 — Abaixe a cabeça, olhe para baixo ⬇️"
+        };
+        if (faceStep >= 0 && faceStep < prompts.length) {
+            status.setVisibility(android.view.View.VISIBLE);
+            status.setText(prompts[faceStep]);
+        }
+    }
+
+    private void detectFaceStep() {
         if (!faceTestRunning) return;
-        boolean found = false;
+        hideMarcoPhoto();
+        FaceDetector.Face face = null;
         try {
             Bitmap bitmap = preview.getBitmap(320, 320);
             if (bitmap != null) {
@@ -504,30 +576,90 @@ public class LiveActivity extends Activity {
                 FaceDetector detector = new FaceDetector(
                         rgb.getWidth(), rgb.getHeight(), 1);
                 FaceDetector.Face[] faces = new FaceDetector.Face[1];
-                found = detector.findFaces(rgb, faces) > 0;
+                if (detector.findFaces(rgb, faces) > 0) face = faces[0];
             }
         } catch (Exception ignored) {
         }
-        if (found) {
-            faceTestRunning = false;
-            faceTestPassed = true;
-            closeCamera();
-            status.setText("Teste aprovado ✅ Você pode iniciar a live agora.");
-            updateLiveGate(false);
-            Toast.makeText(this, "Teste aprovado! Toque em Começar live.",
-                    Toast.LENGTH_LONG).show();
+        long inStep = System.currentTimeMillis() - faceStepStartedAt;
+        boolean done = false;
+        if (face != null) {
+            PointF mid = new PointF();
+            face.getMidPoint(mid);
+            float poseY = face.pose(FaceDetector.Face.EULER_Y);
+            float poseX = face.pose(FaceDetector.Face.EULER_X);
+            if (faceStep == 0) {
+                // Rosto de verdade olhando para a câmera: guarda a
+                // posição central como referência dos movimentos.
+                if (faceBaseX < 0) {
+                    faceBaseX = mid.x;
+                    faceBaseY = mid.y;
+                }
+                done = inStep >= 1500;
+            } else if (faceStep == 1 || faceStep == 2) {
+                // Virar para um lado e depois para o outro: aceita
+                // a pose da cabeça ou o deslocamento do rosto, em
+                // qualquer sentido primeiro — o segundo tem que ser
+                // o sentido contrário.
+                int sign = 0;
+                if (Math.abs(poseY) >= 12f) sign = poseY > 0 ? 1 : -1;
+                else if (faceBaseX >= 0 && Math.abs(mid.x - faceBaseX) >= 26f) {
+                    sign = mid.x > faceBaseX ? 1 : -1;
+                }
+                if (sign != 0 && inStep >= 700) {
+                    if (faceStep == 1) {
+                        firstSideSign = sign;
+                        done = true;
+                    } else {
+                        done = firstSideSign == 0 || sign == -firstSideSign;
+                    }
+                }
+            } else {
+                // Para cima e depois para baixo, idem.
+                int sign = 0;
+                if (Math.abs(poseX) >= 10f) sign = poseX > 0 ? 1 : -1;
+                else if (faceBaseY >= 0 && Math.abs(mid.y - faceBaseY) >= 22f) {
+                    sign = mid.y > faceBaseY ? 1 : -1;
+                }
+                if (sign != 0 && inStep >= 700) {
+                    if (faceStep == 3) {
+                        firstTiltSign = sign;
+                        done = true;
+                    } else {
+                        done = firstTiltSign == 0 || sign == -firstTiltSign;
+                    }
+                }
+            }
+        }
+        if (done) {
+            faceStep++;
+            if (faceStep >= 5) {
+                faceTestRunning = false;
+                faceTestPassed = true;
+                closeCamera();
+                hideMarcoPhoto();
+                status.setText("Teste aprovado ✅ Você pode iniciar a live agora.");
+                updateLiveGate(false);
+                Toast.makeText(this, "Teste aprovado! Toque em Começar live.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            faceStepStartedAt = System.currentTimeMillis();
+            showFaceStepPrompt();
+            preview.postDelayed(this::detectFaceStep, 350);
             return;
         }
-        if (attempt < 4) {
-            preview.postDelayed(() -> detectFaceAttempt(attempt + 1), 900);
+        // Tempo generoso por passo; se não der para ler o rosto/
+        // movimento, é inconclusivo: não libera, não bloqueia,
+        // não pune — a pessoa tenta de novo com boa luz.
+        if (inStep < 6000) {
+            preview.postDelayed(this::detectFaceStep, 300);
             return;
         }
-        // Inconclusivo: não libera, não bloqueia, não pune.
         faceTestRunning = false;
         closeCamera();
-        status.setText("Não consegui confirmar seu rosto no teste. "
+        status.setText("Não consegui confirmar o movimento da cabeça no teste. "
                 + "A live não foi liberada desta vez, sem nenhuma punição. "
-                + "Tente de novo com boa luz, olhando para a câmera.");
+                + "Tente de novo com boa luz, seguindo os pedidos na tela.");
         showMarcoPhoto();
         updateLiveGate(false);
     }
@@ -645,12 +777,13 @@ public class LiveActivity extends Activity {
                                         CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
                                 session.setRepeatingRequest(builder.build(), null, handler);
                                 runOnUiThread(() -> {
+                                    hideMarcoPhoto();
                                     live = true;
                                     paused = false;
                                     toggle.setText("Encerrar live");
                                     updateLiveControls();
                                     status.setText("Você está em live local de teste. Mantenha a roupa: expor o corpo de forma inadequada encerra a live e gera advertência. Servidor ainda não ligado.");
-                                    viewers.setText("0 assistindo neste teste");
+                                    setViewerCount(0);
                                     VideoStore.addNotification(LiveActivity.this, "Você fez uma live local de teste no Via Láxia.");
                                 });
                             } catch (Exception e) {
@@ -677,7 +810,7 @@ public class LiveActivity extends Activity {
         toggle.setText(faceTestPassed ? "Começar live" : "Iniciar teste para live");
         updateLiveControls();
         status.setText("Live encerrada. Quando ligar o servidor, outras pessoas poderão assistir.");
-        viewers.setText("0 assistindo neste teste");
+        setViewerCount(0);
         closeCamera();
         showMarcoPhoto();
     }
@@ -718,6 +851,12 @@ public class LiveActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (live && !paused) stopLive();
-        else closeCamera();
+        else {
+            if (faceTestRunning) {
+                faceTestRunning = false;
+                showMarcoPhoto();
+            }
+            closeCamera();
+        }
     }
 }
