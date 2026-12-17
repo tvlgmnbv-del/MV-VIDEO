@@ -12936,9 +12936,8 @@ public class MainActivity extends Activity {
                 (bal, received) ->
                 rechargeBalance.setText("Saldo: 💎 "
                         + formatCount((int) bal)));
-        card.addView(text("Caro usuário, após fazer o pagamento, "
-                + "vá no atendimento ao cliente e envie o "
-                + "comprovante para validar a sua compra.",
+        card.addView(text("Após o pagamento, vá ao suporte e envie o "
+                + "comprovante para validar.",
                 "#555555", 15, false));
         if (pixCopied && pixOrderId != null
                 && !pixConfirmedNotified) {
