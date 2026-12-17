@@ -30,7 +30,7 @@ import java.util.Map;
  */
 final class PixDiamonds {
 
-    static final int[] PACK_DIAMONDS = {10, 20, 30, 40, 50, 100};
+    static final int[] PACK_DIAMONDS = {10, 20, 30, 40, 50, 100, 150, 200};
 
     static int amountReais(int diamonds) {
         return diamonds / 2;

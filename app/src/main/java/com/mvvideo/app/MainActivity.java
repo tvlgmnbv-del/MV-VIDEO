@@ -9326,11 +9326,21 @@ public class MainActivity extends Activity {
     private ListenerRegistration pixOrderListener;
 
     private void addPixDiamondPacks(final String myUid) {
-        creatorCard("💎 Comprar diamantes pelo Pix",
-                "Escolha o pacote, continue para o pagamento e pague pelo "
-                + "Pix do seu banco. Assim que o pagamento for confirmado, "
-                + "os diamantes entram na sua conta.");
+        // 0.47.47: tela branca "Recarregar diamantes" (amostra das
+        // fotos do Marco), pacotes na escala dele 10 = 5 reais.
         LinearLayout card = lightCard();
+        card.setBackgroundColor(Color.WHITE);
+        card.addView(text("Recarregar diamantes", "#111111", 24, true));
+        final TextView rechargeBalance = text("Saldo: 💎 …",
+                "#333333", 17, false);
+        card.addView(rechargeBalance);
+        DiamondStore.listenBalance(myUid, (bal, received) ->
+                rechargeBalance.setText("Saldo: 💎 "
+                        + formatCount((int) bal)));
+        card.addView(text("Escolha o pacote e confirme. Depois copie a "
+                + "chave Pix e pague em até 4 minutos. Pagamento "
+                + "confirmado, os diamantes entram na sua carteira.",
+                "#555555", 15, false));
         final java.util.List<Button> packButtons = new ArrayList<>();
         LinearLayout row = null;
         for (int i = 0; i < PixDiamonds.PACK_DIAMONDS.length; i++) {
@@ -9370,7 +9380,18 @@ public class MainActivity extends Activity {
             row.addView(pack);
         }
         Button continueButton = button("Continuar para pagamento", true);
-        continueButton.setOnClickListener(v -> startPixPayment(myUid));
+        continueButton.setOnClickListener(v -> {
+            int diamonds = pixSelectedDiamonds;
+            new AlertDialog.Builder(this)
+                    .setTitle("Confirmar recarga")
+                    .setMessage("💎 " + diamonds + " diamantes por R$ "
+                            + PixDiamonds.amountReais(diamonds)
+                            + " pelo Pix?")
+                    .setNegativeButton("Voltar", null)
+                    .setPositiveButton("Confirmar",
+                            (dialog, which) -> startPixPayment(myUid))
+                    .show();
+        });
         card.addView(continueButton);
         content.addView(card);
     }
@@ -9426,7 +9447,11 @@ public class MainActivity extends Activity {
         qp.setMargins(0, dp(14), 0, dp(6));
         qr.setLayoutParams(qp);
         card.addView(qr);
-        final TextView codeView = text(payload, "#111111", 13, false);
+        final TextView keyView = text("Chave Pix: " + pixKey,
+                "#1B8A2A", 15, true);
+        keyView.setPadding(0, dp(8), 0, 0);
+        card.addView(keyView);
+        final TextView codeView = text(payload, "#1B8A2A", 13, false);
         codeView.setTextIsSelectable(true);
         codeView.setPadding(0, dp(8), 0, dp(8));
         card.addView(codeView);
@@ -9451,6 +9476,8 @@ public class MainActivity extends Activity {
                 clipboard.setPrimaryClip(
                         ClipData.newPlainText("Pix Via Láxia", payload));
             }
+            keyView.setTextColor(Color.rgb(21, 101, 192));
+            codeView.setTextColor(Color.rgb(21, 101, 192));
             Toast.makeText(this, "Código Pix copiado! "
                     + "Cole no banco e pague em até 4 minutos.",
                     Toast.LENGTH_LONG).show();
@@ -9474,6 +9501,7 @@ public class MainActivity extends Activity {
             }.start();
         };
         qr.setOnClickListener(copyAction);
+        keyView.setOnClickListener(copyAction);
         codeView.setOnClickListener(copyAction);
         copy.setOnClickListener(copyAction);
 
@@ -9483,7 +9511,7 @@ public class MainActivity extends Activity {
                 .addSnapshotListener((doc, error) -> {
                     if (doc == null) return;
                     if ("concluido".equals(doc.getString("status"))) {
-                        statusView.setText("✅ Pagamento confirmado! +"
+                        statusView.setText("✅ Pagamento confirmado! Diamantes na sua carteira: +"
                                 + diamonds + " 💎 na sua conta.");
                         if (pixCountdown != null) pixCountdown.cancel();
                         timerView.setText("");
