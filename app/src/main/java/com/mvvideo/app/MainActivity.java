@@ -1886,6 +1886,7 @@ public class MainActivity extends Activity {
         else if ("game".equals(next)) showGame();
         else if ("messages".equals(next)) showMessages();
         else if ("support".equals(next)) showSupportScreen();
+        else if ("access_board".equals(next)) showAccessBoard();
         else if ("player".equals(next)) showLocalPlayer();
         else showProfile();
     }
@@ -5466,6 +5467,18 @@ public class MainActivity extends Activity {
         actionsParams.bottomMargin = dp(12);
         page.addView(actions, actionsParams);
 
+        TextView accessSquare = text("▦", "#FFFFFF", 24, true);
+        accessSquare.setGravity(Gravity.CENTER);
+        accessSquare.setContentDescription("Quadro de Acesso");
+        GradientDrawable accessBg = new GradientDrawable();
+        accessBg.setColor(Color.rgb(211, 0, 0));
+        accessBg.setCornerRadius(dp(7));
+        accessSquare.setBackground(accessBg);
+        LinearLayout.LayoutParams accessParams = new LinearLayout.LayoutParams(dp(42), dp(42));
+        accessParams.bottomMargin = dp(8);
+        accessSquare.setLayoutParams(accessParams);
+        accessSquare.setOnClickListener(v -> show("access_board"));
+        actions.addView(accessSquare);
         actions.addView(ownerAvatar(video));
         if (!video.own) {
             boolean realOwner = video.remote && video.ownerId != null
@@ -16530,6 +16543,213 @@ public class MainActivity extends Activity {
                 try { retriever.release(); } catch (Exception ignored) {}
             }
         });
+    }
+
+    // 0.47.73 Quadro de Acesso: estrutura pronta, senha ainda nao
+    // gerada por Marco. Nenhum codigo fica no APK nem e gravado:
+    // so o pedido de permissao vai ao Firebase/Apoio.
+    private void showAccessBoard() {
+        addTitle("Quadro de Acesso");
+        addText("Espaço fechado do Via Láxia. A senha ainda será gerada por Marco; por enquanto, peça permissão e aguarde a liberação dele.", "#D8D8E8", 16);
+        String uid = AccountSync.currentUid();
+        if (uid == null || uid.isEmpty() || !AccountSync.isSignedIn()) {
+            addText("Entre na sua conta para pedir acesso.", "#FFD54F", 16);
+            Button login = button("Entrar na conta", true);
+            login.setOnClickListener(v -> show("account_login"));
+            content.addView(login);
+            return;
+        }
+        TextView status = text("Conferindo sua liberação…", "#FFFFFF", 16, true);
+        status.setPadding(0, dp(16), 0, dp(8));
+        content.addView(status);
+        FirebaseBackend.firestore().collection("access_board_members")
+                .document(uid).get()
+                .addOnSuccessListener(doc -> {
+                    if (!"access_board".equals(section)) return;
+                    if (doc.exists() && "liberado".equals(doc.getString("status"))) {
+                        status.setText("Acesso liberado por Marco ✅");
+                        showAccessBoardInside(uid);
+                    } else {
+                        status.setText("Aguardando liberação de Marco.");
+                        showAccessBoardRequest(uid);
+                    }
+                })
+                .addOnFailureListener(e -> {
+                    if (!"access_board".equals(section)) return;
+                    status.setText("Não consegui conferir agora. Seu acesso não foi liberado automaticamente.");
+                    showAccessBoardRequest(uid);
+                });
+    }
+
+    private void showAccessBoardRequest(String uid) {
+        EditText code = input("Código: 4 números + 1 letra ou sinal", "");
+        code.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        content.addView(code);
+        Button ask = button("Pedir permissão a Marco", true);
+        ask.setOnClickListener(v -> {
+            String value = code.getText().toString().trim();
+            int digits = 0, other = 0;
+            for (int i = 0; i < value.length(); i++) {
+                if (Character.isDigit(value.charAt(i))) digits++;
+                else other++;
+            }
+            if (value.length() != 5 || digits != 4 || other != 1) {
+                Toast.makeText(this, "Digite 4 números e 1 letra ou sinal.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            ask.setEnabled(false);
+            SharedPreferences prefs = VideoStore.prefs(this);
+            Map<String, Object> req = new HashMap<>();
+            req.put("uid", uid);
+            req.put("userName", supportSenderName(prefs));
+            req.put("userNumber", prefs.getLong("profile_member_number", 0L));
+            req.put("userEmail", prefs.getString("profile_email", ""));
+            req.put("status", "aguardando_liberacao");
+            req.put("codeFormat", "4_numeros_1_letra_ou_sinal");
+            try {
+                byte[] dig = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(value.toUpperCase(java.util.Locale.ROOT)
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                StringBuilder hex = new StringBuilder();
+                for (byte b : dig) hex.append(String.format("%02x", b));
+                req.put("codeHash", hex.toString());
+            } catch (Exception ignored) { }
+            req.put("createdAt", FieldValue.serverTimestamp());
+            req.put("updatedAt", FieldValue.serverTimestamp());
+            FirebaseBackend.firestore().collection("access_board_requests")
+                    .document(uid).set(req, SetOptions.merge())
+                    .addOnSuccessListener(ignored -> {
+                        Map<String, Object> msg = new HashMap<>();
+                        fillSupportIdentity(msg, uid, prefs);
+                        msg.put("type", "text");
+                        msg.put("text", "🔴 Pedido de permissão: Quadro de Acesso. Aguardando sua liberação, Marco.");
+                        sendSupportMediaMessage(uid, msg,
+                                "🔴 Pedido Quadro de Acesso",
+                                () -> ask.setEnabled(true),
+                                () -> ask.setEnabled(true));
+                    })
+                    .addOnFailureListener(e -> {
+                        ask.setEnabled(true);
+                        Toast.makeText(this, supportSendError(e),
+                                Toast.LENGTH_LONG).show();
+                    });
+        });
+        content.addView(ask);
+        addText("O código digitado não é guardado em texto. Marco confere e libera quem ele aprovar.", "#BDBDD0", 14);
+    }
+
+    private void showAccessBoardInside(String uid) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        addSectionTitle("Seu perfil no Quadro");
+        EditText name = input("Nome", prefs.getString("profile_name", ""));
+        EditText whats = input("WhatsApp com DDD", prefs.getString("profile_phone", ""));
+        EditText email = input("E-mail", prefs.getString("profile_email", ""));
+        content.addView(name); content.addView(whats); content.addView(email);
+        Button save = button("Salvar perfil", true);
+        save.setOnClickListener(v -> {
+            Map<String, Object> profile = new HashMap<>();
+            profile.put("uid", uid);
+            profile.put("name", clean(name, supportSenderName(prefs)));
+            profile.put("whatsapp", whats.getText().toString().trim());
+            profile.put("email", email.getText().toString().trim());
+            profile.put("userNumber", prefs.getLong("profile_member_number", 0L));
+            profile.put("updatedAt", FieldValue.serverTimestamp());
+            FirebaseBackend.firestore().collection("access_board_profiles")
+                    .document(uid).set(profile, SetOptions.merge())
+                    .addOnSuccessListener(x -> {
+                        Toast.makeText(this, "Perfil salvo no Quadro ✅", Toast.LENGTH_LONG).show();
+                        show("access_board");
+                    })
+                    .addOnFailureListener(e -> Toast.makeText(this,
+                            supportSendError(e), Toast.LENGTH_LONG).show());
+        });
+        content.addView(save);
+        Button deleteProfile = button("Apagar meu perfil do Quadro", false);
+        deleteProfile.setOnClickListener(v -> FirebaseBackend.firestore()
+                .collection("access_board_profiles").document(uid).delete()
+                .addOnSuccessListener(x -> show("access_board")));
+        content.addView(deleteProfile);
+
+        addSectionTitle("Pessoas liberadas");
+        LinearLayout people = new LinearLayout(this);
+        people.setOrientation(LinearLayout.VERTICAL);
+        content.addView(people);
+        FirebaseBackend.firestore().collection("access_board_profiles")
+                .limit(50).get().addOnSuccessListener(snap -> {
+                    if (!"access_board".equals(section)) return;
+                    if (snap.isEmpty()) people.addView(text("Ninguém salvou perfil ainda.", "#D8D8E8", 15, false));
+                    for (com.google.firebase.firestore.DocumentSnapshot d : snap) {
+                        LinearLayout card = card();
+                        card.addView(text(String.valueOf(d.getString("name")), "#111118", 18, true));
+                        card.addView(text("WhatsApp: " + String.valueOf(d.getString("whatsapp"))
+                                + "\nE-mail: " + String.valueOf(d.getString("email")), "#333344", 15, false));
+                        people.addView(card);
+                    }
+                });
+
+        addSectionTitle("Espaço de todo mundo");
+        EditText postText = input("Escreva para discutir com o grupo", "");
+        EditText videoTitle = input("Título do vídeo (se for postar vídeo)", "");
+        EditText videoUrl = input("Link do vídeo (se for postar vídeo)", "");
+        content.addView(postText); content.addView(videoTitle); content.addView(videoUrl);
+        Button post = button("Postar no Quadro", true);
+        post.setOnClickListener(v -> {
+            String body = postText.getText().toString().trim();
+            String url = videoUrl.getText().toString().trim();
+            if (body.isEmpty() && url.isEmpty()) {
+                Toast.makeText(this, "Escreva algo ou cole o link do vídeo.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            Map<String, Object> data = new HashMap<>();
+            data.put("uid", uid);
+            data.put("userName", supportSenderName(prefs));
+            data.put("text", body);
+            data.put("videoTitle", videoTitle.getText().toString().trim());
+            data.put("videoUrl", url);
+            data.put("status", "publicado");
+            data.put("createdAt", FieldValue.serverTimestamp());
+            FirebaseBackend.firestore().collection("access_board_posts")
+                    .add(data)
+                    .addOnSuccessListener(x -> show("access_board"))
+                    .addOnFailureListener(e -> Toast.makeText(this,
+                            supportSendError(e), Toast.LENGTH_LONG).show());
+        });
+        content.addView(post);
+        LinearLayout posts = new LinearLayout(this);
+        posts.setOrientation(LinearLayout.VERTICAL);
+        content.addView(posts);
+        FirebaseBackend.firestore().collection("access_board_posts")
+                .limit(50).get().addOnSuccessListener(snap -> {
+                    if (!"access_board".equals(section)) return;
+                    if (snap.isEmpty()) posts.addView(text("Nenhuma postagem ainda.", "#D8D8E8", 15, false));
+                    for (com.google.firebase.firestore.DocumentSnapshot d : snap) {
+                        LinearLayout card = card();
+                        card.addView(text(String.valueOf(d.getString("userName")), "#111118", 17, true));
+                        String body = d.getString("text");
+                        if (body != null && !body.isEmpty())
+                            card.addView(text(body, "#222233", 16, false));
+                        String title = d.getString("videoTitle");
+                        String url = d.getString("videoUrl");
+                        if (url != null && !url.isEmpty()) {
+                            TextView link = text("▶ " + (title == null || title.isEmpty() ? "Vídeo" : title)
+                                    + "\n" + url, "#00695C", 15, true);
+                            link.setOnClickListener(v -> {
+                                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+                                catch (Exception e) { Toast.makeText(this, "Link inválido.", Toast.LENGTH_LONG).show(); }
+                            });
+                            card.addView(link);
+                        }
+                        if (uid.equals(d.getString("uid"))) {
+                            Button del = button("Apagar minha postagem", false);
+                            del.setOnClickListener(v -> d.getReference().delete()
+                                    .addOnSuccessListener(x -> show("access_board")));
+                            card.addView(del);
+                        }
+                        posts.addView(card);
+                    }
+                });
     }
 
     private LinearLayout card() {
