@@ -4201,8 +4201,12 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("Encaminhar vídeo")
-                .setItems(new CharSequence[]{"Para pessoas no Via Láxia", "Compartilhar fora do Via Láxia"}, (dialog, which) -> {
-                    if (which == 0) showForwardInside(video);
+                .setItems(new CharSequence[]{
+                        "💬 WhatsApp Business (inclusive status)",
+                        "Para pessoas no Via Láxia",
+                        "Compartilhar fora do Via Láxia"}, (dialog, which) -> {
+                    if (which == 0) shareWhatsApp(video);
+                    else if (which == 1) showForwardInside(video);
                     else shareOutside(video);
                 })
                 .setNegativeButton("Cancelar", null)
@@ -4231,6 +4235,139 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
+    }
+
+    // 0.47.41: compartilhar direto pelo WhatsApp Business
+    // (preferência do Marco), inclusive
+    // para o status. Arquivo só quando é baixável/livre (próprio
+    // ou dono permite e é arquivo direto); embed de terceiros
+    // vai como link + texto, sem baixar nem repostar protegido.
+    private void shareWhatsApp(VideoStore.VideoItem video) {
+        String link = video.uri != null
+                && video.uri.startsWith("http") ? video.uri : "";
+        String text = displayTitle(video)
+                + (video.caption == null || video.caption.isEmpty()
+                        ? "" : "\n" + video.caption)
+                + (link.isEmpty() ? "" : "\n\n" + link)
+                + "\n\nVi no Via Láxia 💚 Baixe o aplicativo: "
+                + "https://tvlgmnbv-del.github.io/MV-VIDEO/";
+        boolean canFile = video.uri != null && !video.uri.isEmpty()
+                && (video.own || video.allowDownload
+                        || video.allowVideoOnlyDownload)
+                && (video.uri.startsWith("content://")
+                        || video.uri.startsWith("file://")
+                        || isDirectVideoFile(video.uri));
+        if (!canFile) {
+            sendWhatsAppText(text, video);
+            return;
+        }
+        if (video.uri.startsWith("content://")
+                || video.uri.startsWith("file://")) {
+            sendWhatsAppVideo(Uri.parse(video.uri), text, video);
+            return;
+        }
+        Toast.makeText(this, "Preparando o vídeo para o WhatsApp Business…",
+                Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            Uri saved = null;
+            try { saved = saveVideoForShare(video); }
+            catch (Exception ignored) { }
+            Uri result = saved;
+            runOnUiThread(() -> {
+                if (result != null) {
+                    sendWhatsAppVideo(result, text, video);
+                } else {
+                    sendWhatsAppText(text, video);
+                }
+            });
+        }).start();
+    }
+
+    private boolean isDirectVideoFile(String uri) {
+        String lower = uri.toLowerCase();
+        int query = lower.indexOf('?');
+        if (query > 0) lower = lower.substring(0, query);
+        return lower.endsWith(".mp4") || lower.endsWith(".m4v")
+                || lower.endsWith(".mov");
+    }
+
+    private Uri saveVideoForShare(VideoStore.VideoItem video)
+            throws Exception {
+        String fileName = "via-laxia-"
+                + System.currentTimeMillis() + ".mp4";
+        try (InputStream input = getContentResolver()
+                .openInputStream(Uri.parse(video.uri))) {
+            if (input == null) return null;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "video/mp4");
+                values.put(MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/Via Láxia");
+                Uri target = getContentResolver().insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (target == null) return null;
+                try (OutputStream output =
+                             getContentResolver().openOutputStream(target)) {
+                    if (output == null) return null;
+                    copy(input, output);
+                }
+                return target;
+            }
+            File dir = new File(getExternalFilesDir(
+                    Environment.DIRECTORY_DOWNLOADS), "Via Láxia");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            File target = new File(dir, fileName);
+            try (OutputStream output = new FileOutputStream(target)) {
+                copy(input, output);
+            }
+            return Uri.fromFile(target);
+        }
+    }
+
+    private void sendWhatsAppVideo(Uri stream, String text,
+            VideoStore.VideoItem video) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("video/*");
+        intent.putExtra(Intent.EXTRA_STREAM, stream);
+        intent.putExtra(Intent.EXTRA_TEXT, text);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (!startWhatsAppPreferred(intent)) {
+            shareOutside(video);
+            return;
+        }
+        VideoStore.addShare(this, video);
+        renderFeedItem(video);
+    }
+
+    // Preferência do Marco: WhatsApp Business primeiro
+    // (com.whatsapp.w4b, inclusive status); se não estiver
+    // instalado, WhatsApp comum (com.whatsapp).
+    private boolean startWhatsAppPreferred(Intent intent) {
+        String[] packages = {"com.whatsapp.w4b", "com.whatsapp"};
+        for (String pkg : packages) {
+            try {
+                Intent attempt = new Intent(intent);
+                attempt.setPackage(pkg);
+                startActivity(attempt);
+                return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    private void sendWhatsAppText(String text,
+            VideoStore.VideoItem video) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TEXT, text);
+        if (!startWhatsAppPreferred(intent)) {
+            shareOutside(video);
+            return;
+        }
+        VideoStore.addShare(this, video);
+        renderFeedItem(video);
     }
 
     private void shareOutside(VideoStore.VideoItem video) {
