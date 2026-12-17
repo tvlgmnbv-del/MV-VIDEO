@@ -4003,17 +4003,20 @@ public class MainActivity extends Activity {
                     + "&&v.readyState>=3&&v.videoWidth>0)return 'ok';"
                     + (scanErrorText
                     ? "var t=document.body?(document.body.innerText||'').slice(0,600):'';"
-                    + "if(/Erro 153|Error 153|não está disponível|"
-                    + "indisponível|unavailable|não consegui tocar|"
-                    + "não é possível reproduzir|video unavailable|"
-                    + "playback error|sign in to confirm|"
-                    + "confirm your age|restricted|"
-                    + "no disponible|indisponivel|"
-                    + "video no disponible|"
-                    + "this video is private|video privado|"
-                    + "embedding.*disabled|"
-                    + "watch on youtube|ver no youtube|"
-                    + "idade|age-restricted/i.test(t))"
+                    // 0.47.68 (Marco): so erro explicito forte.
+                    // Palavra solta na pagina (idade, restricted,
+                    // watch on youtube) pulava video bom antes
+                    // de reproduzir.
+                    + "if(/Erro 153|Error 153|"
+                    + "este vídeo não está disponível|"
+                    + "this video is unavailable|"
+                    + "video unavailable|playback error|"
+                    + "sign in to confirm your age|"
+                    + "confirm your age|"
+                    + "this video is private|"
+                    + "embedding disabled|"
+                    + "playback on other websites has been "
+                    + "disabled/i.test(t))"
                     + "return 'error';"
                     : "")
                     + "return 'loading';})()";
@@ -4045,10 +4048,15 @@ public class MainActivity extends Activity {
                         // 0.47.27: prazo curto no Wi-Fi; no 3G um
                         // pouco mais, com a miniatura visível o
                         // tempo todo (nunca preto puro).
-                        long deadline = isSlowNetwork() ? 7000 : 3600;
+                        // 0.47.68 (Marco): video da tela reproduz
+                        // do comeco ao fim; timer nao pula antes
+                        // de reproduzir. Prazo longo so para
+                        // erro real/sem rede, com miniatura.
+                        long deadline = isSlowNetwork()
+                                ? 20000 : 12000;
                         if (!"error".equals(state)
                                 && elapsed < deadline
-                                && ++youtubeLoadingChecks < 18) {
+                                && ++youtubeLoadingChecks < 40) {
                             // Ainda carregando dentro do prazo de
                             // ~4 s: confere de novo rapidinho.
                             watchYoutubePlayer(webView);
@@ -4133,10 +4141,16 @@ public class MainActivity extends Activity {
                 return;
             }
             webView.evaluateJavascript(
+                    // 0.47.68: fim real confirmado — tocou de
+                    // verdade e chegou ao fim. ended prematuro
+                    // de previa/metadado nao pula o video.
                     "(function(){var v=document.querySelector('video');"
                     + "if(!v)return 'none';"
-                    + "if(v.ended)return 'ended';"
-                    + "if(v.duration>0&&v.currentTime>=v.duration-0.25)"
+                    + "if(v.duration>3&&v.currentTime>2"
+                    + "&&v.currentTime>=v.duration-0.35)"
+                    + "return 'ended';"
+                    + "if(v.ended&&v.duration>0"
+                    + "&&v.currentTime>=v.duration-1)"
                     + "return 'ended';"
                     + "return 'playing';})()",
                     value -> {
@@ -4995,18 +5009,21 @@ public class MainActivity extends Activity {
                     && "home".equals(section));
             // Vigia: não tocou em poucos segundos, pula sozinho
             // (sem marcar quebrado: pode ser só rede fraca).
+            // 0.47.68: sem pulo por timer curto; so erro real
+            // do player pula. Vigia longo so se nunca comecou.
             handler.postDelayed(() -> {
                 try {
                     if (currentExoPlayer == watched
                             && "home".equals(section)
                             && !userPausedVideo
                             && !currentExoRendered
+                            && watched.getCurrentPosition() <= 0
                             && !watched.isPlaying()) {
                         skipBrokenFeedVideo();
                     }
                 } catch (Throwable ignored) {
                 }
-            }, isSlowNetwork() ? 8000 : 4000);
+            }, isSlowNetwork() ? 20000 : 12000);
             return true;
         } catch (Throwable failed) {
             // Criar o ExoPlayer falhou: limpa e devolve false para
@@ -5211,10 +5228,11 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> {
                 if (currentVideoView == videoView
                         && "home".equals(section) && !userPausedVideo
+                        && videoView.getCurrentPosition() <= 0
                         && !videoView.isPlaying()) {
                     skipBrokenFeedVideo();
                 }
-            }, isSlowNetwork() ? 8000 : 4000);
+            }, isSlowNetwork() ? 20000 : 12000);
             videoView.setOnPreparedListener(mp -> {
                 // 0.47.18: sem loop — terminou, avança sozinho.
                 mp.setLooping(false);
