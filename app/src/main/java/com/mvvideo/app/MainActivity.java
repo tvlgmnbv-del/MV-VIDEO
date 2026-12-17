@@ -203,9 +203,94 @@ public class MainActivity extends Activity {
     // tudo de uma vez e repetir o que acabou de assistir.
     private final java.util.LinkedHashSet<String> seenFeedIds =
             new java.util.LinkedHashSet<>();
-    private static final int SEEN_FEED_MAX = 3000;
+    // 0.47.56: teto alto para o catálogo inteiro (meta 26 mil)
+    // caber na memória de vistos sem repetir ao reabrir.
+    private static final int SEEN_FEED_MAX = 30000;
     private boolean persistentSeenLoaded = false;
     private long lastSeenSavedAt = 0L;
+    // 0.47.56 (Marco): nenhum vídeo repetido NESTA sessão, mesmo
+    // que a memória persistente seja liberada por esgotamento.
+    private final java.util.LinkedHashSet<String> sessionSeenFeedIds =
+            new java.util.LinkedHashSet<>();
+    // Últimos autores exibidos no feed principal (janela de 10),
+    // guardados no aparelho: a regra do autor vale ao voltar de
+    // outra tela e ao reabrir o aplicativo.
+    private final List<String> recentFeedAuthors = new ArrayList<>();
+    private boolean recentFeedAuthorsLoaded = false;
+
+    private void loadRecentFeedAuthors() {
+        if (recentFeedAuthorsLoaded) return;
+        recentFeedAuthorsLoaded = true;
+        try {
+            String raw = VideoStore.prefs(this)
+                    .getString("feed_recent_authors_v1", "");
+            if (raw != null && !raw.isEmpty()) {
+                org.json.JSONArray array = new org.json.JSONArray(raw);
+                for (int i = 0; i < array.length(); i++) {
+                    String author = array.optString(i, "");
+                    if (!author.isEmpty()) {
+                        recentFeedAuthors.add(author);
+                    }
+                }
+            }
+            while (recentFeedAuthors.size() > FeedOrder.AUTHOR_GAP) {
+                recentFeedAuthors.remove(0);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // Chave de autor para a janela do feed: autor sem nome/@/id
+    // conta como autor único daquele vídeo, nunca como "todo
+    // mundo é a mesma pessoa".
+    private String feedOrderAuthorKey(VideoStore.VideoItem video) {
+        String key = feedAuthorKey(video);
+        return key.isEmpty() ? "video:" + video.id : key;
+    }
+
+    private boolean isMainFeedNow() {
+        return !profileFeedMode && !showingSearchResults
+                && searchQuery.isEmpty()
+                && "all".equals(categoryFilter)
+                && "for_you".equals(feedTab)
+                && "home".equals(section);
+    }
+
+    private void recordRecentFeedAuthor(VideoStore.VideoItem video) {
+        loadRecentFeedAuthors();
+        recentFeedAuthors.add(feedOrderAuthorKey(video));
+        while (recentFeedAuthors.size() > FeedOrder.AUTHOR_GAP) {
+            recentFeedAuthors.remove(0);
+        }
+        try {
+            org.json.JSONArray array = new org.json.JSONArray();
+            for (String author : recentFeedAuthors) array.put(author);
+            VideoStore.prefs(this).edit()
+                    .putString("feed_recent_authors_v1",
+                            array.toString())
+                    .apply();
+        } catch (Exception ignored) { }
+    }
+
+    // Janela que a próxima página tem que respeitar: autores do
+    // fim da fila já montada (vão aparecer antes da página nova)
+    // ou, com a fila vazia (reabriu/remontou), os últimos autores
+    // exibidos guardados no aparelho.
+    private List<String> feedWindowSeed(boolean mainFeed) {
+        List<String> seed = new ArrayList<>();
+        if (!feedItems.isEmpty()) {
+            int from = Math.max(0,
+                    feedItems.size() - FeedOrder.AUTHOR_GAP);
+            for (int i = from; i < feedItems.size(); i++) {
+                seed.add(feedOrderAuthorKey(feedItems.get(i)));
+            }
+            return seed;
+        }
+        if (mainFeed) {
+            loadRecentFeedAuthors();
+            seed.addAll(recentFeedAuthors);
+        }
+        return seed;
+    }
 
     private void loadPersistentSeen() {
         if (persistentSeenLoaded) return;
@@ -262,6 +347,7 @@ public class MainActivity extends Activity {
     // montar a página/fila não queima vídeo nenhum.
     private void markFeedVideoSeen(String videoId) {
         if (videoId == null || videoId.isEmpty()) return;
+        sessionSeenFeedIds.add(videoId);
         loadPersistentSeen();
         seenFeedIds.remove(videoId);
         seenFeedIds.add(videoId);
@@ -1019,26 +1105,22 @@ public class MainActivity extends Activity {
                     }
                     if (isBrokenFeedVideo(v)) continue;
                     if (seenFeedIds.contains(v.id)) continue;
+                    if (sessionSeenFeedIds.contains(v.id)) continue;
                     if (present.add(v.id)) fresh.add(v);
                 }
-                Collections.shuffle(fresh, new Random());
+                // 0.47.56: novos entram respeitando a janela de
+                // 10 autores a partir do fim da fila atual (antes
+                // só evitava o mesmo autor colado na virada).
+                // Teto por chegada: o resto entra nas próximas
+                // páginas a partir do catálogo, sem travar a tela
+                // ordenando milhares de uma vez.
                 List<VideoStore.VideoItem> ordered =
-                        interleaveFeedByAuthor(fresh);
-                // Nunca o mesmo autor colado na virada da fila.
-                if (!feedItems.isEmpty() && ordered.size() > 1) {
-                    String lastAuthor = feedAuthorKey(
-                            feedItems.get(feedItems.size() - 1));
-                    if (lastAuthor.equals(
-                            feedAuthorKey(ordered.get(0)))) {
-                        for (int i = 1; i < ordered.size(); i++) {
-                            if (!lastAuthor.equals(
-                                    feedAuthorKey(ordered.get(i)))) {
-                                ordered.add(0, ordered.remove(i));
-                                break;
-                            }
-                        }
-                    }
-                }
+                        FeedOrder.order(fresh,
+                                MainActivity.this::feedOrderAuthorKey,
+                                feedWindowSeed(true),
+                                Math.min(fresh.size(),
+                                        FEED_PAGE_SIZE * 3),
+                                new Random());
                 // Entra na fila sem marcar "visto": visto é só
                 // quando aparecer na tela.
                 feedItems.addAll(ordered);
@@ -1121,6 +1203,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        // 0.47.56: grava os vistos ao sair, para não repetir
+        // vídeo ao reabrir mesmo fechando logo depois de assistir.
+        if (persistentSeenLoaded
+                && System.currentTimeMillis() - lastSeenSavedAt > 1000L) {
+            savePersistentSeen();
+        }
         // 0.47.43: saiu/minimizou o Via Láxia, a reprodução para
         // de verdade — nada de vídeo ou áudio tocando fora.
         pauseAllPlayback();
@@ -1924,7 +2012,7 @@ public class MainActivity extends Activity {
         feedIndex = 0;
         updateTopTabs();
         if ("live".equals(tab)) {
-            showSimpleFeedMessage("Live", "Nenhuma live real agora neste teste local.\n\nA live é livre, sem limite por dia, somente para maiores de 18 anos aprovados no teste facial. Toque no + e escolha Ao Vivo para iniciar o teste para live.");
+            showSimpleFeedMessage("Live", "Nenhuma live real agora neste teste local.\n\nA live é livre, sem limite por dia, somente para maiores de 18 anos. Na verificação, só a cabeça dentro do círculo: 2 ou 3 fotos são tiradas automaticamente e enviadas para o Marco conferir no Apoio, e você pode fazer sua live enquanto ele avalia. Toque no + e escolha Ao Vivo para iniciar o teste para live.");
             return;
         }
         if ("shop".equals(tab)) {
@@ -3042,7 +3130,8 @@ public class MainActivity extends Activity {
             java.util.Iterator<String> it = seenFeedIds.iterator();
             while (toFree > 0 && it.hasNext()) {
                 String id = it.next();
-                if (!inFeed.contains(id)) {
+                if (!inFeed.contains(id)
+                        && !sessionSeenFeedIds.contains(id)) {
                     it.remove();
                     toFree--;
                 }
@@ -3050,29 +3139,47 @@ public class MainActivity extends Activity {
             savePersistentSeen();
             added = addFeedPage(filtered, true);
         }
-        if (mainFeed) savePersistentSeen();
+        // Vistos são gravados ao assistir (com freio de 5 s) e no
+        // onPause; salvar a lista inteira a cada página pesava.
         return added;
     }
 
     private int addFeedPage(List<VideoStore.VideoItem> filtered,
             boolean mainFeed) {
-        // 0.47.18: monta a página sem repetir vídeo na sessão e
-        // sem deixar dois vídeos do mesmo autor colados, nem na
-        // virada de uma página para outra, quando houver outro
-        // autor disponível.
-        // Catálogo inteiro como candidato (sem corte nos
-        // primeiros): vídeos escondidos também entram na fila.
+        // 0.47.56 (Marco): feed variado de verdade — mistura
+        // aleatória de todo o catálogo tocável, nenhum vídeo
+        // repetido na sessão e o mesmo autor só volta depois de
+        // pelo menos 10 vídeos de outros autores, inclusive na
+        // virada de página, ao voltar de outra tela e ao reabrir
+        // (janela guardada no aparelho). Relaxar a janela só
+        // quando é impossível (poucos autores restantes), sem
+        // travar e sem repetir vídeo — ver FeedOrder.
+        // Busca continua na ordem dos resultados (só evita o
+        // mesmo autor colado), para não embaralhar o que a
+        // pessoa procurou.
+        boolean variedFeed = !showingSearchResults
+                && searchQuery.isEmpty();
         java.util.Set<String> inFeed = new HashSet<>();
         for (VideoStore.VideoItem v : feedItems) inFeed.add(v.id);
         List<VideoStore.VideoItem> candidates = new ArrayList<>();
         for (VideoStore.VideoItem video : filtered) {
             if (inFeed.contains(video.id)) continue;
             if (mainFeed && seenFeedIds.contains(video.id)) continue;
+            if (variedFeed
+                    && sessionSeenFeedIds.contains(video.id)) {
+                continue;
+            }
             candidates.add(video);
         }
-        // Enfileirar NÃO marca "visto" (visto é ao assistir) e
-        // o mesmo autor nunca fica colado quando existe outro
-        // autor disponível — nem na virada de página.
+        // Enfileirar NÃO marca "visto": visto é ao assistir.
+        if (variedFeed) {
+            List<VideoStore.VideoItem> ordered = FeedOrder.order(
+                    candidates, this::feedOrderAuthorKey,
+                    feedWindowSeed(mainFeed), FEED_PAGE_SIZE,
+                    new Random());
+            feedItems.addAll(ordered);
+            return ordered.size();
+        }
         int added = 0;
         String lastAuthor = feedItems.isEmpty() ? null
                 : feedAuthorKey(feedItems.get(feedItems.size() - 1));
@@ -3094,9 +3201,6 @@ public class MainActivity extends Activity {
             }
         }
         if (added < FEED_PAGE_SIZE) {
-            // Só completa com o mesmo autor colado se TODOS os
-            // candidatos restantes forem desse autor (não há
-            // outro para intercalar).
             boolean onlyLastAuthor = true;
             for (VideoStore.VideoItem video : candidates) {
                 if (queued.contains(video.id)) continue;
@@ -3145,6 +3249,34 @@ public class MainActivity extends Activity {
             }
         }
         if (next < 0 || next >= feedItems.size()) return false;
+        // 0.47.56: se vídeos quebrados foram pulados, a distância
+        // entre autores na tela pode encolher. No feed principal,
+        // se o próximo é de autor dos últimos 10 exibidos e há
+        // outro tocável adiante fora da janela, troca de lugar
+        // com ele (sem repetir vídeo e sem travar).
+        if (delta > 0 && isMainFeedNow()) {
+            loadRecentFeedAuthors();
+            String nextAuthor =
+                    feedOrderAuthorKey(feedItems.get(next));
+            if (recentFeedAuthors.contains(nextAuthor)) {
+                for (int i = next + 1; i < feedItems.size(); i++) {
+                    VideoStore.VideoItem other = feedItems.get(i);
+                    boolean unplayable = other.remote
+                            && !RemoteVideos.isPlayableFeedUri(
+                                    other.uri);
+                    if (unplayable || isBrokenFeedVideo(other)
+                            || shouldHideCached(other)) {
+                        continue;
+                    }
+                    if (!recentFeedAuthors.contains(
+                            feedOrderAuthorKey(other))) {
+                        feedItems.set(i, feedItems.get(next));
+                        feedItems.set(next, other);
+                        break;
+                    }
+                }
+            }
+        }
         feedIndex = next;
         userPausedVideo = false;
         renderFeedItem(feedItems.get(feedIndex));
@@ -4399,6 +4531,7 @@ public class MainActivity extends Activity {
         }
         VideoStore.addHistory(this, video);
         markFeedVideoSeen(video.id);
+        if (isMainFeedNow()) recordRecentFeedAuthor(video);
         pauseCurrentVideo();
         // Pré-carga direta só sobrevive se for exatamente este
         // vídeo; senão solta o decodificador/rede na hora.
