@@ -98,6 +98,8 @@ import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 
 import com.google.firebase.firestore.FieldValue;
 import com.google.firebase.firestore.ListenerRegistration;
@@ -381,6 +383,18 @@ public class MainActivity extends Activity {
             new HashSet<>();
     private static final java.util.Map<String, Bitmap> thumbCache =
             new java.util.LinkedHashMap<>();
+    private static void trimThumbCacheLocked() {
+        long bytes = 0;
+        for (Bitmap bitmap : thumbCache.values()) {
+            if (bitmap != null) bytes += bitmap.getByteCount();
+        }
+        while ((thumbCache.size() > 30 || bytes > 24L * 1024L * 1024L)
+                && !thumbCache.isEmpty()) {
+            String eldest = thumbCache.keySet().iterator().next();
+            Bitmap removed = thumbCache.remove(eldest);
+            if (removed != null) bytes -= removed.getByteCount();
+        }
+    }
     private List<VideoStore.VideoItem> searchResults = new ArrayList<>();
     private boolean showingSearchResults = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -1079,6 +1093,16 @@ public class MainActivity extends Activity {
         stopLocalPlayer();
         releaseCurrentExo();
         releasePreloadExo();
+        for (WebView webView : new ArrayList<>(youtubePool.values())) {
+            destroyYoutubeWebView(webView);
+        }
+        youtubePool.clear();
+        destroyYoutubeWebView(spareYoutubeWebView);
+        spareYoutubeWebView = null;
+        if (currentYoutubeWebView != null) {
+            destroyYoutubeWebView(currentYoutubeWebView);
+            currentYoutubeWebView = null;
+        }
         if (diamondBilling != null) diamondBilling.end();
         if (diamondWalletListener != null) diamondWalletListener.remove();
         if (supportChatListener != null) supportChatListener.remove();
@@ -3437,8 +3461,23 @@ public class MainActivity extends Activity {
                             watchYoutubePlayer(webView);
                             return;
                         }
-                        markYoutubeBroken(videoId);
+                        // Timeout pode ser só internet caída: não
+                        // condena vídeo bom para sempre. Só erro
+                        // explícito do player marca quebrado.
+                        if ("error".equals(state)) {
+                            markYoutubeBroken(videoId);
+                        }
                         consecutiveYoutubeSkips++;
+                        if (consecutiveYoutubeSkips >= 5) {
+                            // Rede provavelmente caiu: para de
+                            // varrer o catálogo, mantém miniatura
+                            // visível e deixa deslizar/tentar.
+                            consecutiveYoutubeSkips = 0;
+                            Toast.makeText(MainActivity.this,
+                                    "A internet está lenta. Deslize para tentar outro vídeo.",
+                                    Toast.LENGTH_SHORT).show();
+                            return;
+                        }
                         if (!advanceFeed(1)) {
                             // Sem beco: carrega outra página e,
                             // se ainda assim não houver, remonta o
@@ -3805,10 +3844,7 @@ public class MainActivity extends Activity {
                 if (bitmap == null) return;
                 synchronized (thumbCache) {
                     thumbCache.put(thumbUrl, bitmap);
-                    while (thumbCache.size() > 30) {
-                        thumbCache.remove(
-                                thumbCache.keySet().iterator().next());
-                    }
+                    trimThumbCacheLocked();
                 }
                 final Bitmap shown = bitmap;
                 runOnUiThread(() -> setSharpBitmap(thumb, shown));
@@ -3894,13 +3930,11 @@ public class MainActivity extends Activity {
 
     // 0.47.22: some a miniatura só quando o vídeo já está tocando.
     private void hideFeedThumb() {
-        if (currentFeedThumb != null) {
-            currentFeedThumb.animate().alpha(0f).setDuration(180)
-                    .withEndAction(() -> {
-                        if (currentFeedThumb != null) {
-                            currentFeedThumb.setVisibility(View.GONE);
-                        }
-                    }).start();
+        final ImageView thumb = currentFeedThumb;
+        if (thumb != null) {
+            thumb.animate().alpha(0f).setDuration(180)
+                    .withEndAction(() -> thumb.setVisibility(View.GONE))
+                    .start();
         }
     }
 
@@ -3909,6 +3943,13 @@ public class MainActivity extends Activity {
     private void skipBrokenFeedVideo() {
         if (!"home".equals(section) || userPausedVideo) return;
         consecutiveBrokenSkips++;
+        if (consecutiveBrokenSkips >= 5) {
+            consecutiveBrokenSkips = 0;
+            Toast.makeText(this,
+                    "A internet está lenta. Deslize para tentar outro vídeo.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (advanceFeed(1)) return;
         loadNextFeedPage();
         if (advanceFeed(1)) return;
@@ -3988,8 +4029,17 @@ public class MainActivity extends Activity {
                         1000,
                         2000)
                 .build();
+        DefaultTrackSelector trackSelector =
+                new DefaultTrackSelector(this,
+                new AdaptiveTrackSelection.Factory());
+        trackSelector.setParameters(trackSelector.buildUponParameters()
+                .setMaxVideoSize(slow ? 854 : 1920,
+                        slow ? 480 : 1080)
+                .setMaxVideoBitrate(slow ? 900_000 : 5_000_000)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true));
         return new ExoPlayer.Builder(this)
                 .setLoadControl(loadControl)
+                .setTrackSelector(trackSelector)
                 .build();
     }
 
@@ -4029,6 +4079,7 @@ public class MainActivity extends Activity {
         try {
             if (preloadExoPlayer != null
                     || currentExoPlayer == null
+                    || isSlowNetwork()
                     || !"home".equals(section)) {
                 return;
             }
@@ -7868,10 +7919,7 @@ public class MainActivity extends Activity {
                     if (bitmap == null) return;
                     synchronized (thumbCache) {
                         thumbCache.put(thumbUrl, bitmap);
-                        while (thumbCache.size() > 30) {
-                            thumbCache.remove(
-                                    thumbCache.keySet().iterator().next());
-                        }
+                        trimThumbCacheLocked();
                     }
                     final Bitmap shownBitmap = bitmap;
                     runOnUiThread(
