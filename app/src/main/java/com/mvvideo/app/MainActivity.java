@@ -2090,12 +2090,7 @@ public class MainActivity extends Activity {
                                     });
                         }
                     }
-                    if ("profile".equals(section) || "creator".equals(section)) {
-                        // Contagem de curtidas recebidas atualiza no painel.
-                        content.removeAllViews();
-                        if ("profile".equals(section)) showProfile();
-                        else showCreatorStats();
-                    }
+                    scheduleProfileRefresh();
                 }
                 @Override public void onError(String message) {}
             }));
@@ -5415,7 +5410,7 @@ public class MainActivity extends Activity {
         boolean housePhoto = applyHousePhoto(photo, video.ownerName)
                 || applyHousePhoto(photo, video.ownerUsername);
         if (!housePhoto && photoUri != null && !photoUri.isEmpty()) {
-            try { photo.setImageURI(Uri.parse(photoUri)); } catch (Exception ignored) {}
+            loadPhotoAsync(photo, photoUri);
         }
         FrameLayout.LayoutParams photoParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -8583,6 +8578,29 @@ public class MainActivity extends Activity {
         stopConversationListListener();
     }
 
+    // 0.47.61 (ANR perfil): varios avisos do Firebase chegando
+    // juntos (curtidas de ate 30 videos, contagens, videos
+    // proprios) reconstruiam o perfil inteiro um atras do outro
+    // na tela principal. Agora juntam num redesenho so.
+    private boolean profileRefreshScheduled = false;
+
+    private void scheduleProfileRefresh() {
+        if (profileRefreshScheduled) return;
+        if (!"profile".equals(section)
+                && !"creator".equals(section)) return;
+        profileRefreshScheduled = true;
+        handler.postDelayed(() -> {
+            profileRefreshScheduled = false;
+            if ("profile".equals(section)) {
+                content.removeAllViews();
+                showProfile();
+            } else if ("creator".equals(section)) {
+                content.removeAllViews();
+                showCreatorStats();
+            }
+        }, 800L);
+    }
+
     private void showProfile() {
         if (!localProfileReady()) {
             showCompleteProfile();
@@ -8625,10 +8643,7 @@ public class MainActivity extends Activity {
                                 remoteVideos.add(video); changed = true;
                             }
                         }
-                        if (changed && "profile".equals(section)) {
-                            content.removeAllViews();
-                            showProfile();
-                        }
+                        if (changed) scheduleProfileRefresh();
                     }
                     @Override public void onError(String message) {}
                 });
@@ -8665,10 +8680,8 @@ public class MainActivity extends Activity {
                 @Override public void onResult(long followerCount, long followingCount) {
                     realFollowerCount = followerCount;
                     realFollowingCount = followingCount;
-                    if ("profile".equals(section)
-                            && myUid.equals(AccountSync.currentUid())) {
-                        content.removeAllViews();
-                        showProfile();
+                    if (myUid.equals(AccountSync.currentUid())) {
+                        scheduleProfileRefresh();
                     }
                 }
                 @Override public void onError(String message) {}
@@ -8713,7 +8726,7 @@ public class MainActivity extends Activity {
         });
         String photoUri = prefs.getString("profile_photo", "");
         if (!photoUri.isEmpty()) {
-            try { photo.setImageURI(Uri.parse(photoUri)); } catch (Exception ignored) {}
+            loadPhotoAsync(photo, photoUri);
         }
         photoFrame.addView(photo, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (photoUri.isEmpty()) {
@@ -9119,10 +9132,22 @@ public class MainActivity extends Activity {
             for (VideoStore.VideoItem video : mine) if (!video.draft && !VideoStore.isPrivate(this, video.id)) result.add(video);
         } else if ("private".equals(profileTab)) {
             for (VideoStore.VideoItem video : mine) if (video.draft || VideoStore.isPrivate(this, video.id)) result.add(video);
-        } else if ("liked".equals(profileTab)) {
-            for (VideoStore.VideoItem video : buildFeedItems()) if (VideoStore.isLiked(this, video.id)) result.add(video);
-        } else if ("saved".equals(profileTab)) {
-            for (VideoStore.VideoItem video : buildFeedItems()) if (VideoStore.isSaved(this, video.id)) result.add(video);
+        } else if ("liked".equals(profileTab)
+                || "saved".equals(profileTab)) {
+            // 0.47.61 (ANR): sem reconstruir/intercalar o feed
+            // inteiro so para achar curtidos/salvos.
+            boolean likedTab = "liked".equals(profileTab);
+            java.util.Set<String> seenIds = new java.util.HashSet<>();
+            for (VideoStore.VideoItem video : buildCatalogForFeed()) {
+                if (!seenIds.add(video.id) || video.draft) continue;
+                if (isBrokenFeedVideo(video)) continue;
+                if (shouldHideCached(video)) continue;
+                boolean match = likedTab
+                        ? VideoStore.isLiked(this, video.id)
+                        : VideoStore.isSaved(this, video.id);
+                if (match) result.add(video);
+                if (result.size() >= 60) break;
+            }
         }
         return result;
     }
@@ -9564,8 +9589,10 @@ public class MainActivity extends Activity {
     }
 
     private void addProfileGrid(List<VideoStore.VideoItem> videos) {
+        // 0.47.61 (ANR): teto de 60 celulas por abertura de grade.
+        int shownCount = Math.min(videos.size(), 60);
         LinearLayout row = null;
-        for (int i = 0; i < videos.size(); i++) {
+        for (int i = 0; i < shownCount; i++) {
             if (i % 3 == 0) {
                 row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -9574,13 +9601,18 @@ public class MainActivity extends Activity {
             }
             row.addView(profileGridItem(videos, i));
         }
-        int remainder = videos.size() % 3;
+        int remainder = shownCount % 3;
         if (row != null && remainder != 0) {
             for (int i = remainder; i < 3; i++) {
                 View spacer = new View(this);
                 spacer.setLayoutParams(new LinearLayout.LayoutParams(0, dp(190), 1));
                 row.addView(spacer);
             }
+        }
+        if (videos.size() > shownCount) {
+            addText("Mostrando os " + shownCount + " vídeos mais "
+                    + "recentes de " + videos.size() + ".",
+                    "#CFCFD8", 14);
         }
     }
 
@@ -9594,16 +9626,31 @@ public class MainActivity extends Activity {
         image.setBackgroundResource(R.drawable.bg_video_placeholder);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         frame.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
-        else if (video.thumbnailUrl != null
-                && video.thumbnailUrl.startsWith("https://")) {
-            final String thumbUrl = video.thumbnailUrl;
-            new Thread(() -> {
+        String gridThumb = video.thumbnailUrl != null
+                && video.thumbnailUrl.startsWith("https://")
+                ? video.thumbnailUrl : "";
+        if (gridThumb.isEmpty() && isYoutubeEmbed(video.uri)) {
+            String ytId = youtubeEmbedId(video.uri);
+            if (!ytId.isEmpty()) {
+                gridThumb = "https://i.ytimg.com/vi/" + ytId
+                        + "/hqdefault.jpg";
+            }
+        }
+        if (!gridThumb.isEmpty()) {
+            final String thumbUrl = gridThumb;
+            THUMB_EXECUTOR.execute(() -> {
+                if (image.getParent() == null) return;
                 Bitmap bitmap = downloadBitmap(thumbUrl);
                 if (bitmap != null) {
-                    runOnUiThread(() -> setSharpBitmap(image, bitmap));
+                    runOnUiThread(() -> {
+                        if (image.getParent() != null) {
+                            setSharpBitmap(image, bitmap);
+                        }
+                    });
                 }
-            }).start();
+            });
+        } else if (video.uri != null && !video.uri.isEmpty()) {
+            loadThumbnail(image, Uri.parse(video.uri));
         }
         if (video.filePending) {
             TextView pending = text("🎬 " + displayTitle(video)
@@ -10109,7 +10156,7 @@ public class MainActivity extends Activity {
         });
         boolean housePhoto = applyHousePhoto(photo, name);
         if (!housePhoto && photoUri != null && !photoUri.isEmpty()) {
-            try { photo.setImageURI(Uri.parse(photoUri)); } catch (Exception ignored) {}
+            loadPhotoAsync(photo, photoUri);
         }
         frame.addView(photo, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -13606,16 +13653,31 @@ public class MainActivity extends Activity {
         image.setBackgroundResource(R.drawable.bg_video_placeholder);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         card.addView(image);
-        if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
-        else if (video.thumbnailUrl != null
-                && video.thumbnailUrl.startsWith("https://")) {
-            final String thumbUrl = video.thumbnailUrl;
-            new Thread(() -> {
+        String gridThumb = video.thumbnailUrl != null
+                && video.thumbnailUrl.startsWith("https://")
+                ? video.thumbnailUrl : "";
+        if (gridThumb.isEmpty() && isYoutubeEmbed(video.uri)) {
+            String ytId = youtubeEmbedId(video.uri);
+            if (!ytId.isEmpty()) {
+                gridThumb = "https://i.ytimg.com/vi/" + ytId
+                        + "/hqdefault.jpg";
+            }
+        }
+        if (!gridThumb.isEmpty()) {
+            final String thumbUrl = gridThumb;
+            THUMB_EXECUTOR.execute(() -> {
+                if (image.getParent() == null) return;
                 Bitmap bitmap = downloadBitmap(thumbUrl);
                 if (bitmap != null) {
-                    runOnUiThread(() -> setSharpBitmap(image, bitmap));
+                    runOnUiThread(() -> {
+                        if (image.getParent() != null) {
+                            setSharpBitmap(image, bitmap);
+                        }
+                    });
                 }
-            }).start();
+            });
+        } else if (video.uri != null && !video.uri.isEmpty()) {
+            loadThumbnail(image, Uri.parse(video.uri));
         }
         if (video.filePending) {
             TextView pending = text("🎬 " + displayTitle(video)
@@ -13760,16 +13822,31 @@ public class MainActivity extends Activity {
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         image.setLayoutParams(new LinearLayout.LayoutParams(dp(72), dp(96)));
         row.addView(image);
-        if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
-        else if (video.thumbnailUrl != null
-                && video.thumbnailUrl.startsWith("https://")) {
-            final String thumbUrl = video.thumbnailUrl;
-            new Thread(() -> {
+        String gridThumb = video.thumbnailUrl != null
+                && video.thumbnailUrl.startsWith("https://")
+                ? video.thumbnailUrl : "";
+        if (gridThumb.isEmpty() && isYoutubeEmbed(video.uri)) {
+            String ytId = youtubeEmbedId(video.uri);
+            if (!ytId.isEmpty()) {
+                gridThumb = "https://i.ytimg.com/vi/" + ytId
+                        + "/hqdefault.jpg";
+            }
+        }
+        if (!gridThumb.isEmpty()) {
+            final String thumbUrl = gridThumb;
+            THUMB_EXECUTOR.execute(() -> {
+                if (image.getParent() == null) return;
                 Bitmap bitmap = downloadBitmap(thumbUrl);
                 if (bitmap != null) {
-                    runOnUiThread(() -> setSharpBitmap(image, bitmap));
+                    runOnUiThread(() -> {
+                        if (image.getParent() != null) {
+                            setSharpBitmap(image, bitmap);
+                        }
+                    });
                 }
-            }).start();
+            });
+        } else if (video.uri != null && !video.uri.isEmpty()) {
+            loadThumbnail(image, Uri.parse(video.uri));
         }
         if (video.filePending) {
             TextView pending = text("🎬 " + displayTitle(video)
@@ -15447,8 +15524,44 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 0.47.61 (ANR): foto de perfil fora da tela principal,
+    // tamanho reduzido (setImageURI decodificava foto inteira
+    // na thread da interface a cada abertura de perfil).
+    private void loadPhotoAsync(ImageView image, String uriText) {
+        if (uriText == null || uriText.isEmpty()) return;
+        THUMB_EXECUTOR.execute(() -> {
+            try {
+                java.io.InputStream in = getContentResolver()
+                        .openInputStream(Uri.parse(uriText));
+                if (in == null) return;
+                java.io.ByteArrayOutputStream bytes =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    bytes.write(buffer, 0, read);
+                }
+                in.close();
+                Bitmap bitmap = decodeSampledBytes(
+                        bytes.toByteArray(), 360);
+                if (bitmap != null) {
+                    runOnUiThread(() -> {
+                        if (image.getParent() != null) {
+                            image.setImageBitmap(bitmap);
+                        }
+                    });
+                }
+            } catch (Exception ignored) { }
+        });
+    }
+
     private void loadThumbnail(ImageView image, Uri uri) {
-        new Thread(() -> {
+        // 0.47.61 (ANR grade): embed nao e arquivo;
+        // MediaMetadataRetriever nele prendia threads sem limite.
+        String uriText = uri == null ? "" : uri.toString();
+        if (uriText.startsWith("http://")
+                || uriText.startsWith("https://")) return;
+        THUMB_EXECUTOR.execute(() -> {
             MediaMetadataRetriever retriever = new MediaMetadataRetriever();
             try {
                 retriever.setDataSource(this, uri);
@@ -15458,7 +15571,7 @@ public class MainActivity extends Activity {
             } finally {
                 try { retriever.release(); } catch (Exception ignored) {}
             }
-        }).start();
+        });
     }
 
     private LinearLayout card() {
