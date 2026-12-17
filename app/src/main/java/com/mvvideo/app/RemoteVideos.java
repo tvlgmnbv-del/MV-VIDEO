@@ -854,7 +854,7 @@ final class RemoteVideos {
                 result.add(v);
             }
         } catch (Exception ignored) { }
-        embeddedCatalog = result;
+        if (!result.isEmpty()) embeddedCatalog = result;
         return result;
     }
 

@@ -351,6 +351,9 @@ public class MainActivity extends Activity {
     }
 
     private void recordRecentFeedAuthor(VideoStore.VideoItem video) {
+        if (video.id != null
+                && video.id.equals(lastRecordedFeedVideoId)) return;
+        lastRecordedFeedVideoId = video.id == null ? "" : video.id;
         loadRecentFeedAuthors();
         recentFeedAuthors.add(feedOrderAuthorKey(video));
         while (recentFeedAuthors.size() > FeedOrder.AUTHOR_GAP) {
@@ -440,7 +443,7 @@ public class MainActivity extends Activity {
                     new ArrayList<>(recentFeedAuthors);
             final android.content.Context appContext =
                     getApplicationContext();
-            new Thread(() -> {
+            SEEN_SAVE_EXECUTOR.execute(() -> {
                 try {
                     org.json.JSONArray array =
                             new org.json.JSONArray();
@@ -457,7 +460,7 @@ public class MainActivity extends Activity {
                                     authorArray.toString())
                             .apply();
                 } catch (Exception ignored) { }
-            }).start();
+            });
         } catch (Exception ignored) { }
     }
 
@@ -572,6 +575,12 @@ public class MainActivity extends Activity {
     private List<VideoStore.VideoItem> feedItems = new ArrayList<>();
     private int feedIndex = 0;
     private boolean profileFeedMode = false;
+    private boolean mainFeedQueue = true;
+    private boolean feedCatalogLoaded = false;
+    private String lastRecordedFeedVideoId = "";
+    private static final java.util.concurrent.ExecutorService
+            SEEN_SAVE_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     private boolean userPausedVideo = false;
     private String profileFeedReturn = "profile";
     private VideoView currentVideoView;
@@ -1239,6 +1248,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 feedCacheLoading = false;
                 if (loaded == null || loaded.isEmpty()) return;
+                feedCatalogLoaded = true;
                 if (remoteVideos.isEmpty()) {
                     remoteVideos = loaded;
                 } else {
@@ -1257,8 +1267,14 @@ public class MainActivity extends Activity {
                         remoteVideos.add(v);
                     }
                 }
-                if ("home".equals(section) && feedItems.isEmpty()) {
-                    renderFeed();
+                if ("home".equals(section) && mainFeedQueue) {
+                    if (feedItems.isEmpty()) {
+                        renderFeed();
+                    } else if (feedItems.size() < FEED_PAGE_SIZE) {
+                        // Abertura so com locais: completa a fila
+                        // com o catalogo que acabou de chegar.
+                        loadNextFeedPage();
+                    }
                 }
             });
         }).start();
@@ -1286,6 +1302,9 @@ public class MainActivity extends Activity {
         remoteVideosFetchedAt = now;
         RemoteVideos.fetchApproved(new RemoteVideos.FetchCallback() {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
+                if (videos != null && !videos.isEmpty()) {
+                    feedCatalogLoaded = true;
+                }
                 // Compartimento: junta os novos com os que já
                 // estavam guardados no aparelho, sem perder a lista
                 // grande quando o Firebase responde só uma parte.
@@ -1355,6 +1374,9 @@ public class MainActivity extends Activity {
                 // Entra na fila sem marcar "visto": visto é só
                 // quando aparecer na tela.
                 feedItems.addAll(ordered);
+                if (feedItems.size() < FEED_PAGE_SIZE) {
+                    loadNextFeedPage();
+                }
                 feedTotal = feedItems.size();
                 preloadNextYoutubeVideos();
             }
@@ -1769,6 +1791,10 @@ public class MainActivity extends Activity {
             // só retoma; player morto redesenha o vídeo atual.
             // Remontar/embaralhar tudo a cada volta travava e
             // queimava vídeos como "vistos" sem assistir.
+            if (!mainFeedQueue && !profileFeedMode) {
+                renderFeed();
+                return;
+            }
             if (!feedItems.isEmpty() && currentFeedPage != null) {
                 if (feedIndex < 0) feedIndex = 0;
                 if (feedIndex >= feedItems.size()) {
@@ -3429,14 +3455,20 @@ public class MainActivity extends Activity {
     // ordem original/recência é preservada e nenhum vídeo é escondido;
     // se só houver um autor, mostra os vídeos dele normalmente.
     private String feedAuthorKey(VideoStore.VideoItem video) {
+        // Nome existe nas duas fontes (embutido e Firebase);
+        // username/uid so numa, e o mesmo canal contava como
+        // autores diferentes, furando a regra dos 10.
+        if (video.ownerName != null
+                && !video.ownerName.trim().isEmpty()) {
+            return video.ownerName.trim().toLowerCase(Locale.ROOT);
+        }
         if (video.ownerUsername != null && !video.ownerUsername.trim().isEmpty()) {
             return "@" + video.ownerUsername.trim().toLowerCase(Locale.ROOT);
         }
         if (video.ownerId != null && !video.ownerId.trim().isEmpty()) {
             return video.ownerId.trim();
         }
-        return video.ownerName == null ? ""
-                : video.ownerName.trim().toLowerCase(Locale.ROOT);
+        return "";
     }
 
     private List<VideoStore.VideoItem> interleaveFeedByAuthor(
@@ -3520,7 +3552,8 @@ public class MainActivity extends Activity {
                 && "for_you".equals(feedTab);
         if (mainFeed) loadPersistentSeen();
         int added = addFeedPage(filtered, mainFeed);
-        if (added == 0 && mainFeed && !seenFeedIds.isEmpty()) {
+        if (added == 0 && mainFeed && feedCatalogLoaded
+                && !seenFeedIds.isEmpty()) {
             // Esgotou os não vistos: libera só a metade mais
             // antiga da memória (nunca os da fila/sessão atual),
             // em vez de apagar tudo e repetir o que acabou de ver.
@@ -3723,6 +3756,9 @@ public class MainActivity extends Activity {
     private void renderFeed() {
         updateTopTabs();
         updateCategoryTabs();
+        mainFeedQueue = true;
+        profileFeedMode = false;
+        feedIndex = 0;
         feedItems = new ArrayList<>();
         loadNextFeedPage();
         if (feedItems.isEmpty() && !showingSearchResults
@@ -3738,7 +3774,7 @@ public class MainActivity extends Activity {
             if (remoteVideos.isEmpty()) {
                 loadFeedCacheInBackground();
                 refreshRemoteVideos();
-            } else {
+            } else if (feedCatalogLoaded) {
                 loadPersistentSeen();
                 if (!seenFeedIds.isEmpty()) {
                     int toFree = Math.max(1, seenFeedIds.size() / 2);
@@ -4160,6 +4196,7 @@ public class MainActivity extends Activity {
                         String state = value == null ? ""
                                 : value.replace("\"", "");
                         if ("ended".equals(state)) {
+                            loadNextFeedPage();
                             if (!advanceFeed(1)) {
                                 // Último da lista: repete este em
                                 // vez de deixar a tela parada.
@@ -6959,6 +6996,9 @@ public class MainActivity extends Activity {
 
     private void launchSupportSystemCamera(String uid) {
         supportPhotoPendingUid = uid;
+        VideoStore.prefs(this).edit()
+                .putString("support_photo_pending_uid", uid)
+                .commit();
         try {
             Intent intent = new Intent(
                     android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
@@ -7001,6 +7041,9 @@ public class MainActivity extends Activity {
 
     private void launchSupportGallery(String uid) {
         supportGalleryPendingUid = uid;
+        VideoStore.prefs(this).edit()
+                .putString("support_gallery_pending_uid", uid)
+                .commit();
         try {
             Intent intent = new Intent(
                     Intent.ACTION_OPEN_DOCUMENT);
@@ -7048,6 +7091,38 @@ public class MainActivity extends Activity {
                     }
                 }
             } catch (Exception ignored) { }
+            if (photo != null) {
+                try (java.io.InputStream in = getContentResolver()
+                        .openInputStream(uri)) {
+                    if (in != null) {
+                        android.media.ExifInterface exif =
+                                new android.media.ExifInterface(in);
+                        int orientation = exif.getAttributeInt(
+                                android.media.ExifInterface
+                                        .TAG_ORIENTATION,
+                                android.media.ExifInterface
+                                        .ORIENTATION_NORMAL);
+                        int degrees = orientation
+                                == android.media.ExifInterface
+                                        .ORIENTATION_ROTATE_90 ? 90
+                                : orientation
+                                == android.media.ExifInterface
+                                        .ORIENTATION_ROTATE_180 ? 180
+                                : orientation
+                                == android.media.ExifInterface
+                                        .ORIENTATION_ROTATE_270
+                                        ? 270 : 0;
+                        if (degrees != 0) {
+                            android.graphics.Matrix matrix =
+                                    new android.graphics.Matrix();
+                            matrix.postRotate(degrees);
+                            photo = Bitmap.createBitmap(photo, 0, 0,
+                                    photo.getWidth(),
+                                    photo.getHeight(), matrix, true);
+                        }
+                    }
+                } catch (Exception ignored) { }
+            }
             final Bitmap decoded = photo;
             runOnUiThread(() -> {
                 if (decoded == null) {
@@ -7056,8 +7131,9 @@ public class MainActivity extends Activity {
                             + "galeria 🖼.", Toast.LENGTH_LONG).show();
                     return;
                 }
-                confirmSupportPhoto(uid, decoded, false,
-                        "🖼 Foto da galeria");
+                handler.postDelayed(() ->
+                        confirmSupportPhoto(uid, decoded, false,
+                                "🖼 Foto da galeria"), 300);
             });
         });
     }
@@ -10217,6 +10293,7 @@ public class MainActivity extends Activity {
             feedTotal = officialVideos.size();
             profileFeedReturn = "official_profile";
             profileFeedMode = true;
+            mainFeedQueue = false;
             userPausedVideo = false;
             show("home");
         });
@@ -10333,6 +10410,7 @@ public class MainActivity extends Activity {
             feedTotal = videos.size();
             profileFeedReturn = section;
             profileFeedMode = true;
+            mainFeedQueue = false;
             userPausedVideo = false;
             show("home");
         });
@@ -16115,6 +16193,12 @@ public class MainActivity extends Activity {
             String uid = supportPhotoPendingUid;
             supportPhotoPendingUid = "";
             if (uid == null || uid.isEmpty()) {
+                uid = VideoStore.prefs(this).getString(
+                        "support_photo_pending_uid", "");
+            }
+            VideoStore.prefs(this).edit()
+                    .remove("support_photo_pending_uid").apply();
+            if (uid == null || uid.isEmpty()) {
                 uid = AccountSync.currentUid();
             }
             if (resultCode != RESULT_OK) {
@@ -16135,13 +16219,25 @@ public class MainActivity extends Activity {
                 if ("support".equals(section)) show("support");
             } else {
                 if ("support".equals(section)) show("support");
-                confirmSupportPhoto(uid, photo, true);
+                final String photoUid = uid;
+                final Bitmap captured = photo;
+                // Resultado chega antes do onResume, que
+                // reconstrói a tela: confirma depois dele.
+                handler.postDelayed(() ->
+                        confirmSupportPhoto(photoUid, captured, true),
+                        700);
             }
             return;
         }
         if (requestCode == REQ_SUPPORT_GALLERY) {
             String uid = supportGalleryPendingUid;
             supportGalleryPendingUid = "";
+            if (uid == null || uid.isEmpty()) {
+                uid = VideoStore.prefs(this).getString(
+                        "support_gallery_pending_uid", "");
+            }
+            VideoStore.prefs(this).edit()
+                    .remove("support_gallery_pending_uid").apply();
             if (uid == null || uid.isEmpty()) {
                 uid = AccountSync.currentUid();
             }
