@@ -19,8 +19,10 @@ import java.util.Map;
 /**
  * 0.47.45 — Compra manual de diamantes via Pix.
  *
- * Escala confirmada pelo Marco: 10 diamantes = 5 reais, 20 = 10,
- * 30 = 15, 40 = 20, 50 = 25 e seguindo (2 diamantes por real).
+ * Escala confirmada pelo Marco: 2 diamantes = 1 real (pacotinho
+ * de teste, ativo na grade junto dos outros), 10 = 5 reais,
+ * 20 = 10, 30 = 15, 40 = 20, 50 = 25 e seguindo
+ * (2 diamantes por real).
  * A chave Pix vive em config/pix no Firebase (chave aleatória do
  * Marco), nunca gravada no código do aplicativo. O pedido fica em
  * diamondOrders aguardando; o Marco confirma o pagamento no banco e
@@ -30,7 +32,7 @@ import java.util.Map;
  */
 final class PixDiamonds {
 
-    static final int[] PACK_DIAMONDS = {10, 20, 30, 40, 50, 100, 150, 200};
+    static final int[] PACK_DIAMONDS = {2, 10, 20, 30, 40, 50, 100, 150, 200};
 
     static int amountReais(int diamonds) {
         return diamonds / 2;
