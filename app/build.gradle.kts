@@ -78,3 +78,5 @@ dependencies {
     // O preço e os produtos vivem no Play Console; aqui só se vende.
     implementation("com.android.billingclient:billing:7.1.1")
 }
+
+// 0.47.44
