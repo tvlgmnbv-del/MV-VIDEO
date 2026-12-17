@@ -8983,6 +8983,9 @@ public class MainActivity extends Activity {
             billing.resumePendingPurchases();
         }
 
+        // 0.47.45: compra manual via Pix (quadradinhos do Marco).
+        addPixDiamondPacks(myUid);
+
         creatorCard("🛒 Comprar diamantes",
                 "Pague pelo Google Play, com o preço oficial da Play Store. "
                 + "Assim que o Google confirmar, os diamantes aparecem na "
@@ -9082,6 +9085,184 @@ public class MainActivity extends Activity {
                     .show();
         });
         content.addView(withdraw);
+    }
+
+
+    // 0.47.45 — Diamantes via Pix: quadradinhos na escala do Marco
+    // (10 diamantes = 5, 20 = 10, 30 = 15, 40 = 20, 50 = 25...),
+    // continuar para pagamento, QR Code em cima, código embaixo,
+    // copiar começa a contagem de 4 minutos. A liberação é manual:
+    // o Marco vê o pagamento no banco e libera pelo Apoio.
+    private int pixSelectedDiamonds = 10;
+    private android.os.CountDownTimer pixCountdown;
+    private ListenerRegistration pixOrderListener;
+
+    private void addPixDiamondPacks(final String myUid) {
+        creatorCard("💎 Comprar diamantes pelo Pix",
+                "Escolha o pacote, continue para o pagamento e pague pelo "
+                + "Pix do seu banco. Assim que o pagamento for confirmado, "
+                + "os diamantes entram na sua conta.");
+        LinearLayout card = lightCard();
+        final java.util.List<Button> packButtons = new ArrayList<>();
+        LinearLayout row = null;
+        for (int i = 0; i < PixDiamonds.PACK_DIAMONDS.length; i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                card.addView(row);
+            }
+            final int diamonds = PixDiamonds.PACK_DIAMONDS[i];
+            Button pack = new Button(this);
+            pack.setAllCaps(false);
+            pack.setText("💎 " + diamonds + "\nR$ "
+                    + PixDiamonds.amountReais(diamonds));
+            pack.setTextSize(17);
+            pack.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                    0, dp(72), 1);
+            pp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            pack.setLayoutParams(pp);
+            pack.setOnClickListener(v -> {
+                pixSelectedDiamonds = diamonds;
+                for (Button b : packButtons) {
+                    b.setBackgroundResource(R.drawable.bg_button_aqua);
+                    b.setTextColor(Color.rgb(6, 35, 31));
+                }
+                pack.setBackgroundResource(R.drawable.bg_button_red);
+                pack.setTextColor(Color.WHITE);
+            });
+            if (diamonds == pixSelectedDiamonds) {
+                pack.setBackgroundResource(R.drawable.bg_button_red);
+                pack.setTextColor(Color.WHITE);
+            } else {
+                pack.setBackgroundResource(R.drawable.bg_button_aqua);
+                pack.setTextColor(Color.rgb(6, 35, 31));
+            }
+            packButtons.add(pack);
+            row.addView(pack);
+        }
+        Button continueButton = button("Continuar para pagamento", true);
+        continueButton.setOnClickListener(v -> startPixPayment(myUid));
+        card.addView(continueButton);
+        content.addView(card);
+    }
+
+    private void startPixPayment(final String myUid) {
+        final int diamonds = pixSelectedDiamonds;
+        Toast.makeText(this, "Preparando pagamento Pix…",
+                Toast.LENGTH_SHORT).show();
+        PixDiamonds.loadConfig(new PixDiamonds.ConfigCallback() {
+            @Override public void onConfig(String pixKey, String name,
+                                           String city) {
+                SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
+                long memberNumber = prefs.getLong("profile_member_number", 0);
+                String userName = prefs.getString("profile_name", "");
+                PixDiamonds.createOrder(myUid, memberNumber, userName,
+                        diamonds, new PixDiamonds.OrderCallback() {
+                    @Override public void onCreated(String orderId) {
+                        showPixPayment(orderId, diamonds, pixKey, name, city);
+                    }
+                    @Override public void onError(String message) {
+                        Toast.makeText(MainActivity.this, message,
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(MainActivity.this, message,
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void showPixPayment(final String orderId, final int diamonds,
+                                String pixKey, String name, String city) {
+        final int amount = PixDiamonds.amountReais(diamonds);
+        final String payload = PixDiamonds.payload(
+                pixKey, name, city, amount, orderId);
+        content.removeAllViews();
+        addLightHeader("Pagamento Pix", "gifts");
+        LinearLayout card = lightCard();
+        card.addView(text("💎 " + diamonds + " diamantes — R$ " + amount,
+                "#111111", 22, true));
+        card.addView(text("Toque no QR Code ou no código para copiar. "
+                + "Depois cole no Pix do seu banco e pague. "
+                + "Você tem 4 minutos depois de copiar.",
+                "#333333", 16, false));
+        ImageView qr = new ImageView(this);
+        Bitmap qrBitmap = PixDiamonds.qrBitmap(payload, dp(280));
+        if (qrBitmap != null) qr.setImageBitmap(qrBitmap);
+        LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(
+                dp(280), dp(280));
+        qp.gravity = Gravity.CENTER_HORIZONTAL;
+        qp.setMargins(0, dp(14), 0, dp(6));
+        qr.setLayoutParams(qp);
+        card.addView(qr);
+        final TextView codeView = text(payload, "#111111", 13, false);
+        codeView.setTextIsSelectable(true);
+        codeView.setPadding(0, dp(8), 0, dp(8));
+        card.addView(codeView);
+        final TextView timerView = text(
+                "Copie o código para começar a contagem de 4 minutos.",
+                "#B00020", 17, true);
+        card.addView(timerView);
+        final TextView statusView = text(
+                "Aguardando pagamento… assim que for confirmado, "
+                + "os diamantes entram na sua conta.",
+                "#333333", 16, false);
+        card.addView(statusView);
+        Button copy = button("Copiar código Pix", true);
+        card.addView(copy);
+        content.addView(card);
+
+        final boolean[] copied = {false};
+        View.OnClickListener copyAction = v -> {
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(
+                        ClipData.newPlainText("Pix Via Láxia", payload));
+            }
+            Toast.makeText(this, "Código Pix copiado! "
+                    + "Cole no banco e pague em até 4 minutos.",
+                    Toast.LENGTH_LONG).show();
+            if (copied[0]) return;
+            copied[0] = true;
+            PixDiamonds.markCopied(orderId);
+            if (pixCountdown != null) pixCountdown.cancel();
+            pixCountdown = new android.os.CountDownTimer(4L * 60L * 1000L,
+                    1000L) {
+                @Override public void onTick(long millisLeft) {
+                    long seconds = millisLeft / 1000L;
+                    timerView.setText(String.format(Locale.ROOT,
+                            "⏱ Tempo para pagar: %d:%02d",
+                            seconds / 60L, seconds % 60L));
+                }
+                @Override public void onFinish() {
+                    timerView.setText("⏱ Tempo esgotado. Se você já pagou, "
+                            + "aguarde a confirmação; senão, volte e faça "
+                            + "um novo pedido.");
+                }
+            }.start();
+        };
+        qr.setOnClickListener(copyAction);
+        codeView.setOnClickListener(copyAction);
+        copy.setOnClickListener(copyAction);
+
+        if (pixOrderListener != null) pixOrderListener.remove();
+        pixOrderListener = com.google.firebase.firestore.FirebaseFirestore
+                .getInstance().collection("diamondOrders").document(orderId)
+                .addSnapshotListener((doc, error) -> {
+                    if (doc == null) return;
+                    if ("concluido".equals(doc.getString("status"))) {
+                        statusView.setText("✅ Pagamento confirmado! +"
+                                + diamonds + " 💎 na sua conta.");
+                        if (pixCountdown != null) pixCountdown.cancel();
+                        timerView.setText("");
+                        Toast.makeText(this, "+" + diamonds
+                                + " 💎 na sua conta!", Toast.LENGTH_LONG).show();
+                    }
+                });
     }
 
     // Pacotes do Google Play: preço oficial vem da Play Store; se a lista
