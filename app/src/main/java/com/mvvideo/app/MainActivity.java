@@ -12946,7 +12946,14 @@ public class MainActivity extends Activity {
             analysis.setPadding(0, dp(8), 0, dp(8));
             card.addView(analysis);
         }
+        final TextView selectedValue = text("💎 " + pixSelectedDiamonds
+                + " diamantes — R$ "
+                + PixDiamonds.amountReais(pixSelectedDiamonds),
+                "#111111", 20, true);
+        selectedValue.setPadding(0, dp(8), 0, dp(4));
+        card.addView(selectedValue);
         final java.util.List<Button> packButtons = new ArrayList<>();
+        final Button[] continueHolder = new Button[1];
         LinearLayout row = null;
         for (int i = 0; i < PixDiamonds.PACK_DIAMONDS.length; i++) {
             if (i % 3 == 0) {
@@ -12973,6 +12980,14 @@ public class MainActivity extends Activity {
                 }
                 pack.setBackgroundResource(R.drawable.bg_button_red);
                 pack.setTextColor(Color.WHITE);
+                selectedValue.setText("💎 " + diamonds
+                        + " diamantes — R$ "
+                        + PixDiamonds.amountReais(diamonds));
+                if (continueHolder[0] != null) {
+                    continueHolder[0].setText(
+                            "Continuar para pagamento — R$ "
+                            + PixDiamonds.amountReais(diamonds));
+                }
             });
             if (diamonds == pixSelectedDiamonds) {
                 pack.setBackgroundResource(R.drawable.bg_button_red);
@@ -12984,24 +12999,17 @@ public class MainActivity extends Activity {
             packButtons.add(pack);
             row.addView(pack);
         }
-        Button continueButton = button("Continuar para pagamento", true);
+        Button continueButton = button(
+                "Continuar para pagamento — R$ "
+                + PixDiamonds.amountReais(pixSelectedDiamonds), true);
+        continueHolder[0] = continueButton;
         continueButton.setOnClickListener(v -> {
-            // Toque duplo não empilha diálogo nem pedido.
+            // 0.47.72 (Marco): clicou no pacote, viu o valor,
+            // continuou = abre o QR Pix direto. Sem diálogo
+            // intermediário que joga a pessoa para trás.
             if (pixPaymentInFlight) return;
             continueButton.setEnabled(false);
-            int diamonds = pixSelectedDiamonds;
-            new AlertDialog.Builder(this)
-                    .setTitle("Confirmar recarga")
-                    .setMessage("💎 " + diamonds + " diamantes por R$ "
-                            + PixDiamonds.amountReais(diamonds)
-                            + " pelo Pix?")
-                    .setNegativeButton("Voltar", (d, w) ->
-                            continueButton.setEnabled(true))
-                    .setOnCancelListener(d ->
-                            continueButton.setEnabled(true))
-                    .setPositiveButton("Confirmar",
-                            (dialog, which) -> startPixPayment(myUid))
-                    .show();
+            startPixPayment(myUid);
         });
         card.addView(continueButton);
         content.addView(card);
@@ -13056,8 +13064,12 @@ public class MainActivity extends Activity {
         final boolean[] concluded = {false};
         final int[] deadlineGen = {0};
         schedulePixTimeout(attempt, concluded, deadlineGen);
-        startAutomaticPixPayment(myUid, diamonds, attempt, concluded,
-                deadlineGen);
+        // 0.47.72 causa concreta: o caminho automático vinha
+        // primeiro e, sem servidor/e-mail ou com erro
+        // desconhecido, parava em erro em vez de cair na chave
+        // Pix de config/pix. Marco mandou manual até janeiro:
+        // vai direto à chave que já está no Firebase.
+        startManualPixPayment(myUid, diamonds, attempt, concluded);
     }
 
     private void failPixAttempt(int attempt, boolean[] concluded,
@@ -13272,40 +13284,88 @@ public class MainActivity extends Activity {
             @Override public void onConfig(String pixKey, String name,
                                            String city) {
                 if (attempt != pixAttempt || concluded[0]) return;
-                SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
-                long memberNumber = prefs.getLong("profile_member_number", 0);
-                String userName = prefs.getString("profile_name", "");
-                String userEmail = prefs.getString("profile_email", "");
-                if (userEmail == null || !userEmail.contains("@")) {
-                    try { userEmail = AccountSync.currentEmail(); }
-                    catch (Exception ignored) { userEmail = ""; }
-                }
-                PixDiamonds.createOrder(myUid, memberNumber, userName,
-                        userEmail == null ? "" : userEmail,
-                        diamonds, pixClientOrderId,
-                        new PixDiamonds.OrderCallback() {
-                    @Override public void onCreated(String orderId) {
-                        if (attempt != pixAttempt || concluded[0]) return;
-                        concluded[0] = true;
-                        pixPaymentInFlight = false;
-                        pixErrorMessage = null;
-                        pixOrderId = orderId; pixOrderDiamonds = diamonds;
-                        pixOrderKey = pixKey; pixOrderName = name; pixOrderCity = city;
-                        pixOrderPayload = null;
-                        pixServerExpiresAt = System.currentTimeMillis()
-                                + PixDiamonds.ORDER_VALIDITY_MS;
-                        startPixOrderWatcher(orderId, diamonds);
-                        if ("pix_payment".equals(section)) {
-                            show("pix_payment");
-                        }
-                    }
-                    @Override public void onError(String message) {
-                        failPixAttempt(attempt, concluded, message);
-                    }
-                });
+                // Guarda a última chave boa: se o Firebase falhar
+                // numa próxima compra, o QR ainda abre com ela.
+                VideoStore.prefs(MainActivity.this).edit()
+                        .putString("pix_config_key", pixKey)
+                        .putString("pix_config_name", name)
+                        .putString("pix_config_city", city)
+                        .apply();
+                openManualPixQr(myUid, diamonds, attempt, concluded,
+                        pixKey, name, city);
             }
             @Override public void onError(String message) {
+                if (attempt != pixAttempt || concluded[0]) return;
+                SharedPreferences prefs =
+                        VideoStore.prefs(MainActivity.this);
+                String cachedKey = prefs.getString("pix_config_key", "");
+                if (cachedKey != null && !cachedKey.isEmpty()) {
+                    openManualPixQr(myUid, diamonds, attempt, concluded,
+                            cachedKey,
+                            prefs.getString("pix_config_name", ""),
+                            prefs.getString("pix_config_city", ""));
+                    return;
+                }
                 failPixAttempt(attempt, concluded, message);
+            }
+        });
+    }
+
+    // 0.47.72: QR na tela assim que a chave chega, ANTES de
+    // registrar o pedido. Registrar atrás nunca derruba o QR:
+    // se falhar, tenta de novo uma vez e a pessoa continua na
+    // tela do pagamento (voltar só se ela tocar em voltar).
+    private void openManualPixQr(final String myUid,
+                                 final int diamonds,
+                                 final int attempt,
+                                 final boolean[] concluded,
+                                 final String pixKey,
+                                 final String name,
+                                 final String city) {
+        if (attempt != pixAttempt || concluded[0]) return;
+        concluded[0] = true;
+        pixPaymentInFlight = false;
+        pixErrorMessage = null;
+        pixOrderId = pixClientOrderId;
+        pixOrderDiamonds = diamonds;
+        pixOrderKey = pixKey; pixOrderName = name; pixOrderCity = city;
+        pixOrderPayload = null;
+        pixServerExpiresAt = System.currentTimeMillis()
+                + PixDiamonds.ORDER_VALIDITY_MS;
+        if ("pix_payment".equals(section)) {
+            show("pix_payment");
+        }
+        registerManualPixOrder(myUid, diamonds, attempt, true);
+    }
+
+    private void registerManualPixOrder(final String myUid,
+                                        final int diamonds,
+                                        final int attempt,
+                                        final boolean retryOnce) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        long memberNumber = prefs.getLong("profile_member_number", 0);
+        String userName = prefs.getString("profile_name", "");
+        String userEmail = prefs.getString("profile_email", "");
+        if (userEmail == null || !userEmail.contains("@")) {
+            try { userEmail = AccountSync.currentEmail(); }
+            catch (Exception ignored) { userEmail = ""; }
+        }
+        PixDiamonds.createOrder(myUid, memberNumber, userName,
+                userEmail == null ? "" : userEmail,
+                diamonds, pixClientOrderId,
+                new PixDiamonds.OrderCallback() {
+            @Override public void onCreated(String orderId) {
+                if (attempt != pixAttempt) return;
+                startPixOrderWatcher(orderId, diamonds);
+            }
+            @Override public void onError(String message) {
+                if (attempt != pixAttempt || !retryOnce) return;
+                handler.postDelayed(() -> {
+                    if (attempt == pixAttempt) {
+                        registerManualPixOrder(myUid, diamonds,
+                                attempt, false);
+                    }
+                }, 5000L);
             }
         });
     }
