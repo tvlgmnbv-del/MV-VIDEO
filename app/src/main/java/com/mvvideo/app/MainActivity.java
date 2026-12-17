@@ -9635,8 +9635,6 @@ public class MainActivity extends Activity {
                 + "Tente de novo.", Toast.LENGTH_LONG).show();
         show("gifts");
       }
-    }
-
     // Pacotes do Google Play: preço oficial vem da Play Store; se a lista
     // vier vazia, os produtos ainda não foram criados no Play Console e a
     // tela mostra os IDs exatos para criar.
