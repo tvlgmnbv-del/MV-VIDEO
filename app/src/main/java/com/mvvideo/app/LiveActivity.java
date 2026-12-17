@@ -37,6 +37,7 @@ public class LiveActivity extends Activity {
     private static final int REQ_LIVE_PERMISSION = 61;
 
     private TextureView preview;
+    private android.view.View faceOval;
     private TextView status;
     private TextView viewers;
     private TextView followersView;
@@ -79,6 +80,7 @@ public class LiveActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_live);
         preview = findViewById(R.id.live_preview);
+        installFaceOval();
         status = findViewById(R.id.live_status);
         viewers = findViewById(R.id.live_viewers);
         followersView = findViewById(R.id.live_followers);
@@ -131,6 +133,39 @@ public class LiveActivity extends Activity {
     // somem e não voltam em nenhum estado do teste/live — a
     // câmera da pessoa aparece limpa. Só voltam se cancelar,
     // negar permissão ou o teste ficar inconclusivo sem live.
+    // 0.47.44 (Marco): arco oval no formato do rosto — a live só
+    // é aprovada com o rosto dentro do arco, certinho, mais os
+    // movimentos pedidos. Fora do arco não aprova (inconclusivo,
+    // sem punir). Teste exigente: de cada dez, quem não alinhar
+    // o rosto e obedecer os movimentos fica de fora desta vez.
+    private void installFaceOval() {
+        android.view.ViewGroup parent =
+                (android.view.ViewGroup) preview.getParent();
+        faceOval = new android.view.View(this);
+        android.graphics.drawable.GradientDrawable oval =
+                new android.graphics.drawable.GradientDrawable();
+        oval.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        oval.setColor(android.graphics.Color.TRANSPARENT);
+        oval.setStroke(6, android.graphics.Color.rgb(34, 197, 94));
+        faceOval.setBackground(oval);
+        float density = getResources().getDisplayMetrics().density;
+        android.widget.FrameLayout.LayoutParams params =
+                new android.widget.FrameLayout.LayoutParams(
+                        (int) (250 * density), (int) (330 * density),
+                        android.view.Gravity.CENTER);
+        faceOval.setLayoutParams(params);
+        faceOval.setVisibility(android.view.View.GONE);
+        parent.addView(faceOval, 1);
+    }
+
+    private void setFaceOvalVisible(boolean visible) {
+        if (faceOval != null) {
+            faceOval.setVisibility(visible
+                    ? android.view.View.VISIBLE
+                    : android.view.View.GONE);
+        }
+    }
+
     private void hideMarcoPhoto() {
         if (marcoPhoto != null) {
             marcoPhoto.setVisibility(android.view.View.GONE);
@@ -518,6 +553,7 @@ public class LiveActivity extends Activity {
             return;
         }
         faceTestRunning = true;
+        setFaceOvalVisible(true);
         status.setVisibility(android.view.View.VISIBLE);
         status.setText("Teste facial (uns 10 segundos): olhe para a câmera da frente…");
         // Abre a câmera só para o teste; ao detectar rosto, libera
@@ -553,7 +589,7 @@ public class LiveActivity extends Activity {
     // para o outro, para cima e para baixo. Obedeceu = aprovado.
     private void showFaceStepPrompt() {
         String[] prompts = {
-                "1 de 5 — Olhe para a câmera da frente 🙂",
+                "1 de 5 — Coloque o rosto dentro do arco verde, certinho, e olhe para a câmera 🙂",
                 "2 de 5 — Vire a cabeça para um lado ↩️",
                 "3 de 5 — Agora vire para o outro lado ↪️",
                 "4 de 5 — Levante a cabeça, olhe para cima ⬆️",
@@ -587,6 +623,34 @@ public class LiveActivity extends Activity {
             face.getMidPoint(mid);
             float poseY = face.pose(FaceDetector.Face.EULER_Y);
             float poseX = face.pose(FaceDetector.Face.EULER_X);
+            // Rosto dentro do arco: centro perto do meio da imagem
+            // (320x320), tamanho de rosto de verdade e confiança
+            // boa. Fora do arco, o passo não conta.
+            float eyes = face.eyesDistance();
+            boolean insideOval = mid.x >= 95f && mid.x <= 225f
+                    && mid.y >= 70f && mid.y <= 250f
+                    && eyes >= 45f && eyes <= 170f
+                    && face.confidence() >= 0.35f;
+            if (!insideOval) {
+                status.setText("Coloque o rosto dentro do arco "
+                        + "verde, certinho, nem muito perto nem "
+                        + "muito longe 🙂");
+                if (inStep < 8000) {
+                    preview.postDelayed(this::detectFaceStep, 300);
+                } else {
+                    faceTestRunning = false;
+                    setFaceOvalVisible(false);
+                    closeCamera();
+                    status.setText("O rosto não ficou dentro do "
+                            + "arco no teste. A live não foi "
+                            + "liberada desta vez, sem nenhuma "
+                            + "punição. Tente de novo com boa luz, "
+                            + "rosto dentro do arco verde.");
+                    showMarcoPhoto();
+                    updateLiveGate(false);
+                }
+                return;
+            }
             if (faceStep == 0) {
                 // Rosto de verdade olhando para a câmera: guarda a
                 // posição central como referência dos movimentos.
@@ -601,8 +665,8 @@ public class LiveActivity extends Activity {
                 // qualquer sentido primeiro — o segundo tem que ser
                 // o sentido contrário.
                 int sign = 0;
-                if (Math.abs(poseY) >= 12f) sign = poseY > 0 ? 1 : -1;
-                else if (faceBaseX >= 0 && Math.abs(mid.x - faceBaseX) >= 26f) {
+                if (Math.abs(poseY) >= 18f) sign = poseY > 0 ? 1 : -1;
+                else if (faceBaseX >= 0 && Math.abs(mid.x - faceBaseX) >= 34f) {
                     sign = mid.x > faceBaseX ? 1 : -1;
                 }
                 if (sign != 0 && inStep >= 700) {
@@ -616,8 +680,8 @@ public class LiveActivity extends Activity {
             } else {
                 // Para cima e depois para baixo, idem.
                 int sign = 0;
-                if (Math.abs(poseX) >= 10f) sign = poseX > 0 ? 1 : -1;
-                else if (faceBaseY >= 0 && Math.abs(mid.y - faceBaseY) >= 22f) {
+                if (Math.abs(poseX) >= 15f) sign = poseX > 0 ? 1 : -1;
+                else if (faceBaseY >= 0 && Math.abs(mid.y - faceBaseY) >= 30f) {
                     sign = mid.y > faceBaseY ? 1 : -1;
                 }
                 if (sign != 0 && inStep >= 700) {
@@ -634,6 +698,7 @@ public class LiveActivity extends Activity {
             faceStep++;
             if (faceStep >= 5) {
                 faceTestRunning = false;
+                setFaceOvalVisible(false);
                 faceTestPassed = true;
                 closeCamera();
                 hideMarcoPhoto();
@@ -656,6 +721,7 @@ public class LiveActivity extends Activity {
             return;
         }
         faceTestRunning = false;
+        setFaceOvalVisible(false);
         closeCamera();
         status.setText("Não consegui confirmar o movimento da cabeça no teste. "
                 + "A live não foi liberada desta vez, sem nenhuma punição. "

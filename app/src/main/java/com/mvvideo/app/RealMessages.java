@@ -33,6 +33,9 @@ final class RealMessages {
         String id = "";
         String senderUid = "";
         String text = "";
+        String kind = "text";
+        String audioData = "";
+        long audioDurationMs;
         long createdAt;
         boolean pending;
     }
@@ -107,10 +110,25 @@ final class RealMessages {
                                     message.id = doc.getId();
                                     message.senderUid = text(doc, "senderUid");
                                     message.text = text(doc, "text");
+                                    message.kind = text(doc, "kind");
+                                    if (message.kind.isEmpty()) {
+                                        message.kind = "text";
+                                    }
+                                    String audio = doc.getString("audioData");
+                                    message.audioData = audio == null
+                                            ? "" : audio;
+                                    Long audioDuration =
+                                            doc.getLong("audioDurationMs");
+                                    message.audioDurationMs =
+                                            audioDuration == null
+                                                    ? 0 : audioDuration;
                                     Long createdAt = doc.getLong("createdAt");
                                     message.createdAt = createdAt == null ? 0 : createdAt;
                                     message.pending = doc.getMetadata().hasPendingWrites();
-                                    if (!message.text.isEmpty()) messages.add(message);
+                                    if (!message.text.isEmpty()
+                                            || !message.audioData.isEmpty()) {
+                                        messages.add(message);
+                                    }
                                 }
                             }
                             Collections.sort(messages, (a, b) -> {
@@ -234,6 +252,63 @@ final class RealMessages {
                                 callback.onError(friendlyError(error)));
             }
 
+            @Override public void onError(String message) {
+                callback.onError(message);
+            }
+        });
+    }
+
+    // 0.47.44: áudio curto do bate-papo (base64 no documento,
+    // até ~700 KB / 60 s), sem Storage/Blaze.
+    static void sendAudio(String otherUid, String audioData,
+                          long durationMs, SendCallback callback) {
+        String myUid = AccountSync.currentUid();
+        if (myUid.isEmpty() || otherUid == null || otherUid.isEmpty()
+                || otherUid.equals(myUid)) {
+            callback.onError("Abra o perfil real da outra conta "
+                    + "para enviar áudio.");
+            return;
+        }
+        if (audioData == null || audioData.isEmpty()
+                || audioData.length() > 950_000) {
+            callback.onError("Áudio grande demais (máximo 60 "
+                    + "segundos). Grave um mais curto.");
+            return;
+        }
+        ensureConversation(myUid, otherUid, new EnsureCallback() {
+            @Override public void onReady(String conversationId) {
+                long now = System.currentTimeMillis();
+                DocumentReference messageRef = FirebaseBackend
+                        .messagesCollection(conversationId).document();
+                Map<String, Object> messageData = new HashMap<>();
+                messageData.put("senderUid", myUid);
+                messageData.put("text", "🎧 Áudio");
+                messageData.put("kind", "audio");
+                messageData.put("audioData", audioData);
+                messageData.put("audioDurationMs", durationMs);
+                messageData.put("createdAt", now);
+                Map<String, Object> summary = new HashMap<>();
+                summary.put("lastMessageText", "🎧 Áudio");
+                summary.put("updatedAt", now);
+                WriteBatch batch = FirebaseBackend.firestore().batch();
+                batch.set(messageRef, messageData);
+                batch.update(FirebaseBackend.conversationsCollection()
+                        .document(conversationId), summary);
+                batch.commit()
+                        .addOnSuccessListener(ignored -> {
+                            Message message = new Message();
+                            message.id = messageRef.getId();
+                            message.senderUid = myUid;
+                            message.text = "🎧 Áudio";
+                            message.kind = "audio";
+                            message.audioData = audioData;
+                            message.audioDurationMs = durationMs;
+                            message.createdAt = now;
+                            callback.onSuccess(message);
+                        })
+                        .addOnFailureListener(error ->
+                                callback.onError(friendlyError(error)));
+            }
             @Override public void onError(String message) {
                 callback.onError(message);
             }

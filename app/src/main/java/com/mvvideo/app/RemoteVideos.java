@@ -355,58 +355,35 @@ final class RemoteVideos {
     }
 
     private static void fetchApprovedQuery(String ownerUid, FetchCallback callback) {
-        com.google.firebase.firestore.Query query = FirebaseBackend.videosCollection()
-                .whereEqualTo("visibility", "public")
-                .whereEqualTo("status", "approved");
-        if (ownerUid != null && !ownerUid.isEmpty()) {
-            query = query.whereEqualTo("ownerUid", ownerUid);
-        }
-        query.limit(50).get()
+        // 0.47.44: consulta só por ownerUid (índice simples). A antiga
+        // visibility+status+ownerUid exigia índice composto e, somada
+        // ao descarte de vídeo sem URL tocável, esvaziava o perfil de
+        // quem publicou pelo aplicativo (arquivo pending_storage).
+        FirebaseBackend.videosCollection()
+                .whereEqualTo("ownerUid", ownerUid)
+                .limit(100)
+                .get()
                 .addOnSuccessListener(snapshot -> {
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
-                    for (DocumentSnapshot doc : snapshot.getDocuments()) {
-                        VideoStore.VideoItem video = fromDocument(doc);
-                        if (video != null) videos.add(video);
-                    }
-                    // Em análise há mais de 1 minuto entra como publicado
-                    // mesmo se a liberação ainda está a caminho.
-                    fetchDuePending(ownerUid, videos, callback);
-                })
-                .addOnFailureListener(e -> fetchDuePending(ownerUid,
-                        new ArrayList<>(), callback));
-    }
-
-    private static void fetchDuePending(String ownerUid,
-                                        List<VideoStore.VideoItem> videos,
-                                        FetchCallback callback) {
-        com.google.firebase.firestore.Query query = FirebaseBackend.videosCollection()
-                .whereEqualTo("visibility", "public")
-                .whereEqualTo("status", "pending_review");
-        if (ownerUid != null && !ownerUid.isEmpty()) {
-            query = query.whereEqualTo("ownerUid", ownerUid);
-        }
-        query.limit(50).get()
-                .addOnSuccessListener(snapshot -> {
                     long now = System.currentTimeMillis();
-                    java.util.Set<String> seen = new java.util.HashSet<>();
-                    for (VideoStore.VideoItem v : videos) seen.add(v.id);
                     for (DocumentSnapshot doc : snapshot.getDocuments()) {
-                        long created = createdAtMillis(doc);
-                        if (created <= 0 || now - created < 61_000L) continue;
-                        VideoStore.VideoItem video = fromDocument(doc);
-                        if (video != null && seen.add(video.id)) {
-                            video.status = "approved";
+                        if (!"public".equals(text(doc, "visibility"))) continue;
+                        String status = text(doc, "status");
+                        boolean approved = "approved".equals(status);
+                        boolean duePending = "pending_review".equals(status)
+                                && createdAtMillis(doc) > 0
+                                && now - createdAtMillis(doc) >= 61_000L;
+                        if (!approved && !duePending) continue;
+                        VideoStore.VideoItem video = fromDocument(doc, true);
+                        if (video != null) {
+                            if (duePending) video.status = "approved";
                             videos.add(video);
                         }
                     }
                     videos.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
                     callback.onResult(videos);
                 })
-                .addOnFailureListener(e -> {
-                    videos.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
-                    if (videos.isEmpty()) callback.onError(friendlyFetchError(e));
-                    else callback.onResult(videos);
-                });
+                .addOnFailureListener(e -> callback.onError(friendlyFetchError(e)));
     }
 
     /** Vídeos públicos aprovados de um dono, para o perfil dele. */
@@ -722,6 +699,14 @@ final class RemoteVideos {
     }
 
     private static VideoStore.VideoItem fromDocument(DocumentSnapshot doc) {
+        return fromDocument(doc, false);
+    }
+
+    // 0.47.44: no perfil do dono, publicação pública aprovada aparece
+    // mesmo sem arquivo no servidor (pending_storage): capa/título na
+    // grade, sem sumir. No feed continua fora, para não dar tela preta.
+    private static VideoStore.VideoItem fromDocument(DocumentSnapshot doc,
+                                                     boolean allowFilePending) {
         if (doc == null || !doc.exists()) return null;
         String ownerUid = text(doc, "ownerUid");
         String ownerName = text(doc, "ownerName");
@@ -748,7 +733,7 @@ final class RemoteVideos {
         // pendente", ficava preto e ao tocar mostrava o aviso de
         // armazenamento gratuito — inclusive para vídeo que está
         // no Firebase. Agora pula em silêncio para o próximo.
-        if (playbackUrl.isEmpty()) return null;
+        if (playbackUrl.isEmpty() && !allowFilePending) return null;
         long createdAt = createdAtMillis(doc);
         VideoStore.VideoItem video = new VideoStore.VideoItem(
                 doc.getId(), playbackUrl,
@@ -773,7 +758,7 @@ final class RemoteVideos {
         if (durationSeconds != null) video.durationSeconds = durationSeconds;
         video.thumbnailUrl = text(doc, "thumbnailUrl");
         video.remote = true;
-        video.filePending = false;
+        video.filePending = playbackUrl.isEmpty();
         video.status = text(doc, "status");
         String category = text(doc, "category");
         if (!category.isEmpty()) video.category = displayCategory(category);

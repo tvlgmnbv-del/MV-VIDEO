@@ -27,6 +27,7 @@ import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.Uri;
@@ -103,6 +104,18 @@ public class MainActivity extends Activity {
     private static final int REQ_SEARCH_VOICE = 48;
     private static final int REQ_SEARCH_MIC_PERMISSION = 49;
     private static final int REQ_CHAT_VOICE = 50;
+    private static final int REQ_NOTIFICATIONS = 51;
+    private static final int REQ_CHAT_CAMERA = 52;
+    private static final int REQ_CHAT_MIC = 53;
+    // 0.47.44: gravação de áudio do bate-papo (segurar o microfone
+    // verde grava, arrastar para baixo trava, soltar mostra o áudio
+    // gravado e a setinha para cima envia).
+    private MediaRecorder chatRecorder;
+    private java.io.File chatAudioFile;
+    private long chatAudioStartedAt;
+    private boolean chatAudioLocked;
+    private boolean chatAudioReady;
+    private long chatAudioDurationMs;
     private EditText chatVoiceInput;
     private TextToSpeech museTts;
     private boolean museTtsReady = false;
@@ -431,6 +444,11 @@ public class MainActivity extends Activity {
         // e o catálogo embutido (1.885 vídeos) é trabalho pesado e
         // NÃO pode rodar na tela principal. A tela abre na hora e
         // o catálogo chega por trás, sem travar toque nem swipe.
+        if (!notificationPermissionGranted()) {
+            showNotificationGate();
+            return;
+        }
+        startMessageNotificationService();
         show("home");
         warmUpYoutubePlayer();
         loadFeedCacheInBackground();
@@ -1206,6 +1224,64 @@ public class MainActivity extends Activity {
 
     // Sininho: escuta as conversas da conta mesmo fora da tela Mensagens
     // e conta quantas conversas têm mensagem nova para a bolinha +N.
+    // 0.47.44 (Marco): primeira coisa ao abrir a versão nova é
+    // pedir a permissão de notificação; sem aceitar, não avança —
+    // a atualização necessita do aviso de mensagem dos usuários.
+    private boolean notificationPermissionGranted() {
+        return Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void showNotificationGate() {
+        new AlertDialog.Builder(this)
+                .setTitle("Ative as notificações 🔔")
+                .setMessage("Esta atualização necessita da notificação "
+                        + "de aviso dos usuários: quando alguém mandar "
+                        + "mensagem para você no Via Láxia, o celular "
+                        + "toca os dois toques e mostra quem mandou, "
+                        + "com o aplicativo aberto ou em segundo plano.\n\n"
+                        + "Sem aceitar, não tem como usar esta "
+                        + "atualização.")
+                .setCancelable(false)
+                .setPositiveButton("Ativar notificações", (d, w) -> {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        requestPermissions(new String[]{
+                                Manifest.permission.POST_NOTIFICATIONS},
+                                REQ_NOTIFICATIONS);
+                    }
+                })
+                .setNeutralButton("Abrir configurações", (d, w) -> {
+                    try {
+                        Intent intent = new Intent(
+                                Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                        intent.putExtra(Settings.EXTRA_APP_PACKAGE,
+                                getPackageName());
+                        startActivity(intent);
+                    } catch (Exception ignored) { }
+                    handler.postDelayed(() -> {
+                        if (!notificationPermissionGranted()) {
+                            showNotificationGate();
+                        } else {
+                            recreate();
+                        }
+                    }, 1500);
+                })
+                .show();
+    }
+
+    private void startMessageNotificationService() {
+        try {
+            Intent intent = new Intent(this,
+                    MessageNotificationService.class);
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+        } catch (Exception ignored) { }
+    }
+
     private void startUnreadListener() {
         if (!AccountSync.isSignedIn()) return;
         String myUid = AccountSync.currentUid();
@@ -6936,6 +7012,13 @@ public class MainActivity extends Activity {
             return false;
         });
         frame.setOnClickListener(v -> {
+            if (video.filePending) {
+                Toast.makeText(this, "Publicação de " + video.ownerName
+                        + ": o arquivo ainda está no aparelho do dono e "
+                        + "ainda não dá para assistir por aqui.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
             VideoStore.addView(this, video);
             feedItems = new ArrayList<>(officialVideos);
             feedIndex = index;
@@ -6980,6 +7063,26 @@ public class MainActivity extends Activity {
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         frame.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
+        else if (video.thumbnailUrl != null
+                && video.thumbnailUrl.startsWith("https://")) {
+            final String thumbUrl = video.thumbnailUrl;
+            new Thread(() -> {
+                Bitmap bitmap = downloadBitmap(thumbUrl);
+                if (bitmap != null) {
+                    runOnUiThread(() -> setSharpBitmap(image, bitmap));
+                }
+            }).start();
+        }
+        if (video.filePending) {
+            TextView pending = text("🎬 " + displayTitle(video)
+                    + "\nPublicado — arquivo ainda no aparelho do dono",
+                    "#FFFFFF", 13, true);
+            pending.setShadowLayer(7, 0, 1, Color.BLACK);
+            pending.setPadding(dp(8), dp(6), dp(8), dp(6));
+            frame.addView(pending, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        }
         TextView views = text("▶ " + formatCount(VideoStore.viewCount(this, video)), "#FFFFFF", 15, true);
         views.setShadowLayer(7, 0, 1, Color.BLACK);
         views.setPadding(dp(8), dp(6), dp(8), dp(6));
@@ -6999,6 +7102,13 @@ public class MainActivity extends Activity {
             frame.addView(lock, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
         }
         frame.setOnClickListener(v -> {
+            if (video.filePending) {
+                Toast.makeText(this, "Publicação de " + video.ownerName
+                        + ": o arquivo ainda está no aparelho do dono e "
+                        + "ainda não dá para assistir por aqui.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
             VideoStore.addView(this, video);
             // Vídeo do perfil abre em tela cheia igual à tela inicial:
             // curtir, comentar, compartilhar, baixar, disco, setinhas,
@@ -7094,10 +7204,7 @@ public class MainActivity extends Activity {
             @Override public void onResult(List<VideoStore.VideoItem> videos) {
                 selectedRemoteVideos = videos;
                 selectedRemoteVideosMessage = videos.isEmpty()
-                        ? "Nenhum vídeo público liberado ainda. Vídeo em análise libera em "
-                                + "até 1 minuto sem bloqueio conhecido; com arquivo ainda no "
-                                + "aparelho do dono, a publicação aparece, mas assistir ao "
-                                + "arquivo depende do armazenamento gratuito sem cartão."
+                        ? "Nenhuma publicação pública ainda."
                         : "";
                 if ("remote_profile".equals(section)) {
                     content.removeAllViews();
@@ -8048,7 +8155,7 @@ public class MainActivity extends Activity {
             }
         });
         Button send = new Button(this);
-        send.setText("➤");
+        send.setText("↑");
         send.setTextSize(20);
         send.setTextColor(Color.WHITE);
         send.setBackgroundResource(R.drawable.bg_mic_green);
@@ -8083,6 +8190,8 @@ public class MainActivity extends Activity {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                    new String[]{"image/*", "video/*"});
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivityForResult(intent, REQ_CHAT_GALLERY);
         });
@@ -8091,11 +8200,14 @@ public class MainActivity extends Activity {
         cameraButton.setGravity(Gravity.CENTER);
         cameraButton.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(52)));
         cameraButton.setOnClickListener(v -> {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("image/*");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivityForResult(intent, REQ_CHAT_GALLERY);
+            Intent intent = new Intent(
+                    android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            try {
+                startActivityForResult(intent, REQ_CHAT_CAMERA);
+            } catch (Exception e) {
+                Toast.makeText(this, "Câmera não disponível neste aparelho.",
+                        Toast.LENGTH_LONG).show();
+            }
         });
         inputRow.addView(cameraButton);
         TextView micButton = text("🎙", "#FFFFFF", 24, true);
@@ -8104,20 +8216,36 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams micParams = new LinearLayout.LayoutParams(dp(52), dp(52));
         micParams.setMargins(dp(4), 0, dp(4), 0);
         micButton.setLayoutParams(micParams);
-        micButton.setOnClickListener(v -> {
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR");
-            intent.putExtra(RecognizerIntent.EXTRA_PROMPT,
-                    "Fale a mensagem para " + owner);
-            try {
-                startActivityForResult(intent, REQ_CHAT_VOICE);
-            } catch (Exception e) {
-                Toast.makeText(this, "Microfone por voz não disponível "
-                        + "neste aparelho. Digite a mensagem.",
-                        Toast.LENGTH_LONG).show();
+        final float[] micDownY = {0f};
+        micButton.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                micDownY[0] = event.getRawY();
+                if (chatAudioLocked && chatRecorder != null) {
+                    stopChatRecording(status);
+                    return true;
+                }
+                startChatRecording(status);
+                return true;
             }
+            if (event.getAction() == MotionEvent.ACTION_MOVE) {
+                // Arrastar para baixo trava a gravação.
+                if (chatRecorder != null && !chatAudioLocked
+                        && event.getRawY() - micDownY[0] > dp(60)) {
+                    chatAudioLocked = true;
+                    status.setText("🔒 Gravando travado — toque no "
+                            + "microfone de novo para terminar.");
+                    status.setTextColor(Color.parseColor("#22C55E"));
+                }
+                return true;
+            }
+            if (event.getAction() == MotionEvent.ACTION_UP
+                    || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                if (chatRecorder != null && !chatAudioLocked) {
+                    stopChatRecording(status);
+                }
+                return true;
+            }
+            return false;
         });
         inputRow.addView(micButton);
         inputRow.addView(send);
@@ -8155,6 +8283,12 @@ public class MainActivity extends Activity {
 
         send.setOnClickListener(v -> {
             if (sendingMessage) return;
+            if (chatAudioReady && chatAudioFile != null
+                    && chatAudioFile.isFile()) {
+                sendChatAudio(owner, otherUid, real, status,
+                        messagesBox, send);
+                return;
+            }
             String value = input.getText().toString().trim();
             if (value.isEmpty()) {
                 Toast.makeText(this, "Escreva uma mensagem primeiro.", Toast.LENGTH_SHORT).show();
@@ -8183,7 +8317,7 @@ public class MainActivity extends Activity {
                         VideoStore.prefs(MainActivity.this).edit().remove(draftKey).apply();
                     }
                     send.setEnabled(true);
-                    send.setText("➤");
+                    send.setText("↑");
                     status.setText("Mensagem enviada.");
                     status.setTextColor(Color.parseColor("#8E8E99"));
                     boolean already = false;
@@ -8200,7 +8334,7 @@ public class MainActivity extends Activity {
                 @Override public void onError(String message) {
                     sendingMessage = false;
                     send.setEnabled(true);
-                    send.setText("➤");
+                    send.setText("↑");
                     // Não limpa nem pede para digitar de novo: o texto fica no campo.
                     status.setText(message);
                     status.setTextColor(Color.parseColor("#FF8A80"));
@@ -8209,6 +8343,190 @@ public class MainActivity extends Activity {
                 }
             });
         });
+    }
+
+    // 0.47.44: áudio do bate-papo — segurar o microfone verde
+    // grava a voz, arrastar para baixo trava, soltar (ou tocar de
+    // novo travado) termina e mostra o áudio gravado; a setinha
+    // para cima envia. Sem Storage/Blaze: áudio curto comprimido
+    // (AAC 16 kbps, até 60 s) em base64 no documento da mensagem.
+    private void startChatRecording(TextView status) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    Manifest.permission.RECORD_AUDIO}, REQ_CHAT_MIC);
+            return;
+        }
+        try {
+            chatAudioFile = new java.io.File(getCacheDir(),
+                    "chat_audio_" + System.currentTimeMillis() + ".m4a");
+            chatRecorder = new MediaRecorder();
+            chatRecorder.setAudioSource(
+                    MediaRecorder.AudioSource.MIC);
+            chatRecorder.setOutputFormat(
+                    MediaRecorder.OutputFormat.MPEG_4);
+            chatRecorder.setAudioEncoder(
+                    MediaRecorder.AudioEncoder.AAC);
+            chatRecorder.setAudioEncodingBitRate(16000);
+            chatRecorder.setAudioSamplingRate(16000);
+            chatRecorder.setMaxDuration(60000);
+            chatRecorder.setOutputFile(
+                    chatAudioFile.getAbsolutePath());
+            chatRecorder.prepare();
+            chatRecorder.start();
+            chatAudioStartedAt = System.currentTimeMillis();
+            chatAudioLocked = false;
+            chatAudioReady = false;
+            status.setText("🎙 Gravando… solte para terminar, ou "
+                    + "arraste para baixo para travar.");
+            status.setTextColor(Color.parseColor("#22C55E"));
+        } catch (Exception e) {
+            chatRecorder = null;
+            Toast.makeText(this, "Não consegui gravar o áudio "
+                    + "neste aparelho.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void stopChatRecording(TextView status) {
+        if (chatRecorder == null) return;
+        chatAudioDurationMs = System.currentTimeMillis()
+                - chatAudioStartedAt;
+        try {
+            chatRecorder.stop();
+        } catch (Exception ignored) { }
+        try { chatRecorder.release(); } catch (Exception ignored) { }
+        chatRecorder = null;
+        chatAudioLocked = false;
+        if (chatAudioDurationMs < 700 || chatAudioFile == null
+                || !chatAudioFile.isFile()
+                || chatAudioFile.length() == 0) {
+            chatAudioReady = false;
+            status.setText("Áudio muito curto. Segure o microfone "
+                    + "verde e fale.");
+            status.setTextColor(Color.parseColor("#FF8A80"));
+            return;
+        }
+        chatAudioReady = true;
+        long seconds = Math.max(1, chatAudioDurationMs / 1000);
+        status.setText("🎧 Áudio gravado (" + seconds
+                + "s) — aperte a setinha ↑ para enviar.");
+        status.setTextColor(Color.parseColor("#22C55E"));
+    }
+
+    private void sendChatAudio(String owner, String otherUid,
+                               boolean real, TextView status,
+                               LinearLayout messagesBox, Button send) {
+        if (!real) {
+            VideoStore.addLocalMessage(this, owner,
+                    "🎧 Áudio (" + Math.max(1,
+                            chatAudioDurationMs / 1000) + "s)");
+            chatAudioReady = false;
+            renderLocalConversation(messagesBox, owner);
+            scrollConversationToEnd();
+            return;
+        }
+        sendingMessage = true;
+        send.setEnabled(false);
+        status.setText("Enviando áudio...");
+        status.setTextColor(Color.parseColor("#8E8E99"));
+        final java.io.File file = chatAudioFile;
+        final long duration = chatAudioDurationMs;
+        new Thread(() -> {
+            String base64 = "";
+            try {
+                byte[] bytes = java.nio.file.Files.readAllBytes(
+                        file.toPath());
+                if (bytes.length > 700_000) {
+                    throw new IllegalStateException("grande");
+                }
+                base64 = android.util.Base64.encodeToString(
+                        bytes, android.util.Base64.NO_WRAP);
+            } catch (Exception ignored) { }
+            final String audioData = base64;
+            runOnUiThread(() -> {
+                if (audioData.isEmpty()) {
+                    sendingMessage = false;
+                    send.setEnabled(true);
+                    status.setText("Áudio grande demais (máximo "
+                            + "60 segundos). Grave um mais curto.");
+                    status.setTextColor(Color.parseColor("#FF8A80"));
+                    return;
+                }
+                RealMessages.sendAudio(otherUid, audioData, duration,
+                        new RealMessages.SendCallback() {
+                            @Override public void onSuccess(
+                                    RealMessages.Message message) {
+                                sendingMessage = false;
+                                chatAudioReady = false;
+                                send.setEnabled(true);
+                                status.setText("Áudio enviado.");
+                                status.setTextColor(
+                                        Color.parseColor("#8E8E99"));
+                                boolean already = false;
+                                for (RealMessages.Message existing
+                                        : realMessages) {
+                                    if (existing.id.equals(message.id)) {
+                                        already = true;
+                                    }
+                                }
+                                if (!already) {
+                                    realMessages.add(message);
+                                    renderRealConversation(messagesBox,
+                                            owner,
+                                            AccountSync.currentUid(), "");
+                                }
+                                scrollConversationToEnd();
+                            }
+                            @Override public void onError(String message) {
+                                sendingMessage = false;
+                                send.setEnabled(true);
+                                status.setText(message);
+                                status.setTextColor(
+                                        Color.parseColor("#FF8A80"));
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+            });
+        }).start();
+    }
+
+    private View chatAudioBubble(RealMessages.Message message,
+                                 boolean mine) {
+        long seconds = Math.max(1, message.audioDurationMs / 1000);
+        View bubble = chatBubble("🎧 Áudio (" + seconds
+                + "s) — toque para ouvir", mine, message.createdAt);
+        bubble.setOnClickListener(v -> {
+            new Thread(() -> {
+                try {
+                    byte[] bytes = android.util.Base64.decode(
+                            message.audioData, android.util.Base64.DEFAULT);
+                    java.io.File file = new java.io.File(getCacheDir(),
+                            "chat_play_" + message.id + ".m4a");
+                    java.io.FileOutputStream out =
+                            new java.io.FileOutputStream(file);
+                    out.write(bytes);
+                    out.close();
+                    runOnUiThread(() -> {
+                        try {
+                            if (localPlayer != null) {
+                                localPlayer.release();
+                            }
+                            localPlayer = new MediaPlayer();
+                            localPlayer.setDataSource(
+                                    file.getAbsolutePath());
+                            localPlayer.prepare();
+                            localPlayer.start();
+                        } catch (Exception e) {
+                            Toast.makeText(this, "Não consegui tocar "
+                                    + "este áudio.", Toast.LENGTH_LONG)
+                                    .show();
+                        }
+                    });
+                } catch (Exception ignored) { }
+            }).start();
+        });
+        return bubble;
     }
 
     private View chatBubble(String messageText, boolean mine, long createdAt) {
@@ -8257,9 +8575,15 @@ public class MainActivity extends Activity {
         box.addView(today);
         for (RealMessages.Message message : realMessages) {
             boolean mine = myUid.equals(message.senderUid);
-            box.addView(chatBubble(CleanText.clean(message.text)
-                    + (message.pending ? "  · enviando..." : ""),
-                    mine, message.createdAt));
+            if ("audio".equals(message.kind)
+                    && message.audioData != null
+                    && !message.audioData.isEmpty()) {
+                box.addView(chatAudioBubble(message, mine));
+            } else {
+                box.addView(chatBubble(CleanText.clean(message.text)
+                        + (message.pending ? "  · enviando..." : ""),
+                        mine, message.createdAt));
+            }
         }
     }
 
@@ -9464,6 +9788,26 @@ public class MainActivity extends Activity {
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         card.addView(image);
         if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
+        else if (video.thumbnailUrl != null
+                && video.thumbnailUrl.startsWith("https://")) {
+            final String thumbUrl = video.thumbnailUrl;
+            new Thread(() -> {
+                Bitmap bitmap = downloadBitmap(thumbUrl);
+                if (bitmap != null) {
+                    runOnUiThread(() -> setSharpBitmap(image, bitmap));
+                }
+            }).start();
+        }
+        if (video.filePending) {
+            TextView pending = text("🎬 " + displayTitle(video)
+                    + "\nPublicado — arquivo ainda no aparelho do dono",
+                    "#FFFFFF", 13, true);
+            pending.setShadowLayer(7, 0, 1, Color.BLACK);
+            pending.setPadding(dp(8), dp(6), dp(8), dp(6));
+            frame.addView(pending, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        }
         card.addView(text((video.draft ? "Rascunho: " : "▶ ") + displayTitle(video), "#FFFFFF", 20, true));
         if (video.caption != null && !video.caption.trim().isEmpty()) {
             card.addView(text(video.caption, "#CFCFD8", 16, false));
@@ -9600,6 +9944,26 @@ public class MainActivity extends Activity {
         image.setLayoutParams(new LinearLayout.LayoutParams(dp(72), dp(96)));
         row.addView(image);
         if (video.uri != null && !video.uri.isEmpty()) loadThumbnail(image, Uri.parse(video.uri));
+        else if (video.thumbnailUrl != null
+                && video.thumbnailUrl.startsWith("https://")) {
+            final String thumbUrl = video.thumbnailUrl;
+            new Thread(() -> {
+                Bitmap bitmap = downloadBitmap(thumbUrl);
+                if (bitmap != null) {
+                    runOnUiThread(() -> setSharpBitmap(image, bitmap));
+                }
+            }).start();
+        }
+        if (video.filePending) {
+            TextView pending = text("🎬 " + displayTitle(video)
+                    + "\nPublicado — arquivo ainda no aparelho do dono",
+                    "#FFFFFF", 13, true);
+            pending.setShadowLayer(7, 0, 1, Color.BLACK);
+            pending.setPadding(dp(8), dp(6), dp(8), dp(6));
+            frame.addView(pending, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        }
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setPadding(dp(14), 0, 0, 0);
@@ -11174,6 +11538,31 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQ_CHAT_CAMERA && resultCode == RESULT_OK) {
+            String owner = conversationOwner == null
+                    || conversationOwner.isEmpty()
+                    ? "Criador MV" : conversationOwner;
+            if (conversationUid == null || conversationUid.isEmpty()) {
+                VideoStore.addLocalMessage(this, owner,
+                        "📷 Foto da câmera");
+                show("conversation");
+            } else {
+                RealMessages.send(conversationUid, "📷 Foto da câmera",
+                        new RealMessages.SendCallback() {
+                            @Override public void onSuccess(
+                                    RealMessages.Message message) {
+                                Toast.makeText(MainActivity.this,
+                                        "Foto registrada na conversa.",
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                            @Override public void onError(String message) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+            }
+            return;
+        }
         if (requestCode == REQ_CHAT_GALLERY && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             // Foto da galeria no bate-papo: registrada como foto enviada;
@@ -11232,6 +11621,17 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQ_AUDIO) {
             if (!granted) Toast.makeText(this, "Sem permissão de áudio, o Player não lista as músicas do aparelho.", Toast.LENGTH_LONG).show();
             show("player");
+        } else if (requestCode == REQ_NOTIFICATIONS) {
+            if (granted) {
+                recreate();
+            } else {
+                showNotificationGate();
+            }
+        } else if (requestCode == REQ_CHAT_MIC) {
+            Toast.makeText(this, granted
+                    ? "Microfone liberado. Segure o microfone verde para gravar."
+                    : "Sem microfone, não dá para gravar áudio.",
+                    Toast.LENGTH_LONG).show();
         } else if (requestCode == REQ_PERMISSION) {
             if (!granted) Toast.makeText(this, "Permissão não liberada. O Via Láxia continua funcionando nas outras partes.", Toast.LENGTH_LONG).show();
             show(section);
