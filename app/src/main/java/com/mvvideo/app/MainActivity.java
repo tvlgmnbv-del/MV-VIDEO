@@ -9628,8 +9628,6 @@ public class MainActivity extends Activity {
                                 + " 💎 na sua conta!", Toast.LENGTH_LONG).show();
                     }
                 });
-    }
-
       } catch (Exception e) {
         Toast.makeText(this, "Não consegui abrir o pagamento Pix. "
                 + "Tente de novo.", Toast.LENGTH_LONG).show();
