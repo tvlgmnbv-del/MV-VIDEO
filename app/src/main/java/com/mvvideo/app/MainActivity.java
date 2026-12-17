@@ -10802,7 +10802,13 @@ public class MainActivity extends Activity {
                 SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                 long memberNumber = prefs.getLong("profile_member_number", 0);
                 String userName = prefs.getString("profile_name", "");
+                String userEmail = prefs.getString("profile_email", "");
+                if (userEmail == null || !userEmail.contains("@")) {
+                    try { userEmail = AccountSync.currentEmail(); }
+                    catch (Exception ignored) { userEmail = ""; }
+                }
                 PixDiamonds.createOrder(myUid, memberNumber, userName,
+                        userEmail == null ? "" : userEmail,
                         diamonds, pixClientOrderId,
                         new PixDiamonds.OrderCallback() {
                     @Override public void onCreated(String orderId) {
