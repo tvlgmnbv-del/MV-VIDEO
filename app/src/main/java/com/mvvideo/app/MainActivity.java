@@ -194,6 +194,7 @@ public class MainActivity extends Activity {
     private boolean diamondBillingStarted;
     private ListenerRegistration diamondWalletListener;
     private ListenerRegistration supportChatListener;
+    private String supportChatSignature = "";
 
     private FrameLayout feedContainer;
     private FrameLayout currentFeedPage;
@@ -872,7 +873,7 @@ public class MainActivity extends Activity {
                     if (getVisibility() == View.VISIBLE) {
                         // 10 quadros/s bastam para o letreiro e
                         // não disputam a tela com o vídeo.
-                        postInvalidateDelayed(100);
+                        postInvalidateDelayed(250);
                     }
                 }
             };
@@ -5821,6 +5822,18 @@ public class MainActivity extends Activity {
                 .limit(100)
                 .addSnapshotListener((snap, err) -> {
                     if (snap == null) return;
+                    // 0.47.58 (ANR): snapshot igual não reconstrói
+                    // até 100 balões na tela principal de novo.
+                    StringBuilder sig = new StringBuilder();
+                    for (com.google.firebase.firestore.DocumentSnapshot d
+                            : snap.getDocuments()) {
+                        sig.append(d.getId()).append(':')
+                           .append(String.valueOf(d.get("text")))
+                           .append(';');
+                    }
+                    String signature = sig.toString();
+                    if (signature.equals(supportChatSignature)) return;
+                    supportChatSignature = signature;
                     chatBox.removeAllViews();
                     if (snap.isEmpty()) {
                         chatBox.addView(text("Nenhuma mensagem ainda. Escreva abaixo. 🙂",
@@ -5973,6 +5986,42 @@ public class MainActivity extends Activity {
         cameraButton.setOnClickListener(
                 v -> askSupportPhotoConsent(myUid));
         sendColumn.addView(cameraButton);
+        // 0.47.58: captura do problema e alto-falante de
+        // acompanhamento, pequenos, só com permissão da pessoa.
+        TextView shotButton = text("📸", "#111111", 18, false);
+        shotButton.setGravity(Gravity.CENTER);
+        shotButton.setContentDescription(
+                "Enviar captura de tela do problema ao suporte");
+        GradientDrawable shotCircle = new GradientDrawable();
+        shotCircle.setShape(GradientDrawable.OVAL);
+        shotCircle.setColor(Color.parseColor("#E1F5FE"));
+        shotCircle.setStroke(dp(2), Color.parseColor("#0288D1"));
+        shotButton.setBackground(shotCircle);
+        LinearLayout.LayoutParams shotParams =
+                new LinearLayout.LayoutParams(dp(40), dp(40));
+        shotParams.setMargins(0, dp(6), 0, 0);
+        shotParams.gravity = Gravity.CENTER_HORIZONTAL;
+        shotButton.setLayoutParams(shotParams);
+        shotButton.setOnClickListener(
+                v -> askSupportScreenshotConsent(myUid));
+        sendColumn.addView(shotButton);
+        TextView speakerButton = text("🔊", "#111111", 18, false);
+        speakerButton.setGravity(Gravity.CENTER);
+        speakerButton.setContentDescription(
+                "Alto-falante: acompanhamento do suporte com voz");
+        GradientDrawable speakerCircle = new GradientDrawable();
+        speakerCircle.setShape(GradientDrawable.OVAL);
+        speakerCircle.setColor(Color.parseColor("#E8F5E9"));
+        speakerCircle.setStroke(dp(2), Color.parseColor("#2E7D32"));
+        speakerButton.setBackground(speakerCircle);
+        LinearLayout.LayoutParams speakerParams =
+                new LinearLayout.LayoutParams(dp(40), dp(40));
+        speakerParams.setMargins(0, dp(6), 0, 0);
+        speakerParams.gravity = Gravity.CENTER_HORIZONTAL;
+        speakerButton.setLayoutParams(speakerParams);
+        speakerButton.setOnClickListener(
+                v -> askSupportSpeakerConsent(myUid));
+        sendColumn.addView(speakerButton);
         sendRow.addView(sendColumn);
         content.addView(sendRow);
         // Tocando na camerazinha, o consentimento aparece antes e
@@ -6004,6 +6053,95 @@ public class MainActivity extends Activity {
             if (imm != null) imm.showSoftInput(messageInput, InputMethodManager.SHOW_IMPLICIT);
         } catch (Exception ignored) {}
         scrollConversationToEnd();
+    }
+
+
+    // 0.47.58: captura de tela do problema, só com permissão
+    // explícita na hora. Captura só a tela do Via Láxia, vai
+    // para o Marco no Apoio na conversa da pessoa e some em
+    // até 24 horas ou quando ele apagar. Sem acesso escondido.
+    private void askSupportScreenshotConsent(String uid) {
+        new AlertDialog.Builder(this)
+            .setTitle("📸 Enviar captura do problema?")
+            .setMessage("O Via Láxia tira uma captura desta tela "
+                + "e manda para o Marco no Apoio, para ele ver "
+                + "o problema. Só esta tela do Via Láxia, só "
+                + "agora, com a sua permissão. Não é publicada "
+                + "e some em até 24 horas, ou quando o Marco "
+                + "apagar depois de atender.")
+            .setPositiveButton("Permitir e enviar", (d, w) ->
+                captureAndSendScreenshot(uid))
+            .setNegativeButton("Não enviar", null)
+            .show();
+    }
+
+    private void captureAndSendScreenshot(String uid) {
+        try {
+            View root = getWindow().getDecorView().getRootView();
+            int w = Math.max(2, root.getWidth() / 2);
+            int h = Math.max(2, root.getHeight() / 2);
+            Bitmap shot = Bitmap.createBitmap(w, h,
+                    Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas =
+                    new android.graphics.Canvas(shot);
+            canvas.scale(0.5f, 0.5f);
+            root.draw(canvas);
+            if (supportStatusView != null)
+                supportStatusView.setText(
+                        "Enviando captura do problema…");
+            new Thread(() -> {
+                String base64 = encodeSupportPhoto(shot);
+                runOnUiThread(() -> {
+                    if (base64 == null || base64.isEmpty()) {
+                        Toast.makeText(this, "Captura grande "
+                            + "demais para enviar agora.",
+                            Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Map<String, Object> msg = new HashMap<>();
+                    fillSupportIdentity(msg, uid,
+                            VideoStore.prefs(this));
+                    msg.put("type", "photo");
+                    msg.put("text",
+                            "📸 Captura de tela do problema");
+                    msg.put("photoBase64", base64);
+                    msg.put("photoMime", "image/jpeg");
+                    sendSupportMediaMessage(uid, msg,
+                            "📸 Captura de tela do problema",
+                            null, null);
+                });
+            }).start();
+        } catch (Exception e) {
+            Toast.makeText(this, "Não consegui capturar a tela "
+                    + "agora. Descreva o problema por mensagem.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // 0.47.58: alto-falante de acompanhamento. Clicou e
+    // permitiu: abre o acompanhamento consentido já existente
+    // (Marco vê a tela/câmera onde está o problema e a pessoa
+    // ouve a voz dele), com aviso visível e parar a qualquer
+    // momento. Sem bloco grande na tela de suporte.
+    private void askSupportSpeakerConsent(String uid) {
+        new AlertDialog.Builder(this)
+            .setTitle("🔊 Acompanhamento do suporte?")
+            .setMessage("Se você permitir, o Marco (suporte) "
+                + "vê a tela do Via Láxia onde está o problema "
+                + "e você ouve a voz dele pelo alto-falante, "
+                + "para ele te guiar. Só nesta sessão, com "
+                + "aviso visível o tempo todo, e você pode "
+                + "parar a qualquer momento. Ele não controla "
+                + "seu celular e não vê senha, banco, fotos "
+                + "nem mensagens.")
+            .setPositiveButton("Permitir acompanhamento", (d, w) -> {
+                Intent intent = new Intent(this,
+                        RemoteSupportActivity.class);
+                intent.putExtra("uid", uid);
+                startActivity(intent);
+            })
+            .setNegativeButton("Agora não", null)
+            .show();
     }
 
     private void sendSupportChatMessage(String uid, String message,
@@ -8367,13 +8505,12 @@ public class MainActivity extends Activity {
                 VideoStore.loadForAccount(this, AccountSync.currentUid(), true));
         // Vídeos desta conta que estão no Firebase voltam para o perfil
         // ao entrar com o e-mail, mesmo depois de desinstalar.
+        // 0.47.58 (ANR): conjunto de ids, sem laço dentro de laço
+        // sobre milhares de vídeos na tela principal.
+        java.util.Set<String> mineIds = new java.util.HashSet<>();
+        for (VideoStore.VideoItem local : mine) mineIds.add(local.id);
         for (VideoStore.VideoItem remote : remoteVideos) {
-            if (!remote.own) continue;
-            boolean exists = false;
-            for (VideoStore.VideoItem local : mine) {
-                if (local.id.equals(remote.id)) { exists = true; break; }
-            }
-            if (!exists) mine.add(remote);
+            if (remote.own && mineIds.add(remote.id)) mine.add(remote);
         }
         if (AccountSync.isSignedIn()) {
             String uidNow = AccountSync.currentUid();
@@ -8382,12 +8519,14 @@ public class MainActivity extends Activity {
                 RemoteVideos.fetchApprovedByOwner(uidNow, new RemoteVideos.FetchCallback() {
                     @Override public void onResult(List<VideoStore.VideoItem> videos) {
                         boolean changed = false;
+                        java.util.Set<String> knownIds =
+                                new java.util.HashSet<>();
+                        for (VideoStore.VideoItem known : remoteVideos)
+                            knownIds.add(known.id);
                         for (VideoStore.VideoItem video : videos) {
-                            boolean exists = false;
-                            for (VideoStore.VideoItem known : remoteVideos) {
-                                if (known.id.equals(video.id)) { exists = true; break; }
+                            if (knownIds.add(video.id)) {
+                                remoteVideos.add(video); changed = true;
                             }
-                            if (!exists) { remoteVideos.add(video); changed = true; }
                         }
                         if (changed && "profile".equals(section)) {
                             content.removeAllViews();
@@ -8404,11 +8543,15 @@ public class MainActivity extends Activity {
             if (!video.draft && !VideoStore.isPrivate(this, video.id)) published++;
             likes += video.baseLikes + (VideoStore.isLiked(this, video.id) ? 1 : 0);
         }
+        // 0.47.58 (ANR): contar seguindo NÃO reconstrói o feed
+        // inteiro (ordenar/moderar milhares) na tela principal;
+        // só donos únicos já em memória, uma consulta por dono.
         int following = 0;
-        List<String> seenOwners = new ArrayList<>();
-        for (VideoStore.VideoItem video : buildFeedItems()) {
-            if (!video.own && VideoStore.isFollowing(this, video.ownerName) && !seenOwners.contains(video.ownerName)) {
-                seenOwners.add(video.ownerName);
+        java.util.Set<String> seenOwners = new java.util.HashSet<>();
+        for (VideoStore.VideoItem video : remoteVideos) {
+            if (!video.own && video.ownerName != null
+                    && seenOwners.add(video.ownerName)
+                    && VideoStore.isFollowing(this, video.ownerName)) {
                 following++;
             }
         }
