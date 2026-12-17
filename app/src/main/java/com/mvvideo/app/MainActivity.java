@@ -9007,46 +9007,13 @@ public class MainActivity extends Activity {
         });
         content.addView(pending);
 
-        creatorCard("🎁 Presentear na live",
-                "Escolha o presente e o @ de quem vai receber. O servidor "
-                + "tira do seu saldo e soma na conta de quem recebe na hora.");
-        EditText target = input("@ de quem vai receber", "");
-        content.addView(target);
-        String[][] giftList = {
-                {"💐 Buquê", "10"}, {"🧉 Chimarrão", "20"},
-                {"✨ Brinco", "50"}, {"💍 Aliança", "200"},
-                {"🏎️ Ferrari (emoji)", "1000"}};
-        for (String[] gift : giftList) {
-            final int cost = Integer.parseInt(gift[1]);
-            final String giftName = gift[0];
-            Button send = button(giftName + " — " + formatCount(cost) + " 💎", false);
-            send.setOnClickListener(v -> {
-                String who = clean(target, "").replaceFirst("^@", "").trim();
-                if (who.isEmpty()) {
-                    Toast.makeText(this, "Escreva o @ de quem vai receber.",
-                            Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                DiamondStore.sendGift(who, cost, giftName,
-                        new DiamondStore.GiftCallback() {
-                            @Override public void onSent(long newBalance) {
-                                VideoStore.addNotification(MainActivity.this,
-                                        "🎁 Você presenteou @" + who + " com "
-                                                + giftName + " (" + cost + " 💎).");
-                                Toast.makeText(MainActivity.this,
-                                        giftName + " enviado para @" + who + "!",
-                                        Toast.LENGTH_LONG).show();
-                                show("gifts");
-                            }
-
-                            @Override public void onError(String message) {
-                                Toast.makeText(MainActivity.this, message,
-                                        Toast.LENGTH_LONG).show();
-                            }
-                        });
-            });
-            content.addView(send);
-        }
+        creatorCard("🎁 Loja de presentes da live",
+                "Rosa, Açaí, Feijoada, Castelo, Dragão e todos os presentes "
+                + "das fotos, com preço em diamantes. Escolha, envie para o "
+                + "criador e ele recebe na hora.");
+        Button openShop = button("🎁 Abrir loja de presentes", true);
+        openShop.setOnClickListener(v -> showGiftShop(myUid, "presente"));
+        content.addView(openShop);
 
         creatorCard("🏦 Sacar diamantes recebidos (a cada 15 dias)",
                 "Quem recebe recompila os diamantes e saca a cada 15 dias via "
@@ -9087,6 +9054,267 @@ public class MainActivity extends Activity {
         content.addView(withdraw);
     }
 
+
+
+    // 0.47.46 — Loja de presentes da live: parte preta inferior,
+    // abas Presente/Fãs/Mochila/Acessórios/Vip, grade com nome e
+    // preço em diamantes, saldo embaixo, enviar debitando da
+    // carteira e creditando quem recebe, aviso animado do presente.
+    private GiftShop.Gift giftSelected;
+    private int giftQuantity = 1;
+
+    private void showGiftShop(final String myUid, final String tab) {
+        content.removeAllViews();
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(Color.BLACK);
+        panel.setPadding(dp(14), dp(14), dp(14), dp(18));
+        content.addView(panel);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = text("←", "#FFFFFF", 30, false);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        back.setOnClickListener(v -> show("gifts"));
+        header.addView(back);
+        TextView title = text("🎁 Presentes da live", "#FFFFFF", 22, true);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        header.addView(title);
+        panel.addView(header);
+
+        SharedPreferences prefs = VideoStore.prefs(this);
+        final EditText target = new EditText(this);
+        target.setHint("@ de quem vai receber (streamer/criador)");
+        target.setText(prefs.getString("gift_target_username", ""));
+        target.setSingleLine(true);
+        target.setTextColor(Color.WHITE);
+        target.setHintTextColor(Color.rgb(170, 170, 170));
+        target.setBackgroundResource(R.drawable.bg_input);
+        target.setPadding(dp(14), dp(10), dp(14), dp(10));
+        panel.addView(target);
+
+        String[][] tabs = {{"presente", "Presente"}, {"fas", "Fãs"},
+                {"mochila", "Mochila"}, {"acessorios", "Acessórios"},
+                {"vip", "Vip"}};
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setPadding(0, dp(12), 0, dp(8));
+        for (String[] t : tabs) {
+            TextView tabView = text(t[1],
+                    t[0].equals(tab) ? "#FFD54F" : "#FFFFFF", 16,
+                    t[0].equals(tab));
+            tabView.setGravity(Gravity.CENTER);
+            tabView.setPadding(dp(6), dp(8), dp(6), dp(8));
+            tabView.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            final String tabId = t[0];
+            tabView.setOnClickListener(v -> showGiftShop(myUid, tabId));
+            tabRow.addView(tabView);
+        }
+        panel.addView(tabRow);
+
+        if ("mochila".equals(tab)) {
+            final TextView bag = text("Carregando sua mochila…",
+                    "#FFFFFF", 16, false);
+            panel.addView(bag);
+            com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                    .collection("giftEvents")
+                    .whereEqualTo("toUid", myUid)
+                    .limit(50).get()
+                    .addOnSuccessListener(snapshot -> {
+                        if (snapshot.isEmpty()) {
+                            bag.setText("Sua mochila está vazia. "
+                                    + "Presentes que você receber na live "
+                                    + "aparecem aqui.");
+                            return;
+                        }
+                        StringBuilder sb = new StringBuilder();
+                        for (com.google.firebase.firestore
+                                .QueryDocumentSnapshot doc : snapshot) {
+                            sb.append(doc.getString("giftEmoji"))
+                                    .append(" ").append(doc.getString("giftName"))
+                                    .append(" x").append(doc.getLong("quantity"))
+                                    .append(" — de ")
+                                    .append(doc.getString("fromName"))
+                                    .append("\n");
+                        }
+                        bag.setText(sb.toString());
+                    })
+                    .addOnFailureListener(e -> bag.setText(
+                            "Não consegui carregar a mochila agora."));
+        } else {
+            LinearLayout row = null;
+            int shown = 0;
+            for (GiftShop.Gift gift : GiftShop.CATALOG) {
+                boolean inTab = "presente".equals(tab)
+                        || gift.tab.equals(tab);
+                if (!inTab) continue;
+                if (shown % 4 == 0) {
+                    row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    panel.addView(row);
+                }
+                shown++;
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setGravity(Gravity.CENTER);
+                cell.setPadding(dp(4), dp(10), dp(4), dp(10));
+                cell.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                if (giftSelected != null
+                        && giftSelected.name.equals(gift.name)
+                        && giftSelected.price == gift.price) {
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(Color.rgb(45, 45, 55));
+                    bg.setCornerRadius(dp(14));
+                    bg.setStroke(dp(2), Color.rgb(255, 213, 79));
+                    cell.setBackground(bg);
+                }
+                TextView emoji = text(gift.emoji, "#FFFFFF", 34, false);
+                emoji.setGravity(Gravity.CENTER);
+                cell.addView(emoji);
+                TextView name = text(gift.name, "#FFFFFF", 13, false);
+                name.setGravity(Gravity.CENTER);
+                name.setMaxLines(2);
+                cell.addView(name);
+                TextView price = text("💎 " + formatCount(gift.price),
+                        "#FFD54F", 13, true);
+                price.setGravity(Gravity.CENTER);
+                cell.addView(price);
+                cell.setOnClickListener(v -> {
+                    giftSelected = gift;
+                    prefs.edit().putString("gift_target_username",
+                            clean(target, "")).apply();
+                    showGiftShop(myUid, tab);
+                });
+                row.addView(cell);
+            }
+        }
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(0, dp(14), 0, 0);
+        final TextView balance = text("💎 …", "#FFD54F", 18, true);
+        balance.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        bottom.addView(balance);
+        DiamondStore.listenBalance(myUid, (bal, received) ->
+                balance.setText("💎 " + formatCount((int) bal)));
+        TextView minus = text(" − ", "#FFFFFF", 24, true);
+        TextView qty = text("x" + giftQuantity, "#FFFFFF", 18, true);
+        TextView plus = text(" + ", "#FFFFFF", 24, true);
+        minus.setOnClickListener(v -> {
+            if (giftQuantity > 1) giftQuantity--;
+            qty.setText("x" + giftQuantity);
+        });
+        plus.setOnClickListener(v -> {
+            if (giftQuantity < 99) giftQuantity++;
+            qty.setText("x" + giftQuantity);
+        });
+        bottom.addView(minus);
+        bottom.addView(qty);
+        bottom.addView(plus);
+        Button send = new Button(this);
+        send.setText("Enviar");
+        send.setAllCaps(false);
+        send.setTextColor(Color.WHITE);
+        send.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        send.setBackgroundResource(R.drawable.bg_button_red);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                dp(110), dp(52));
+        sp.setMargins(dp(10), 0, 0, 0);
+        send.setLayoutParams(sp);
+        bottom.addView(send);
+        panel.addView(bottom);
+
+        final TextView announce = text("", "#FFD54F", 18, true);
+        announce.setGravity(Gravity.CENTER);
+        announce.setPadding(0, dp(12), 0, 0);
+        panel.addView(announce);
+
+        send.setOnClickListener(v -> {
+            if (giftSelected == null) {
+                Toast.makeText(this, "Escolha um presente primeiro.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String who = clean(target, "").replaceFirst("^@", "").trim();
+            if (who.isEmpty()) {
+                Toast.makeText(this,
+                        "Escreva o @ de quem vai receber o presente.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            prefs.edit().putString("gift_target_username", who).apply();
+            final GiftShop.Gift gift = giftSelected;
+            final int quantity = giftQuantity;
+            send.setEnabled(false);
+            announce.setText("Enviando " + gift.emoji + " " + gift.name
+                    + " x" + quantity + " para @" + who + "…");
+            PublicProfileSearch.findByUsername(who,
+                    new PublicProfileSearch.Callback() {
+                @Override public void onResult(
+                        List<PublicProfileSearch.PublicProfile> profiles) {
+                    String wanted = ProfileStore.normalizeUsername(who);
+                    PublicProfileSearch.PublicProfile found = null;
+                    for (PublicProfileSearch.PublicProfile profile : profiles) {
+                        if (wanted.equals(profile.username)) {
+                            found = profile;
+                            break;
+                        }
+                    }
+                    if (found == null) {
+                        send.setEnabled(true);
+                        announce.setText("Não achei @" + wanted
+                                + ". Confira o @ de quem recebe.");
+                        return;
+                    }
+                    String fromName = prefs.getString("profile_name", "");
+                    long fromNumber =
+                            prefs.getLong("profile_member_number", 0);
+                    GiftShop.send(myUid, fromName, fromNumber, found.uid,
+                            wanted, gift, quantity,
+                            new GiftShop.SendCallback() {
+                        @Override public void onSent(long newBalance) {
+                            send.setEnabled(true);
+                            balance.setText("💎 "
+                                    + formatCount((int) newBalance));
+                            String who2 = fromName.isEmpty()
+                                    ? "Você" : fromName;
+                            announce.setText("🎉 " + who2 + " presentear "
+                                    + gift.emoji + " " + gift.name
+                                    + " x" + quantity + " para @" + wanted
+                                    + "!");
+                            ObjectAnimator pulse = ObjectAnimator.ofFloat(
+                                    announce, "scaleX", 1f, 1.25f, 1f);
+                            pulse.setDuration(700);
+                            pulse.start();
+                            ObjectAnimator pulseY = ObjectAnimator.ofFloat(
+                                    announce, "scaleY", 1f, 1.25f, 1f);
+                            pulseY.setDuration(700);
+                            pulseY.start();
+                            VideoStore.addNotification(MainActivity.this,
+                                    "🎁 Você presenteou @" + wanted + " com "
+                                            + gift.name + " x" + quantity
+                                            + " (" + (gift.price * quantity)
+                                            + " 💎).");
+                        }
+                        @Override public void onError(String message) {
+                            send.setEnabled(true);
+                            announce.setText(message);
+                        }
+                    });
+                }
+                @Override public void onError(String message) {
+                    send.setEnabled(true);
+                    announce.setText(message);
+                }
+            });
+        });
+    }
 
     // 0.47.45 — Diamantes via Pix: quadradinhos na escala do Marco
     // (10 diamantes = 5, 20 = 10, 30 = 15, 40 = 20, 50 = 25...),
