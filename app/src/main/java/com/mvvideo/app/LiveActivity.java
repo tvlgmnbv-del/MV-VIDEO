@@ -58,6 +58,9 @@ public class LiveActivity extends Activity {
     private boolean live;
     private boolean faceTestPassed;
     private boolean faceTestRunning;
+    // 0.47.38: foto do Marco no meio da tela da live. Some assim
+    // que o teste facial começa e não fica durante a live.
+    private ImageView marcoPhoto;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -69,7 +72,7 @@ public class LiveActivity extends Activity {
         followersView = findViewById(R.id.live_followers);
         toggle = findViewById(R.id.live_toggle);
         // 0.47.21: foto do Marco logo abaixo do LIVE.
-        ImageView marcoPhoto = findViewById(R.id.live_marco_photo);
+        marcoPhoto = findViewById(R.id.live_marco_photo);
         if (marcoPhoto != null) marcoPhoto.setImageBitmap(MarcoLivePhoto.bitmap());
         followers = Math.max(0, VideoStore.prefs(this).getInt("profile_followers", 0));
         likes = 0;
@@ -104,6 +107,22 @@ public class LiveActivity extends Activity {
         });
     }
 
+
+    // 0.47.38: ao iniciar o teste para live, a foto do meio some
+    // imediatamente, deixando o espaço limpo para a câmera/rosto
+    // da pessoa durante a verificação facial e a live. Se voltar
+    // ou cancelar sem live, a foto volta como era.
+    private void hideMarcoPhoto() {
+        if (marcoPhoto != null) {
+            marcoPhoto.setVisibility(android.view.View.GONE);
+        }
+    }
+
+    private void showMarcoPhoto() {
+        if (marcoPhoto != null && !live && !faceTestRunning) {
+            marcoPhoto.setVisibility(android.view.View.VISIBLE);
+        }
+    }
 
     // ---- Controles da live (0.47.6) ----
     private void setupLiveControls() {
@@ -393,6 +412,8 @@ public class LiveActivity extends Activity {
         status.setVisibility(android.view.View.VISIBLE);
         status.setText("Live bloqueada permanentemente nesta conta: " + reason
                 + ". O resto da sua conta continua normal.");
+        faceTestRunning = false;
+        showMarcoPhoto();
         updateLiveGate(false);
     }
 
@@ -423,6 +444,9 @@ public class LiveActivity extends Activity {
             return;
         }
         if (faceTestRunning) return;
+        // Clicou em "Iniciar teste para live": a foto do meio some
+        // já, antes mesmo da verificação facial começar.
+        hideMarcoPhoto();
         new AlertDialog.Builder(this)
                 .setTitle("Teste para live — maiores de 18 anos")
                 .setMessage("A live é somente para maiores de 18 anos. "
@@ -434,11 +458,13 @@ public class LiveActivity extends Activity {
                 .setPositiveButton("Tenho 18 anos ou mais", (d, w) -> runFaceDetection())
                 .setNegativeButton("Sou menor de 18 anos", (d, w) ->
                         blockLivePermanently("menor de idade declarado no teste para live"))
-                .setNeutralButton("Cancelar", null)
+                .setNeutralButton("Cancelar", (d, w) -> showMarcoPhoto())
+                .setOnCancelListener(d -> showMarcoPhoto())
                 .show();
     }
 
     private void runFaceDetection() {
+        hideMarcoPhoto();
         if (checkSelfPermission(Manifest.permission.CAMERA)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA,
@@ -502,10 +528,12 @@ public class LiveActivity extends Activity {
         status.setText("Não consegui confirmar seu rosto no teste. "
                 + "A live não foi liberada desta vez, sem nenhuma punição. "
                 + "Tente de novo com boa luz, olhando para a câmera.");
+        showMarcoPhoto();
         updateLiveGate(false);
     }
 
     private void startLive() {
+        hideMarcoPhoto();
         if (ModerationStore.isSuspended(this)) {
             status.setText(ModerationStore.suspensionMessage(this));
             Toast.makeText(this, ModerationStore.suspensionMessage(this), Toast.LENGTH_LONG).show();
@@ -651,6 +679,7 @@ public class LiveActivity extends Activity {
         status.setText("Live encerrada. Quando ligar o servidor, outras pessoas poderão assistir.");
         viewers.setText("0 assistindo neste teste");
         closeCamera();
+        showMarcoPhoto();
     }
 
     private void closeCamera() {
@@ -679,6 +708,8 @@ public class LiveActivity extends Activity {
             if (faceTestPassed) startLive();
             else runFaceDetection();
         } else if (requestCode == REQ_LIVE_PERMISSION) {
+            faceTestRunning = false;
+            showMarcoPhoto();
             Toast.makeText(this, "Para fazer live, libere câmera e microfone. Sem liberar, você ainda pode assistir e publicar da galeria.", Toast.LENGTH_LONG).show();
         }
     }
