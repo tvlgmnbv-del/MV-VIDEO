@@ -14,6 +14,15 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Player/motor da live (WebRTC): dono ve a propria camera,
+         espectador ve o video que chega do dono. O Firebase so
+         avisa e sinaliza; o video nao passa por ele. -->
+    <FrameLayout
+        android:id="@+id/live_rtc_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
