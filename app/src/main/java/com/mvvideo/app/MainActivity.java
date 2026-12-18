@@ -114,6 +114,7 @@ import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.cache.CacheSpan;
 import androidx.media3.datasource.cache.CacheWriter;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
@@ -616,6 +617,20 @@ public class MainActivity extends Activity {
     private boolean currentExoRendered;
     private ExoPlayer preloadExoPlayer;
     private String preloadExoUri = "";
+    // 0.47.80 (Marco: Multi Engine Player Fallback Router):
+    // um gerente unico manda nos socorristas, um de cada vez.
+    // Media3/ExoPlayer e o principal (o rei, tenta primeiro,
+    // aqui no MainActivity); travou/deu erro/nao carregou, o
+    // gerente desliga o Media3 e liga o libVLC (reserva 1,
+    // empacotado); se o libVLC der ruim, libmpv (reserva 2,
+    // adaptador pronto no gerente, mas nao empacotado: AAR
+    // exige minSdk 26 e e GPL-3); por ultimo o MediaPlayer
+    // do aparelho. Nunca dois motores no mesmo video juntos.
+    private final MultiEnginePlayerRouter multiEngineRouter =
+            new MultiEnginePlayerRouter(this);
+    private String rescueUri = "";
+    private int rescueStage = 0;
+    private long lastBufferWatchAt = 0L;
     private final java.util.Set<String> brokenDirectIds =
             new HashSet<>();
     private WebView currentYoutubeWebView;
@@ -1299,7 +1314,8 @@ public class MainActivity extends Activity {
             boolean playerAlive = (currentYoutubeWebView != null
                     && currentYoutubeWebView.getParent() != null)
                     || currentVideoView != null
-                    || currentExoPlayer != null;
+                    || currentExoPlayer != null
+                    || multiEngineRouter.isActive();
             if (!playerAlive && !feedItems.isEmpty()
                     && feedContainer != null) {
                 if (feedIndex < 0) feedIndex = 0;
@@ -1467,7 +1483,8 @@ public class MainActivity extends Activity {
             stage = "Preparando o primeiro vídeo…";
         }
         if (currentExoRendered || currentYoutubeWebView != null
-                || currentVideoView != null) {
+                || currentVideoView != null
+                || multiEngineRouter.isPlaying()) {
             target = 220;
             stage = "Carregando os próximos vídeos…";
         }
@@ -1758,6 +1775,7 @@ public class MainActivity extends Activity {
         commentsListeners.clear();
         stopLocalPlayer();
         releaseCurrentExo();
+        multiEngineRouter.release();
         releasePreloadExo();
         for (WebView webView : new ArrayList<>(youtubePool.values())) {
             destroyYoutubeWebView(webView);
@@ -2133,7 +2151,8 @@ public class MainActivity extends Activity {
                 boolean playerAlive = (currentYoutubeWebView != null
                         && currentYoutubeWebView.getParent() != null)
                         || currentVideoView != null
-                        || currentExoPlayer != null;
+                        || currentExoPlayer != null
+                        || multiEngineRouter.isActive();
                 if (playerAlive) {
                     if (!userPausedVideo) resumeCurrentPlayback();
                 } else {
@@ -5294,6 +5313,8 @@ public class MainActivity extends Activity {
                 }
             } else if (currentExoPlayer != null) {
                 currentExoPlayer.setPlayWhenReady(true);
+            } else if (multiEngineRouter.isActive()) {
+                multiEngineRouter.resume();
             } else if (currentVideoView != null
                     && !currentVideoView.isPlaying()) {
                 currentVideoView.start();
@@ -5364,6 +5385,18 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    // Rede do vídeo direto (0.47.80): timeout curto para não
+    // ficar pendurado em servidor morto (o socorro entra logo),
+    // redirecionamento http<->https permitido e identificação
+    // própria. Vale para o player e para o aquecimento do cache.
+    private DefaultHttpDataSource.Factory directHttpFactory() {
+        return new DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(8000)
+                .setReadTimeoutMs(8000)
+                .setAllowCrossProtocolRedirects(true)
+                .setUserAgent("ViaLaxia/0.47.80 (Android)");
+    }
+
     private ExoPlayer buildDirectExoPlayer() {
         // Buffer pensado para clipe curto: começa com pouco (não
         // espera baixar tudo) e guarda alguns segundos à frente
@@ -5371,12 +5404,17 @@ public class MainActivity extends Activity {
         // rede lenta, teto menor para não gastar dados à toa de
         // quem desliza rápido.
         boolean slow = isSlowNetwork();
+        // 0.47.80: começa a tocar com menos buffer (700 ms) e
+        // guarda mais à frente (60 s) para não picotar; depois
+        // de uma travada, retoma com 1,2 s. Rede lenta mantém
+        // teto menor para não gastar dados de quem desliza.
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                        slow ? 10000 : 15000,
-                        slow ? 30000 : 45000,
-                        1000,
-                        2000)
+                        slow ? 12000 : 20000,
+                        slow ? 40000 : 60000,
+                        slow ? 800 : 700,
+                        slow ? 1500 : 1200)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
         DefaultTrackSelector trackSelector =
                 new DefaultTrackSelector(this,
@@ -5399,10 +5437,9 @@ public class MainActivity extends Activity {
         // codec por hardware do chip de cada celular do Brasil
         // (Snapdragon, Exynos, MediaTek, Unisoc, Tensor), com
         // troca automática para outro decodificador do aparelho
-        // se o primeiro falhar. MediaPlayer/VideoView continua
-        // como reserva. FFmpeg/LibVLC/GStreamer não entram
-        // empacotados: são motores alternativos que disputariam
-        // com o hardware e pesariam o APK sem ganho de precisão.
+        // se o primeiro falhar. Se mesmo assim travar/der erro,
+        // a cadeia de socorro desliga o Media3 e liga o
+        // MediaPlayer/VideoView (tryVideoRescue), um de cada vez.
         DefaultRenderersFactory renderers =
                 new DefaultRenderersFactory(this)
                         .setEnableDecoderFallback(true)
@@ -5417,12 +5454,19 @@ public class MainActivity extends Activity {
                     new CacheDataSource.Factory()
                             .setCache(cache)
                             .setUpstreamDataSourceFactory(
-                                    new DefaultHttpDataSource.Factory())
+                                    directHttpFactory())
                             .setFlags(CacheDataSource
                                     .FLAG_IGNORE_CACHE_ON_ERROR);
             builder.setMediaSourceFactory(
                     new DefaultMediaSourceFactory(this)
                             .setDataSourceFactory(cacheFactory));
+        } else {
+            // Cache ainda abrindo em segundo plano: mesmo assim
+            // usa a rede com timeout/redirect do vídeo direto.
+            builder.setMediaSourceFactory(
+                    new DefaultMediaSourceFactory(this)
+                            .setDataSourceFactory(
+                                    directHttpFactory()));
         }
         ExoPlayer player = builder
                 .setLoadControl(loadControl)
@@ -5490,6 +5534,17 @@ public class MainActivity extends Activity {
                 return;
             }
             ExoPlayer player = buildDirectExoPlayer();
+            // Pré-carga que falhou não é adotada depois: solta
+            // na hora e o próximo carrega limpo ao deslizar.
+            player.addListener(new Player.Listener() {
+                @Override
+                public void onPlayerError(
+                        PlaybackException error) {
+                    if (preloadExoPlayer == player) {
+                        releasePreloadExo();
+                    }
+                }
+            });
             player.setVolume(0f);
             player.setRepeatMode(Player.REPEAT_MODE_OFF);
             player.setMediaItem(directMediaItem(next.uri));
@@ -5577,10 +5632,13 @@ public class MainActivity extends Activity {
             }
         }
 
-        // 1) Janela da frente primeiro: os 2 seguintes, mesmo
-        // durante a contagem 1-250 e em rede móvel boa.
+        // 1) Janela da frente primeiro: os próximos 5-6 vídeos
+        // (deslocamentos 2 a 6; o +1 já está no player de
+        // pré-carga), mesmo durante a contagem 1-250 e em rede
+        // móvel boa. Um download por vez, encadeando: enquanto
+        // um toca, os seguintes vão completando por trás.
         if (!isSlowNetwork()) {
-            for (int offset = 2; offset <= 3; offset++) {
+            for (int offset = 2; offset <= 6; offset++) {
                 int index = feedIndex + offset;
                 if (index < 0 || index >= feedItems.size()) {
                     continue;
@@ -5675,8 +5733,7 @@ public class MainActivity extends Activity {
                         new CacheDataSource.Factory()
                                 .setCache(mediaCache())
                                 .setUpstreamDataSourceFactory(
-                                        new DefaultHttpDataSource
-                                                .Factory())
+                                        directHttpFactory())
                                 .setFlags(CacheDataSource
                                         .FLAG_IGNORE_CACHE_ON_ERROR);
                 DataSpec spec = new DataSpec.Builder()
@@ -5738,6 +5795,150 @@ public class MainActivity extends Activity {
         }, "vialaxia-cache-warm").start();
     }
 
+
+    // ---- 0.47.80: Multi Engine Player Fallback Router ----
+    // Media3 travou, deu erro ou nao carregou: DESLIGA o
+    // Media3 (release, um de cada vez, nunca dois motores
+    // juntos) e entrega o mesmo video ao gerente, que liga
+    // libVLC (reserva 1), depois libmpv (reserva 2, se um dia
+    // for empacotado) e por ultimo o MediaPlayer do aparelho,
+    // retomando perto do mesmo ponto. Se todos falharem, ai
+    // sim marca quebrado e pula. Devolve false quando nao ha
+    // socorro possivel (ja tentou neste video, fora da tela
+    // principal ou usuario pausou) - quem chamou pula.
+    private boolean tryVideoRescue(FrameLayout page,
+            VideoStore.VideoItem video) {
+        try {
+            if (page == null || video == null
+                    || video.uri == null || video.uri.isEmpty()
+                    || !"home".equals(section)
+                    || userPausedVideo
+                    || currentFeedPage != page
+                    || multiEngineRouter.isActive()) {
+                return false;
+            }
+            if (!video.uri.equals(rescueUri)) {
+                rescueUri = video.uri;
+                rescueStage = 0;
+            }
+            if (rescueStage >= 1) return false;
+            rescueStage = 1;
+
+            long resumeMs = 0L;
+            if (currentExoPlayer != null && currentExoRendered) {
+                resumeMs = Math.max(0L,
+                        currentExoPlayer.getCurrentPosition());
+            }
+            // Desliga o Media3 antes de ligar o socorrista.
+            SurfaceView oldSurface = currentExoSurface;
+            releaseCurrentExo();
+            if (oldSurface != null
+                    && oldSurface.getParent() instanceof ViewGroup) {
+                ((ViewGroup) oldSurface.getParent())
+                        .removeView(oldSurface);
+            }
+            if (currentVideoView != null) {
+                try {
+                    currentVideoView.stopPlayback();
+                } catch (Throwable ignored) {
+                }
+                currentVideoView = null;
+            }
+            if (currentFeedThumb != null
+                    && currentFeedThumb.getParent() == page) {
+                currentFeedThumb.setVisibility(View.VISIBLE);
+                currentFeedThumb.setAlpha(1f);
+                page.bringChildToFront(currentFeedThumb);
+            }
+            // Video ja completo no cache do Media3 toca do
+            // arquivo guardado: o socorrista nao baixa de novo.
+            String playbackUri = cachedFileUriIfComplete(video.uri);
+            boolean started = multiEngineRouter.start(page,
+                    playbackUri, resumeMs,
+                    developerSpeedPercent() / 100f,
+                    isSlowNetwork(),
+                    new MultiEnginePlayerRouter.Listener() {
+                        @Override
+                        public void onPlaying(
+                                MultiEnginePlayerRouter.Engine engine) {
+                            if (currentFeedPage != page
+                                    || !"home".equals(section)) {
+                                return;
+                            }
+                            consecutiveBrokenSkips = 0;
+                            stopEntryVibration();
+                            hideFeedThumb();
+                            preloadNextDirectVideo();
+                            preloadNextYoutubeVideos(true);
+                            prefetchQueueThumbnails();
+                        }
+
+                        @Override
+                        public void onEnded(
+                                MultiEnginePlayerRouter.Engine engine) {
+                            if (currentFeedPage == page
+                                    && "home".equals(section)
+                                    && !userPausedVideo
+                                    && !advanceFeed(1)) {
+                                renderFeedItem(video);
+                            }
+                        }
+
+                        @Override
+                        public void onAllFailed(String reason) {
+                            if (currentFeedPage != page
+                                    || !"home".equals(section)) {
+                                return;
+                            }
+                            // Todos os socorristas falharam:
+                            // agora sim e video quebrado (se
+                            // for arquivo direto) e pula.
+                            if (isDirectHttpVideo(video.uri)) {
+                                markDirectBroken(video.uri);
+                            }
+                            handler.post(MainActivity.this
+                                    ::skipBrokenFeedVideo);
+                        }
+                    });
+            if (started && currentFeedThumb != null
+                    && currentFeedThumb.getParent() == page) {
+                page.bringChildToFront(currentFeedThumb);
+            }
+            return started;
+        } catch (Throwable failed) {
+            return false;
+        }
+    }
+
+    // Se o video direto ja esta inteiro no SimpleCache,
+    // devolve o arquivo guardado para o socorrista tocar sem
+    // baixar de novo; senao devolve a URL original. Qualquer
+    // duvida (cache abrindo, pedaco faltando, HLS/DASH) fica
+    // na URL, que e o caminho seguro.
+    private String cachedFileUriIfComplete(String uri) {
+        try {
+            SimpleCache cache = mediaCache();
+            if (cache == null || uri == null
+                    || !isDirectHttpVideo(uri)) {
+                return uri;
+            }
+            long contentLength = cache.getContentLength(uri);
+            if (contentLength <= 0L) return uri;
+            for (CacheSpan span : cache.getCachedSpans(uri)) {
+                if (span != null && span.isCached
+                        && span.position == 0L
+                        && span.length >= contentLength
+                        && span.file != null
+                        && span.file.isFile()
+                        && span.file.length() >= contentLength) {
+                    return Uri.fromFile(span.file).toString();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return uri;
+    }
+
     // Devolve false se não conseguiu nem criar o player: quem
     // chamou cai no VideoView atual, sem tela preta.
     private boolean addDirectExoPlayerView(FrameLayout page,
@@ -5767,6 +5968,8 @@ public class MainActivity extends Activity {
             currentExoPlayer = player;
             currentExoUri = video.uri;
             currentExoRendered = false;
+            rescueUri = video.uri;
+            rescueStage = 0;
             player.setVolume(1f);
             player.setRepeatMode(Player.REPEAT_MODE_OFF);
             player.setVideoScalingMode(
@@ -5818,6 +6021,39 @@ public class MainActivity extends Activity {
 
                 @Override
                 public void onPlaybackStateChanged(int state) {
+                    // Travou no meio (buffering longo sem andar):
+                    // socorro troca para a reserva no mesmo ponto.
+                    if (state == Player.STATE_BUFFERING
+                            && currentExoPlayer == watched
+                            && "home".equals(section)
+                            && !userPausedVideo) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastBufferWatchAt < 5000L) return;
+                        lastBufferWatchAt = now;
+                        final long pos =
+                                watched.getCurrentPosition();
+                        handler.postDelayed(() -> {
+                            try {
+                                if (currentExoPlayer == watched
+                                        && "home".equals(section)
+                                        && !userPausedVideo
+                                        && watched
+                                                .getPlaybackState()
+                                                == Player
+                                                .STATE_BUFFERING
+                                        && watched
+                                                .getCurrentPosition()
+                                                <= pos + 250) {
+                                    if (!tryVideoRescue(
+                                            page, video)) {
+                                        skipBrokenFeedVideo();
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }, isSlowNetwork() ? 18000 : 10000);
+                        return;
+                    }
                     if (state != Player.STATE_ENDED
                             || currentExoPlayer != watched
                             || !"home".equals(section)
@@ -5834,6 +6070,11 @@ public class MainActivity extends Activity {
                 @Override
                 public void onPlayerError(PlaybackException error) {
                     if (currentExoPlayer != watched) return;
+                    // Socorro primeiro: desliga o Media3 e tenta
+                    // a reserva no mesmo vídeo. Só marca quebrado
+                    // e pula se o socorro não for possível; se a
+                    // reserva falhar, ela marca e pula.
+                    if (tryVideoRescue(page, video)) return;
                     // Erro de rede passageiro não condena o vídeo
                     // para sempre; formato/decodificador/arquivo
                     // ruim marca quebrado e ele não volta ao feed.
@@ -5860,10 +6101,10 @@ public class MainActivity extends Activity {
             if (!adopted) player.prepare();
             player.setPlayWhenReady(!userPausedVideo
                     && "home".equals(section));
-            // Vigia: não tocou em poucos segundos, pula sozinho
-            // (sem marcar quebrado: pode ser só rede fraca).
-            // 0.47.68: sem pulo por timer curto; so erro real
-            // do player pula. Vigia longo so se nunca comecou.
+            // Vigia: não carregou/não começou no prazo, o
+            // socorro desliga o Media3 e tenta a reserva; só
+            // pula se não houver socorro (sem marcar quebrado:
+            // pode ser só rede fraca).
             handler.postDelayed(() -> {
                 try {
                     if (currentExoPlayer == watched
@@ -5872,7 +6113,9 @@ public class MainActivity extends Activity {
                             && !currentExoRendered
                             && watched.getCurrentPosition() <= 0
                             && !watched.isPlaying()) {
-                        skipBrokenFeedVideo();
+                        if (!tryVideoRescue(page, video)) {
+                            skipBrokenFeedVideo();
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -6569,6 +6812,14 @@ public class MainActivity extends Activity {
                     } else {
                         userPausedVideo = false;
                         currentExoPlayer.play();
+                    }
+                } else if (multiEngineRouter.isActive()) {
+                    if (multiEngineRouter.isPlaying()) {
+                        userPausedVideo = true;
+                        multiEngineRouter.pause();
+                    } else {
+                        userPausedVideo = false;
+                        multiEngineRouter.resume();
                     }
                 } else if (currentVideoView != null) {
                     // Clicou, pausa e fica pausado até clicar de novo
@@ -8904,6 +9155,7 @@ public class MainActivity extends Activity {
             currentVideoView = null;
         }
         releaseCurrentExo();
+        multiEngineRouter.release();
         if (currentYoutubeWebView != null) {
             try {
                 // Pausa de verdade (sem som fora da tela) e guarda a
@@ -17103,8 +17355,12 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
+        try {
+            multiEngineRouter.setSpeed(speed);
+        } catch (Throwable ignored) {
+        }
         // VideoView de reserva pega a velocidade ao preparar o
-        // próximo vídeo; ExoPlayer (caminho normal) muda na hora.
+        // próximo vídeo; ExoPlayer e socorristas mudam na hora.
     }
 
     private void applyDeveloperSharpness() {
