@@ -242,6 +242,7 @@ public class MainActivity extends Activity {
     private LinearLayout vaultReferenceBox;
     private LinearLayout vaultSensitiveBox;
     private LinearLayout vaultAuthorityBox;
+    private LinearLayout vaultChaironBox;
     private Runnable developerSharpnessRefresh;
     private TextView developerSharpnessStatus;
     private ObjectAnimator voiceSearchAnimator;
@@ -19350,6 +19351,9 @@ public class MainActivity extends Activity {
             "🧾 Comprovante", "🔒 Bar SerJúpiter (autoridade)"};
 
     private String vaultCategoryLabel(String category) {
+        if ("chairon".equals(category)) {
+            return "🔒 Chairon (autoridade)";
+        }
         for (int i = 0; i < VAULT_CATEGORIES.length; i++) {
             if (VAULT_CATEGORIES[i].equals(category)) {
                 return VAULT_CATEGORY_LABELS[i];
@@ -19370,6 +19374,7 @@ public class MainActivity extends Activity {
         vaultReferenceBox = null;
         vaultSensitiveBox = null;
         vaultAuthorityBox = null;
+        vaultChaironBox = null;
     }
 
     private boolean vaultStillOpen(int generation) {
@@ -19651,6 +19656,15 @@ public class MainActivity extends Activity {
         accountsButton.setOnClickListener(v ->
                 loadSensitiveAccounts(generation));
         sensitiveCard.addView(accountsButton);
+        // Date (Marco, 0.47.80): comparação de maioridade
+        // com os maiores de um lado, os menores do outro e
+        // uma linha no meio. Só idade/status calculados pelo
+        // servidor; data de nascimento completa nunca aparece.
+        Button dateButton = button(
+                "📅 Date: maiores | menores", false);
+        dateButton.setOnClickListener(v ->
+                loadSensitiveDateBoard(generation));
+        sensitiveCard.addView(dateButton);
         Button reportsButton = button(
                 "🚨 Denúncias e relatórios", false);
         reportsButton.setOnClickListener(v ->
@@ -19692,6 +19706,34 @@ public class MainActivity extends Activity {
         vaultAuthorityBox.setOrientation(LinearLayout.VERTICAL);
         authorityCard.addView(vaultAuthorityBox);
         content.addView(authorityCard);
+
+        // Chairon (Marco): caixinha trancada de preservação
+        // automática para autoridade. Se denúncia ofensiva/
+        // sexual/assédio envolver menor, o servidor guarda só
+        // metadados e a referência da denúncia no Firebase.
+        // Não filma tela, não copia conversa/foto/vídeo e não
+        // guarda CPF/senha. Abrir pede a mesma senha do Acesso
+        // e só mostra/exporta depois de registrar autoridade
+        // + nº da ordem judicial.
+        LinearLayout chaironCard = card();
+        chaironCard.addView(text("🔒 Chairon — preservação "
+                + "para autoridade", "#FFFFFF", 20, true));
+        chaironCard.addView(text("Trancada. Preserva "
+                + "automaticamente metadados e denúncia quando "
+                + "há risco ofensivo envolvendo menor. Sem "
+                + "filmar tela, sem copiar conversa ou mídia, "
+                + "sem CPF e sem senha. Só abre com a senha do "
+                + "Acesso e ordem judicial registrada.",
+                "#FFCDD2", 15, false));
+        Button chaironButton = button(
+                "🔒 Abrir Chairon (pede a senha)", false);
+        chaironButton.setOnClickListener(v ->
+                askChaironPassword(generation));
+        chaironCard.addView(chaironButton);
+        vaultChaironBox = new LinearLayout(this);
+        vaultChaironBox.setOrientation(LinearLayout.VERTICAL);
+        chaironCard.addView(vaultChaironBox);
+        content.addView(chaironCard);
 
         loadMarcoVaultItems(generation);
     }
@@ -20867,6 +20909,393 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---- Chairon: preservação trancada para autoridade ----
+    // O servidor preserva automaticamente só metadados e a
+    // referência da denúncia quando há risco ofensivo
+    // envolvendo menor. Aqui, só o Marco nº 1 abre, com a
+    // mesma senha do Acesso a cada abertura e depois de
+    // registrar autoridade + nº da ordem judicial. Sem
+    // filmar tela, sem copiar conversa/mídia e sem CPF/senha.
+    private void askChaironPassword(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultChaironBox == null) return;
+        EditText password = input("Senha da Chairon", "");
+        password.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(4)});
+        password.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("🔒 Chairon")
+                .setMessage("Preservação só para autoridade com "
+                        + "ordem judicial. Digite a mesma senha "
+                        + "do Acesso de Marco Lopes. Ela é "
+                        + "pedida a cada abertura.")
+                .setView(password)
+                .setPositiveButton("Destravar", null)
+                .setNegativeButton("Cancelar", null)
+                .create();
+        final int[] attempts = {0};
+        dialog.setOnShowListener(shown -> {
+            Button open = dialog.getButton(
+                    AlertDialog.BUTTON_POSITIVE);
+            Runnable tryOpen = () -> {
+                String typed = password.getText().toString();
+                password.setText("");
+                if (developerPasswordMatches(typed)) {
+                    dialog.dismiss();
+                    showChairon(generation);
+                    return;
+                }
+                attempts[0]++;
+                if (attempts[0] >= 5) {
+                    dialog.dismiss();
+                    Toast.makeText(this, "🔒 Chairon continua "
+                            + "trancada.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Toast.makeText(this, "Senha incorreta.",
+                        Toast.LENGTH_SHORT).show();
+                password.requestFocus();
+            };
+            open.setOnClickListener(v -> tryOpen.run());
+            password.setOnEditorActionListener(
+                    (view, actionId, event) -> {
+                        if (actionId == EditorInfo.IME_ACTION_DONE) {
+                            tryOpen.run();
+                            return true;
+                        }
+                        return false;
+                    });
+            password.requestFocus();
+        });
+        dialog.show();
+    }
+
+    private void showChairon(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultChaironBox == null) return;
+        vaultChaironBox.removeAllViews();
+        vaultChaironBox.addView(text("Metadados preservados "
+                + "para a autoridade", "#FFFFFF", 17, true));
+        vaultChaironBox.addView(text("Preencha a autoridade e "
+                + "o número da ordem judicial. A abertura fica "
+                + "registrada antes de mostrar qualquer item. "
+                + "Opcional: filtre pelo número de um usuário. "
+                + "Só aparecem metadados e referências; sem "
+                + "conversa, foto, vídeo, tela, CPF ou senha.",
+                "#E8E8E8", 15, false));
+        EditText authority = input(
+                "Autoridade (delegacia / vara / juiz)", "");
+        vaultChaironBox.addView(authority);
+        EditText order = input(
+                "Nº da ordem judicial / processo / ofício", "");
+        vaultChaironBox.addView(order);
+        EditText member = input(
+                "Nº do usuário (opcional)", "");
+        member.setInputType(InputType.TYPE_CLASS_NUMBER);
+        vaultChaironBox.addView(member);
+        EditText scope = input(
+                "Motivo / alcance da ordem (resumo)", "");
+        scope.setSingleLine(false);
+        scope.setMinLines(2);
+        scope.setGravity(Gravity.TOP);
+        vaultChaironBox.addView(scope);
+        TextView status = text("", "#B9F6CA", 15, false);
+        vaultChaironBox.addView(status);
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        Button open = button(
+                "🛡️ Registrar ordem e ver preservações", false);
+        open.setOnClickListener(v -> registerChaironAccess(
+                generation, authority, order, member, scope,
+                status, results, "open"));
+        vaultChaironBox.addView(open);
+        Button export = button(
+                "📦 Registrar ordem e exportar pacote", true);
+        export.setOnClickListener(v -> registerChaironAccess(
+                generation, authority, order, member, scope,
+                status, results, "export"));
+        vaultChaironBox.addView(export);
+        Button lock = button("🔒 Trancar Chairon", false);
+        lock.setOnClickListener(v -> {
+            if (vaultChaironBox != null) {
+                vaultChaironBox.removeAllViews();
+            }
+        });
+        vaultChaironBox.addView(lock);
+        vaultChaironBox.addView(results);
+    }
+
+    private boolean chaironValid(EditText authority,
+            EditText order, TextView status) {
+        if (barField(authority).isEmpty()
+                || barField(order).isEmpty()) {
+            status.setText("Preencha autoridade e nº da ordem "
+                    + "judicial. Sem ordem registrada, a Chairon "
+                    + "não abre as preservações.");
+            return false;
+        }
+        return true;
+    }
+
+    private void registerChaironAccess(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status,
+            LinearLayout results, String action) {
+        if (!vaultStillOpen(generation)
+                || !chaironValid(authority, order, status)) return;
+        Map<String, Object> log = new HashMap<>();
+        log.put("ownerUid", AccountSync.currentUid());
+        log.put("authority", barField(authority));
+        log.put("orderRef", barField(order));
+        log.put("memberNumber", vaultRelatedNumber(member));
+        log.put("scope", barField(scope));
+        log.put("action", action);
+        log.put("createdAt", FieldValue.serverTimestamp());
+        status.setText("Registrando a ordem judicial…");
+        FirebaseBackend.firestore()
+                .collection("chairon_access_logs").add(log)
+                .addOnSuccessListener(done -> {
+                    if (!vaultStillOpen(generation)) return;
+                    loadChaironPreservations(generation, authority,
+                            order, member, scope, status, results,
+                            "export".equals(action));
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    status.setText("Não consegui registrar a "
+                            + "ordem agora. Confira a internet e "
+                            + "se as regras novas já foram "
+                            + "publicadas. Nada foi aberto.");
+                });
+    }
+
+    private void loadChaironPreservations(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status,
+            LinearLayout results, boolean export) {
+        if (!vaultStillOpen(generation)) return;
+        long number = vaultRelatedNumber(member);
+        status.setText("Carregando preservações da Chairon…");
+        com.google.firebase.firestore.Query query =
+                FirebaseBackend.firestore()
+                        .collection("chairon_preservations");
+        if (number > 0L) {
+            query = query.whereArrayContains("memberNumbers",
+                    number).limit(50);
+        } else {
+            query = query.orderBy("createdAt",
+                    com.google.firebase.firestore.Query
+                            .Direction.DESCENDING).limit(50);
+        }
+        query.get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)) return;
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs =
+                            new ArrayList<>();
+                    if (snapshot != null) {
+                        docs.addAll(snapshot.getDocuments());
+                    }
+                    java.util.Collections.sort(docs, (a, b) -> {
+                        com.google.firebase.Timestamp left =
+                                a.getTimestamp("createdAt");
+                        com.google.firebase.Timestamp right =
+                                b.getTimestamp("createdAt");
+                        long leftTime = left == null ? 0L
+                                : left.toDate().getTime();
+                        long rightTime = right == null ? 0L
+                                : right.toDate().getTime();
+                        return Long.compare(rightTime, leftTime);
+                    });
+                    if (export) {
+                        exportChaironPack(generation, authority,
+                                order, member, scope, status, docs);
+                        return;
+                    }
+                    results.removeAllViews();
+                    status.setText(docs.isEmpty()
+                            ? "Nenhuma preservação da Chairon "
+                                    + "encontrada."
+                            : docs.size() + " preservação(ões) "
+                                    + "trancada(s) para a "
+                                    + "autoridade.");
+                    renderChaironItems(generation, results,
+                            docs, 0);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    status.setText("Não consegui carregar a "
+                            + "Chairon agora. Confira a internet "
+                            + "e as regras publicadas.");
+                });
+    }
+
+    private String chaironAgeLabel(String status) {
+        if ("adult".equals(status)) return "maior confirmado";
+        if ("minor".equals(status)) return "menor";
+        return "idade desconhecida";
+    }
+
+    private String chaironReasonLabel(String reasonCode) {
+        if ("sexual_minor_risk".equals(reasonCode)) {
+            return "risco sexual envolvendo menor";
+        }
+        if ("harassment_threat".equals(reasonCode)) {
+            return "assédio/ameaça";
+        }
+        if ("improper_content".equals(reasonCode)) {
+            return "conteúdo impróprio";
+        }
+        if ("message_report".equals(reasonCode)) {
+            return "denúncia de mensagem";
+        }
+        if ("adult_minor_contact".equals(reasonCode)) {
+            return "contato privado adulto↔menor";
+        }
+        return reasonCode == null || reasonCode.isEmpty()
+                ? "proteção de menor" : reasonCode;
+    }
+
+    private String chaironPartyText(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            String label, String prefix) {
+        String uid = barDocValue(doc, prefix + "Uid");
+        if (uid.isEmpty()) return "";
+        String age = barDocValue(doc, prefix + "AgeYears");
+        return label + ": nº "
+                + barDocValue(doc, prefix + "MemberNumber")
+                + " • " + chaironAgeLabel(barDocValue(doc,
+                        prefix + "AgeStatus"))
+                + (age.isEmpty() ? "" : " • idade registrada "
+                        + age)
+                + " • uid " + uid + "\n";
+    }
+
+    private String chaironDocText(
+            com.google.firebase.firestore.DocumentSnapshot doc) {
+        StringBuilder text = new StringBuilder();
+        text.append("Preservação: ").append(doc.getId())
+                .append("\nData: ").append(barDocValue(doc,
+                        "createdAt"))
+                .append("\nGatilho: ").append(barDocValue(doc,
+                        "triggerType"))
+                .append("\nMotivo: ").append(chaironReasonLabel(
+                        barDocValue(doc, "reasonCode")))
+                .append("\n");
+        String reportId = barDocValue(doc, "reportId");
+        if (!reportId.isEmpty()) {
+            text.append("Denúncia: reports/")
+                    .append(reportId).append("\n");
+        }
+        String conversationId = barDocValue(doc,
+                "conversationId");
+        if (!conversationId.isEmpty()) {
+            text.append("Conversa (só referência): "
+                    + "conversations/")
+                    .append(conversationId).append("\n");
+        }
+        String targetType = barDocValue(doc, "targetType");
+        if (!targetType.isEmpty()) {
+            text.append("Tipo do alvo: ").append(targetType)
+                    .append("\n");
+        }
+        text.append(chaironPartyText(doc, "Denunciante",
+                "reporter"));
+        text.append(chaironPartyText(doc, "Denunciado",
+                "target"));
+        text.append(chaironPartyText(doc, "Adulto", "adult"));
+        text.append(chaironPartyText(doc, "Menor", "minor"));
+        text.append("Status: ").append(barDocValue(doc,
+                        "status"))
+                .append("\nConteúdo/mídia copiados: não"
+                        + "\nFilmagem de tela: não\n");
+        return text.toString();
+    }
+
+    // Monta em lotes pequenos entre quadros (sem ANR).
+    private void renderChaironItems(int generation,
+            LinearLayout results,
+            List<com.google.firebase.firestore.DocumentSnapshot>
+                    docs,
+            int start) {
+        if (!vaultStillOpen(generation)
+                || vaultChaironBox == null) return;
+        int end = Math.min(docs.size(), start + 10);
+        for (int i = start; i < end; i++) {
+            TextView item = text(chaironDocText(docs.get(i)),
+                    "#E8E8E8", 15, false);
+            item.setPadding(0, dp(10), 0, dp(10));
+            results.addView(item);
+        }
+        if (end < docs.size()) {
+            handler.postDelayed(() -> renderChaironItems(
+                    generation, results, docs, end), 16);
+        }
+    }
+
+    private void exportChaironPack(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status,
+            List<com.google.firebase.firestore.DocumentSnapshot>
+                    docs) {
+        if (!vaultStillOpen(generation)) return;
+        StringBuilder pack = new StringBuilder();
+        pack.append("CHAIRON — PRESERVAÇÃO PARA AUTORIDADE\n")
+                .append("Autoridade: ")
+                .append(barField(authority))
+                .append("\nOrdem/processo/ofício: ")
+                .append(barField(order))
+                .append("\nUsuário nº filtrado: ")
+                .append(vaultRelatedNumber(member))
+                .append("\nMotivo/alcance: ")
+                .append(barField(scope))
+                .append("\nGerado em: ")
+                .append(new java.text.SimpleDateFormat(
+                        "dd/MM/yyyy HH:mm:ss", Locale.ROOT)
+                        .format(new java.util.Date()))
+                .append("\nFonte: metadados e referências já "
+                        + "existentes no Firebase. Sem filmagem "
+                        + "de tela, sem conversa/mídia copiada, "
+                        + "sem data de nascimento, sem CPF e "
+                        + "sem senha.\n");
+        for (com.google.firebase.firestore.DocumentSnapshot doc
+                : docs) {
+            pack.append("\n---\n").append(chaironDocText(doc));
+        }
+        String hash = "";
+        try {
+            byte[] digest = java.security.MessageDigest
+                    .getInstance("SHA-256").digest(
+                            pack.toString().getBytes("UTF-8"));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest) {
+                hex.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            hash = hex.toString();
+        } catch (Exception ignored) {
+        }
+        String full = pack + "\nSHA-256 do pacote: " + hash
+                + "\nFim do pacote Chairon.\n";
+        status.setText("✅ Ordem registrada. Pacote Chairon "
+                + "com " + docs.size() + " preservação(ões). "
+                + "SHA-256: " + hash);
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_SUBJECT,
+                "Chairon — ordem " + barField(order));
+        share.putExtra(Intent.EXTRA_TEXT, full);
+        try {
+            startActivity(Intent.createChooser(share,
+                    "Entregar pacote Chairon à autoridade"));
+        } catch (Exception e) {
+            status.setText("Pacote montado, mas não achei "
+                    + "aplicativo para entregar. SHA-256: "
+                    + hash);
+        }
+    }
+
     // ---- Área Sensível: monitoramento manual (só Marco) ----
     // Leituras limitadas e assíncronas, listas montadas em
     // lotes entre quadros (sem ANR). Só nome público, número,
@@ -21175,6 +21604,225 @@ public class MainActivity extends Activity {
         });
         box.addView(childSafetyBlock);
         return box;
+    }
+
+    // Date (Marco, 0.47.80): quadro de comparação de
+    // maioridade dentro da área Sensível. Maiores de um
+    // lado, menores do outro e uma linha no meio que não
+    // deixa cruzar mensagem: a trava de verdade é a regra
+    // do Firebase (privateContactAllowed), que recusa
+    // conversa/mensagem/seguir/comentar/live entre menor
+    // conhecido e quem não é menor conhecido. Aqui só
+    // idade registrada e status do servidor aparecem —
+    // nunca a data de nascimento completa, conversa, CPF
+    // ou senha. Leituras limitadas e assíncronas; a lista
+    // monta em lotes entre quadros (sem ANR).
+    private void loadSensitiveDateBoard(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultSensitiveBox == null) return;
+        sensitiveLoading("Carregando o Date… comparando "
+                + "maioridade pelo servidor.");
+        FirebaseBackend.firestore().collection("users")
+                .orderBy("memberNumber",
+                        com.google.firebase.firestore.Query
+                                .Direction.DESCENDING)
+                .limit(60)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultSensitiveBox == null) return;
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs =
+                            snapshot == null
+                                    ? new ArrayList<>()
+                                    : snapshot.getDocuments();
+                    List<String> adults = new ArrayList<>();
+                    List<String> minors = new ArrayList<>();
+                    List<String> unknown = new ArrayList<>();
+                    if (docs.isEmpty()) {
+                        renderSensitiveDateBoard(generation,
+                                adults, minors, unknown);
+                        return;
+                    }
+                    int[] remaining = {docs.size()};
+                    for (com.google.firebase.firestore
+                            .DocumentSnapshot doc : docs) {
+                        Long number = doc.getLong("memberNumber");
+                        long memberNumber =
+                                number == null ? 0L : number;
+                        String name = doc.getString("displayName");
+                        String username =
+                                doc.getString("username");
+                        String label = "Nº " + memberNumber
+                                + " • " + (name == null
+                                        || name.isEmpty()
+                                        ? "(sem nome)" : name)
+                                + (username == null
+                                        || username.isEmpty()
+                                        ? "" : " (@" + username
+                                                + ")");
+                        FirebaseBackend.firestore()
+                                .collection("ageProtection")
+                                .document(doc.getId()).get()
+                                .addOnSuccessListener(protection -> {
+                                    if (!vaultStillOpen(
+                                            generation)) return;
+                                    String status = protection
+                                            == null || !protection
+                                                    .exists()
+                                            ? "" : protection
+                                                    .getString(
+                                                            "status");
+                                    Long age = protection == null
+                                            ? null : protection
+                                                    .getLong(
+                                                            "ageYears");
+                                    String ageText = age == null
+                                            ? "" : " • " + age
+                                                    + " anos";
+                                    boolean conflict = protection
+                                            != null && Boolean.TRUE
+                                                    .equals(protection
+                                                            .getBoolean(
+                                                                    "conflict"));
+                                    if ("minor".equals(status)) {
+                                        minors.add(label + ageText
+                                                + (conflict
+                                                        ? " • ⚠️ conflito, vale menor"
+                                                        : ""));
+                                    } else if ("adult".equals(
+                                            status)) {
+                                        adults.add(label + ageText);
+                                    } else {
+                                        unknown.add(label + ageText
+                                                + " • idade não confirmada");
+                                    }
+                                    if (--remaining[0] == 0) {
+                                        renderSensitiveDateBoard(
+                                                generation, adults,
+                                                minors, unknown);
+                                    }
+                                })
+                                .addOnFailureListener(e -> {
+                                    if (!vaultStillOpen(
+                                            generation)) return;
+                                    unknown.add(label
+                                            + " • não consegui conferir");
+                                    if (--remaining[0] == 0) {
+                                        renderSensitiveDateBoard(
+                                                generation, adults,
+                                                minors, unknown);
+                                    }
+                                });
+                    }
+                })
+                .addOnFailureListener(e ->
+                        sensitiveError(generation));
+    }
+
+    private void renderSensitiveDateBoard(int generation,
+            List<String> adults, List<String> minors,
+            List<String> unknown) {
+        if (!vaultStillOpen(generation)
+                || vaultSensitiveBox == null) return;
+        vaultSensitiveBox.removeAllViews();
+        vaultSensitiveBox.addView(text("📅 Date — maiores de "
+                + "um lado, menores do outro. A linha no meio "
+                + "não deixa cruzar: menor conhecido não "
+                + "troca mensagem com maior (nem com idade "
+                + "não confirmada); o Firebase recusa a "
+                + "conversa/mensagem no servidor. Só idade e "
+                + "status aparecem aqui, nunca a data de "
+                + "nascimento completa.",
+                "#B9F6CA", 15, false));
+        vaultSensitiveBox.addView(text(adults.size()
+                + " maior(es) • " + minors.size()
+                + " menor(es) • " + unknown.size()
+                + " sem idade confirmada (60 contas mais "
+                + "recentes por número).",
+                "#E8E8E8", 15, true));
+        LinearLayout board = new LinearLayout(this);
+        board.setOrientation(LinearLayout.HORIZONTAL);
+        board.setPadding(0, dp(10), 0, dp(4));
+        LinearLayout adultColumn = new LinearLayout(this);
+        adultColumn.setOrientation(LinearLayout.VERTICAL);
+        adultColumn.setPadding(0, 0, dp(8), 0);
+        adultColumn.addView(text("🔞 Maiores",
+                "#B9F6CA", 17, true));
+        if (adults.isEmpty()) {
+            adultColumn.addView(text("Nenhum maior "
+                    + "confirmado nesta lista.",
+                    "#E8E8E8", 14, false));
+        }
+        board.addView(adultColumn, new LinearLayout
+                .LayoutParams(0, ViewGroup.LayoutParams
+                        .WRAP_CONTENT, 1f));
+        // A linha no meio (Marco): barreira visual da mesma
+        // trava que o servidor aplica nas mensagens.
+        View line = new View(this);
+        line.setBackgroundColor(Color.parseColor("#FF5252"));
+        board.addView(line, new LinearLayout.LayoutParams(
+                dp(4), ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout minorColumn = new LinearLayout(this);
+        minorColumn.setOrientation(LinearLayout.VERTICAL);
+        minorColumn.setPadding(dp(8), 0, 0, 0);
+        minorColumn.addView(text("🛡️ Menores",
+                "#FFCDD2", 17, true));
+        if (minors.isEmpty()) {
+            minorColumn.addView(text("Nenhum menor conhecido "
+                    + "nesta lista.", "#E8E8E8", 14, false));
+        }
+        board.addView(minorColumn, new LinearLayout
+                .LayoutParams(0, ViewGroup.LayoutParams
+                        .WRAP_CONTENT, 1f));
+        vaultSensitiveBox.addView(board);
+        renderSensitiveDateEntries(generation, adultColumn,
+                adults, minorColumn, minors, 0);
+        if (!unknown.isEmpty()) {
+            LinearLayout unknownBox = new LinearLayout(this);
+            unknownBox.setOrientation(LinearLayout.VERTICAL);
+            unknownBox.setPadding(0, dp(12), 0, dp(2));
+            unknownBox.addView(text("❔ Idade não confirmada "
+                    + "— fora dos dois lados até registrar e o "
+                    + "servidor conferir. Não cruza para o lado "
+                    + "dos menores.",
+                    "#FFE082", 16, true));
+            vaultSensitiveBox.addView(unknownBox);
+            renderSensitiveDateEntries(generation, unknownBox,
+                    unknown, null, null, 0);
+        }
+    }
+
+    private void renderSensitiveDateEntries(int generation,
+            LinearLayout firstColumn, List<String> first,
+            LinearLayout secondColumn, List<String> second,
+            int start) {
+        if (!vaultStillOpen(generation)) return;
+        int end = Math.min(Math.max(first.size(),
+                second == null ? 0 : second.size()), start + 10);
+        for (int i = start; i < end; i++) {
+            if (i < first.size()) {
+                TextView entry = text(first.get(i),
+                        "#FFFFFF", 14, false);
+                entry.setPadding(0, dp(6), 0, dp(2));
+                firstColumn.addView(entry);
+            }
+            if (secondColumn != null && second != null
+                    && i < second.size()) {
+                TextView entry = text(second.get(i),
+                        "#FFFFFF", 14, false);
+                entry.setPadding(0, dp(6), 0, dp(2));
+                secondColumn.addView(entry);
+            }
+        }
+        int total = Math.max(first.size(),
+                second == null ? 0 : second.size());
+        if (end < total) {
+            handler.postDelayed(() ->
+                    renderSensitiveDateEntries(generation,
+                            firstColumn, first, secondColumn,
+                            second, end), 16);
+        }
     }
 
     private void loadSensitiveReports(int generation) {
