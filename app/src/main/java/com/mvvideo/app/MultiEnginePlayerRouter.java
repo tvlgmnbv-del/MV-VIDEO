@@ -680,7 +680,13 @@ final class MultiEnginePlayerRouter {
         mpvSetOptionString("demuxer-max-bytes",
                 slowNetwork ? "16MiB" : "32MiB");
         mpvSetOptionString("network-timeout", "8");
-        invokeMpv("init");
+        try {
+            invokeMpv("init");
+        } catch (Throwable failed) {
+            // Sem init nao ha libmpv: o gerente desliga este
+            // motor e passa para o proximo socorro.
+            return false;
+        }
         addMpvObserver(session);
 
         SurfaceView surface = addSurface();
