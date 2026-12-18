@@ -211,6 +211,13 @@ public class MainActivity extends Activity {
     private ListenerRegistration diamondWalletListener;
     private ListenerRegistration supportChatListener;
     private String supportChatSignature = "";
+    // 0.47.83 (apoio): geração da renderização em lotes do
+    // bate-papo de suporte (lote velho não pinta por cima do
+    // novo) e ouvinte em tempo real da conversa aberta no
+    // Acesso de Marco Lopes.
+    private int supportChatRenderGeneration = 0;
+    private ListenerRegistration developerSupportChatListener;
+    private String developerSupportChatSignature = "";
     // 0.47.64 (ANR): ouvintes/animacoes de uma tela nao podem
     // continuar vivos atras do video. Guardar para remover.
     private ListenerRegistration giftShopBalanceListener;
@@ -2214,6 +2221,12 @@ public class MainActivity extends Activity {
         }
         if (!"remote_profile".equals(next)) {
             cancelRemoteProfileRefresh();
+        }
+        // 0.47.83 (apoio): sair do Acesso de Marco Lopes desliga
+        // o ouvinte da conversa aberta (nada ouvindo atrás do
+        // vídeo, sem gastar leitura do Firebase à toa).
+        if (!"player".equals(next)) {
+            stopDeveloperSupportChatListener();
         }
         section = next;
         updateOpenScreenPrefs();
@@ -7629,7 +7642,19 @@ public class MainActivity extends Activity {
                                 .Direction.DESCENDING)
                 .limit(100)
                 .addSnapshotListener((snap, err) -> {
-                    if (snap == null || !"support".equals(section)) return;
+                    if (!"support".equals(section)) return;
+                    if (err != null || snap == null) {
+                        // 0.47.83: erro do ouvinte não fica mais
+                        // silencioso (tela vazia sem explicação).
+                        supportChatSignature = "";
+                        chatBox.removeAllViews();
+                        chatBox.addView(text("Não consegui carregar "
+                                + "a conversa agora. Confira a "
+                                + "internet e toque no fone de novo; "
+                                + "suas mensagens continuam guardadas.",
+                                "#B71C1C", 15, true));
+                        return;
+                    }
                     // 0.47.64 (ANR): assinatura leve, sem concatenar
                     // texto e sem tocar foto/audio base64.
                     StringBuilder sig = new StringBuilder();
@@ -7642,6 +7667,9 @@ public class MainActivity extends Activity {
                            .append(':').append(String.valueOf(d.get("from")))
                            .append(':').append(rawText == null ? 0
                                    : String.valueOf(rawText).length())
+                           .append(':')
+                           .append(d.getMetadata()
+                                   .hasPendingWrites() ? 1 : 0)
                            .append(';');
                     }
                     String signature = sig.toString();
@@ -7659,40 +7687,13 @@ public class MainActivity extends Activity {
                             .DocumentSnapshot> docs =
                             new ArrayList<>(snap.getDocuments());
                     Collections.reverse(docs);
-                    for (com.google.firebase.firestore.DocumentSnapshot doc : docs) {
-                        String from = String.valueOf(doc.get("from"));
-                        boolean mine = "user".equals(from);
-                        String type = doc.getString("type");
-                        Object rawText = doc.get("text");
-                        String textMsg = rawText == null ? ""
-                                : String.valueOf(rawText);
-                        String who = mine ? "Você: " : "Marco (suporte): ";
-                        String color = mine ? "#0D47A1" : "#111111";
-                        if ("photo".equals(type)) {
-                            // A foto em si fica só com o Marco no
-                            // Apoio; aqui aparece o registro dela.
-                            chatBox.addView(text(who
-                                    + "📷 Foto do rosto enviada ao suporte",
-                                    color, 16, !mine));
-                        } else if ("audio".equals(type)) {
-                            long seconds = Math.max(1,
-                                    supportAudioSeconds(doc));
-                            TextView audioView = text(who + "🎧 Áudio ("
-                                    + seconds + "s) — toque para ouvir",
-                                    color, 16, !mine);
-                            final String audioData =
-                                    doc.getString("audioBase64");
-                            audioView.setOnClickListener(v ->
-                                    playSupportAudio(audioData));
-                            chatBox.addView(audioView);
-                        } else {
-                            chatBox.addView(text(who + textMsg,
-                                    color, 16, !mine));
-                        }
-                    }
-                    if ("support".equals(section)) {
-                        scrollConversationToEnd();
-                    }
+                    // 0.47.83 (ANR): pinta em lotes de 15 por
+                    // quadro, igual ao Acesso de Marco Lopes;
+                    // antes as 100 mensagens nasciam de uma vez
+                    // na thread da tela a cada mensagem nova.
+                    int generation = ++supportChatRenderGeneration;
+                    renderSupportChatBatch(chatBox, docs, 0,
+                            generation);
                 });
         // 0.47.57 (Marco, foto da tela): para o usuário só
         // aparece mandar mensagem e foto, e apagar a conversa.
@@ -7959,18 +7960,141 @@ public class MainActivity extends Activity {
             .show();
     }
 
+    // 0.47.83 (apoio): lote de balões do bate-papo de suporte,
+    // com horário e "enviando…" enquanto o Firebase não
+    // confirma a gravação (pendingWrites).
+    private void renderSupportChatBatch(LinearLayout chatBox,
+            java.util.List<com.google.firebase.firestore
+                    .DocumentSnapshot> docs,
+            int index, int generation) {
+        if (!"support".equals(section)
+                || generation != supportChatRenderGeneration
+                || chatBox.getParent() == null) {
+            return;
+        }
+        int end = Math.min(docs.size(), index + 15);
+        for (int i = index; i < end; i++) {
+            com.google.firebase.firestore.DocumentSnapshot doc =
+                    docs.get(i);
+            String from = String.valueOf(doc.get("from"));
+            boolean mine = "user".equals(from);
+            String type = doc.getString("type");
+            Object rawText = doc.get("text");
+            String textMsg = rawText == null ? ""
+                    : String.valueOf(rawText);
+            String who = mine ? "Você: " : "Marco (suporte): ";
+            String color = mine ? "#0D47A1" : "#111111";
+            String when = developerSupportTime(doc, "createdAt");
+            String stamp = doc.getMetadata().hasPendingWrites()
+                    ? " • enviando…"
+                    : (when.isEmpty() ? "" : " • " + when);
+            if ("photo".equals(type)) {
+                // A foto em si fica só com o Marco no Apoio;
+                // aqui aparece o registro dela.
+                chatBox.addView(text(who
+                        + "📷 Foto enviada ao suporte" + stamp,
+                        color, 16, !mine));
+            } else if ("audio".equals(type)) {
+                long seconds = Math.max(1,
+                        supportAudioSeconds(doc));
+                TextView audioView = text(who + "🎧 Áudio ("
+                        + seconds + "s) — toque para ouvir"
+                        + stamp, color, 16, !mine);
+                final String audioData =
+                        doc.getString("audioBase64");
+                audioView.setOnClickListener(v ->
+                        playSupportAudio(audioData));
+                chatBox.addView(audioView);
+            } else {
+                chatBox.addView(text(who + textMsg + stamp,
+                        color, 16, !mine));
+            }
+        }
+        if (end < docs.size()) {
+            chatBox.postDelayed(() -> renderSupportChatBatch(
+                    chatBox, docs, end, generation), 16);
+        } else if ("support".equals(section)) {
+            scrollConversationToEnd();
+        }
+    }
+
+    // 0.47.83 (apoio): corta campo de identidade no teto que a
+    // regra do Firebase aceita. Nome/@/foto compridos demais
+    // faziam a regra recusar a mensagem inteira com
+    // PERMISSION_DENIED, mesmo com internet boa.
+    private String supportClamp(String value, int max) {
+        if (value == null) return "";
+        return value.length() <= max
+                ? value : value.substring(0, max);
+    }
+
+    // Grava conversa + mensagem no mesmo lote. Se a regra
+    // ainda publicada não aceitar lastFrom/lastMessageKind no
+    // resumo do dono (regra nova sobe junto desta versão),
+    // tenta de novo sem esses dois campos: a mensagem nunca
+    // fica presa por causa do marcador.
+    private void commitSupportBatch(
+            com.google.firebase.firestore.DocumentReference chatRef,
+            Map<String, Object> chat, Map<String, Object> msg,
+            Runnable onSuccess,
+            java.util.function.Consumer<Exception> onFailure) {
+        com.google.firebase.firestore.WriteBatch batch =
+                FirebaseBackend.firestore().batch();
+        batch.set(chatRef, chat, SetOptions.merge());
+        batch.set(chatRef.collection("messages").document(), msg);
+        batch.commit()
+                .addOnSuccessListener(ignored -> onSuccess.run())
+                .addOnFailureListener(e -> {
+                    boolean denied = e instanceof com.google
+                            .firebase.firestore
+                            .FirebaseFirestoreException
+                            && ((com.google.firebase.firestore
+                                    .FirebaseFirestoreException) e)
+                                    .getCode() == com.google.firebase
+                                    .firestore
+                                    .FirebaseFirestoreException.Code
+                                    .PERMISSION_DENIED;
+                    if (denied && chat.containsKey("lastFrom")) {
+                        Map<String, Object> retryChat =
+                                new HashMap<>(chat);
+                        retryChat.remove("lastFrom");
+                        retryChat.remove("lastMessageKind");
+                        commitSupportBatch(chatRef, retryChat, msg,
+                                onSuccess, onFailure);
+                    } else {
+                        onFailure.accept(e);
+                    }
+                });
+    }
+
     private void sendSupportChatMessage(String uid, String message,
                                         EditText messageInput,
                                         View sendArrow) {
+        // 0.47.83: teto da regra é 4000 letras; avisa aqui,
+        // com a mensagem preservada, em vez de o Firebase
+        // recusar e parecer erro de internet.
+        if (message.length() > 4000) {
+            sendArrow.setEnabled(true);
+            Toast.makeText(this, "Mensagem muito longa: no "
+                    + "máximo 4000 letras. Encurte um pouco e "
+                    + "envie de novo; nada foi apagado.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         SharedPreferences prefs = VideoStore.prefs(this);
-        String senderName = prefs.getString("profile_name", "");
-        if (senderName == null || senderName.trim().isEmpty()) senderName = "Usuário do Via Láxia";
+        String senderName = supportClamp(
+                supportSenderName(prefs), 200);
         long userNumber = prefs.getLong("profile_member_number", 0L);
-        String identification = prefs.getString("profile_identification", "");
-        String username = prefs.getString("profile_username", "")
-                .replace("@", "").trim();
-        String photoUrl = prefs.getString("profile_photo", "");
+        String identification = supportClamp(
+                prefs.getString("profile_identification", ""), 80);
+        String username = supportClamp(supportClamp(
+                prefs.getString("profile_username", ""), 200)
+                .replace("@", "").trim(), 80);
+        String photoUrl = supportClamp(
+                prefs.getString("profile_photo", ""), 1000);
         if (!photoUrl.startsWith("https://")) photoUrl = "";
+        String userEmail = supportClamp(
+                prefs.getString("profile_email", ""), 254);
         Map<String, Object> chat = new HashMap<>();
         chat.put("uid", uid);
         chat.put("userName", senderName);
@@ -7979,8 +8103,14 @@ public class MainActivity extends Activity {
         chat.put("userNumber", userNumber);
         chat.put("memberNumber", userNumber);
         chat.put("identification", identification);
-        chat.put("userEmail", prefs.getString("profile_email", ""));
+        chat.put("userEmail", userEmail);
         chat.put("lastMessage", message);
+        // 0.47.83: marca quem mandou a última. Sem isso o
+        // resumo ficava "admin" depois da resposta do usuário
+        // e o Apoio/Acesso mostravam a conversa como já
+        // respondida pelo Marco.
+        chat.put("lastFrom", "user");
+        chat.put("lastMessageKind", "text");
         chat.put("status", "open");
         chat.put("updatedAt", FieldValue.serverTimestamp());
         Map<String, Object> msg = new HashMap<>();
@@ -7992,8 +8122,9 @@ public class MainActivity extends Activity {
         msg.put("identification", identification);
         msg.put("username", username);
         msg.put("photoUrl", photoUrl);
-        msg.put("userEmail", prefs.getString("profile_email", ""));
+        msg.put("userEmail", userEmail);
         msg.put("uid", uid);
+        msg.put("type", "text");
         msg.put("text", message);
         msg.put("createdAt", FieldValue.serverTimestamp());
         // 0.47.9: conversa + mensagem no mesmo lote. Antes eram duas
@@ -8002,20 +8133,16 @@ public class MainActivity extends Activity {
         // genérica de "verifique a internet", mesmo com internet boa.
         com.google.firebase.firestore.DocumentReference chatRef =
                 FirebaseBackend.firestore().collection("support_chats").document(uid);
-        com.google.firebase.firestore.WriteBatch batch =
-                FirebaseBackend.firestore().batch();
-        batch.set(chatRef, chat, SetOptions.merge());
-        batch.set(chatRef.collection("messages").document(), msg);
-        batch.commit()
-                .addOnSuccessListener(ignored -> {
+        commitSupportBatch(chatRef, chat, msg,
+                () -> {
                     sendArrow.setEnabled(true);
                     messageInput.setText("");
                     Toast.makeText(this,
                             "Mensagem enviada ao suporte! O Marco vai responder "
                                     + "para você por aqui.",
                             Toast.LENGTH_LONG).show();
-                })
-                .addOnFailureListener(e -> {
+                },
+                e -> {
                     sendArrow.setEnabled(true);
                     Toast.makeText(this, supportSendError(e),
                             Toast.LENGTH_LONG).show();
@@ -8231,21 +8358,24 @@ public class MainActivity extends Activity {
     private void fillSupportIdentity(Map<String, Object> msg,
                                      String uid,
                                      SharedPreferences prefs) {
-        String name = supportSenderName(prefs);
+        String name = supportClamp(supportSenderName(prefs), 200);
         msg.put("from", "user");
         msg.put("senderName", name);
         msg.put("userName", name);
         long userNumber = prefs.getLong("profile_member_number", 0L);
         msg.put("userNumber", userNumber);
         msg.put("memberNumber", userNumber);
-        msg.put("identification",
-                prefs.getString("profile_identification", ""));
-        msg.put("username", prefs.getString("profile_username", "")
-                .replace("@", "").trim());
-        String photoUrl = prefs.getString("profile_photo", "");
+        msg.put("identification", supportClamp(
+                prefs.getString("profile_identification", ""), 80));
+        msg.put("username", supportClamp(supportClamp(
+                prefs.getString("profile_username", ""), 200)
+                .replace("@", "").trim(), 80));
+        String photoUrl = supportClamp(
+                prefs.getString("profile_photo", ""), 1000);
         msg.put("photoUrl",
                 photoUrl.startsWith("https://") ? photoUrl : "");
-        msg.put("userEmail", prefs.getString("profile_email", ""));
+        msg.put("userEmail", supportClamp(
+                prefs.getString("profile_email", ""), 254));
         msg.put("uid", uid);
         msg.put("createdAt", FieldValue.serverTimestamp());
     }
@@ -8261,29 +8391,34 @@ public class MainActivity extends Activity {
         Map<String, Object> chat = new HashMap<>();
         long userNumber = prefs.getLong("profile_member_number", 0L);
         chat.put("uid", uid);
-        chat.put("userName", supportSenderName(prefs));
+        chat.put("userName",
+                supportClamp(supportSenderName(prefs), 200));
         chat.put("userNumber", userNumber);
         chat.put("memberNumber", userNumber);
-        chat.put("identification",
-                prefs.getString("profile_identification", ""));
-        chat.put("username", prefs.getString("profile_username", "")
-                .replace("@", "").trim());
-        String photoUrl = prefs.getString("profile_photo", "");
+        chat.put("identification", supportClamp(
+                prefs.getString("profile_identification", ""), 80));
+        chat.put("username", supportClamp(supportClamp(
+                prefs.getString("profile_username", ""), 200)
+                .replace("@", "").trim(), 80));
+        String photoUrl = supportClamp(
+                prefs.getString("profile_photo", ""), 1000);
         chat.put("photoUrl",
                 photoUrl.startsWith("https://") ? photoUrl : "");
-        chat.put("userEmail", prefs.getString("profile_email", ""));
-        chat.put("lastMessage", label);
+        chat.put("userEmail", supportClamp(
+                prefs.getString("profile_email", ""), 254));
+        chat.put("lastMessage", supportClamp(label, 4000));
+        chat.put("lastFrom", "user");
+        Object kind = msg.get("type");
+        chat.put("lastMessageKind",
+                "photo".equals(kind) || "audio".equals(kind)
+                        ? kind : "text");
         chat.put("status", "open");
         chat.put("updatedAt", FieldValue.serverTimestamp());
         com.google.firebase.firestore.DocumentReference chatRef =
                 FirebaseBackend.firestore()
                         .collection("support_chats").document(uid);
-        com.google.firebase.firestore.WriteBatch batch =
-                FirebaseBackend.firestore().batch();
-        batch.set(chatRef, chat, SetOptions.merge());
-        batch.set(chatRef.collection("messages").document(), msg);
-        batch.commit()
-                .addOnSuccessListener(ignored -> {
+        commitSupportBatch(chatRef, chat, msg,
+                () -> {
                     if (supportStatusView != null
                             && "support".equals(section)) {
                         supportStatusView.setText(label
@@ -8295,8 +8430,8 @@ public class MainActivity extends Activity {
                             + "responder para você por aqui.",
                             Toast.LENGTH_LONG).show();
                     if (onSuccess != null) onSuccess.run();
-                })
-                .addOnFailureListener(e -> {
+                },
+                e -> {
                     Toast.makeText(this, supportSendError(e),
                             Toast.LENGTH_LONG).show();
                     if (onFailure != null) onFailure.run();
@@ -10507,6 +10642,17 @@ public class MainActivity extends Activity {
         if (supportChatListener != null) supportChatListener.remove();
         supportChatListener = null;
         supportChatSignature = "";
+        supportChatRenderGeneration++;
+    }
+
+    // 0.47.83 (apoio): desliga o ouvinte em tempo real da
+    // conversa aberta no Acesso de Marco Lopes.
+    private void stopDeveloperSupportChatListener() {
+        if (developerSupportChatListener != null) {
+            developerSupportChatListener.remove();
+        }
+        developerSupportChatListener = null;
+        developerSupportChatSignature = "";
     }
 
     private void stopDiamondBalanceListeners() {
@@ -18633,9 +18779,9 @@ public class MainActivity extends Activity {
                         if ("player".equals(section)) {
                             status.setText("✅ Resposta enviada para "
                                     + who + ".");
-                            openDeveloperSupportChat(chatId, name,
-                                    username, identification, number,
-                                    detail, status);
+                            // 0.47.83: o ouvinte em tempo real
+                            // mostra a resposta na hora, sem
+                            // reabrir/recarregar a conversa.
                         }
                     })
                     .addOnFailureListener(e -> {
@@ -18650,36 +18796,65 @@ public class MainActivity extends Activity {
                     });
         });
 
-        FirebaseBackend.firestore().collection("support_chats")
+        // 0.47.83 (apoio): conversa aberta escuta em tempo
+        // real (mensagem nova do usuário e a própria resposta
+        // aparecem sem fechar/abrir). Só esta conversa, só
+        // enquanto o Acesso está na tela; abrir outra ou sair
+        // desliga o ouvinte anterior.
+        stopDeveloperSupportChatListener();
+        developerSupportChatListener = FirebaseBackend.firestore()
+                .collection("support_chats")
                 .document(chatId).collection("messages")
                 .orderBy("createdAt",
                         com.google.firebase.firestore.Query
                                 .Direction.DESCENDING)
-                .limit(50).get()
-                .addOnSuccessListener(snap -> {
+                .limit(50)
+                .addSnapshotListener((snap, err) -> {
                     if (!"player".equals(section)
                             || detail.getParent() == null) return;
+                    if (err != null || snap == null) {
+                        developerSupportChatSignature = "";
+                        detailStatus.setText("Não consegui carregar "
+                                + "as mensagens agora. Confira a "
+                                + "internet e abra a conversa de "
+                                + "novo.");
+                        return;
+                    }
+                    StringBuilder sig = new StringBuilder();
+                    for (com.google.firebase.firestore
+                            .DocumentSnapshot d
+                            : snap.getDocuments()) {
+                        Object rawText = d.get("text");
+                        sig.append(d.getId()).append(':')
+                           .append(String.valueOf(d.get("createdAt")))
+                           .append(':')
+                           .append(String.valueOf(d.get("type")))
+                           .append(':')
+                           .append(rawText == null ? 0
+                                   : String.valueOf(rawText)
+                                           .length())
+                           .append(';');
+                    }
+                    String signature = sig.toString();
+                    if (signature.equals(
+                            developerSupportChatSignature)) return;
+                    developerSupportChatSignature = signature;
                     messagesBox.removeAllViews();
-                    if (snap == null || snap.isEmpty()) {
+                    if (snap.isEmpty()) {
                         detailStatus.setText(
                                 "Nenhuma mensagem nesta conversa.");
                         return;
                     }
                     detailStatus.setText("Últimas "
                             + snap.size() + " mensagens, "
-                            + "mais recentes embaixo.");
+                            + "mais recentes embaixo. Atualiza "
+                            + "sozinho quando chega mensagem nova.");
                     java.util.List<com.google.firebase.firestore
                             .DocumentSnapshot> docs =
                             new ArrayList<>(snap.getDocuments());
                     Collections.reverse(docs);
                     renderDeveloperSupportMessageBatch(
                             messagesBox, docs, 0);
-                })
-                .addOnFailureListener(e -> {
-                    if ("player".equals(section)) {
-                        detailStatus.setText("Não consegui carregar "
-                                + "as mensagens agora.");
-                    }
                 });
     }
 
