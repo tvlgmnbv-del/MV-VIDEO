@@ -15,9 +15,9 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.VideoView;
 
-import org.videolan.libvlc.IVLCVout;
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
+import org.videolan.libvlc.util.VLCVideoLayout;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -423,7 +423,7 @@ final class MultiEnginePlayerRouter {
                 try {
                     oldPlayer.setEventListener(null);
                     oldPlayer.pause();
-                    oldPlayer.getVLCVout().detachViews();
+                    oldPlayer.detachViews();
                 } catch (Throwable ignored) {
                 }
             }
@@ -590,7 +590,19 @@ final class MultiEnginePlayerRouter {
     private void attachLibVlc(int session, String startUri,
             long startResumeMs, float startSpeed,
             boolean startSlow) {
-        SurfaceView surface = addSurface();
+        // libvlc-all 3.6.5 nao expoe a saida de video antiga:
+        // a tela do socorrista e o VLCVideoLayout da propria
+        // biblioteca, ligado ao player com attachViews() e
+        // desligado com detachViews() (ver release). Ele
+        // cuida da superficie e do enquadramento do video.
+        VLCVideoLayout videoLayout = new VLCVideoLayout(context);
+        // Toque/deslize continuam do feed (pausar, proximo).
+        videoLayout.setClickable(false);
+        videoLayout.setFocusable(false);
+        page.addView(videoLayout, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        activeView = videoLayout;
 
         vlcPlayer.setEventListener(event -> handler.post(() -> {
             if (session != generation
@@ -613,35 +625,7 @@ final class MultiEnginePlayerRouter {
             }
         }));
 
-        IVLCVout vout = vlcPlayer.getVLCVout();
-        vout.setVideoView(surface);
-        int width = page.getWidth();
-        int height = page.getHeight();
-        if (width > 0 && height > 0) {
-            vout.setWindowSize(width, height);
-        }
-        vout.addCallback(new IVLCVout.Callback() {
-            @Override
-            public void onNewLayout(IVLCVout vlcVout, int width,
-                    int height, int visibleWidth,
-                    int visibleHeight, int sarNum, int sarDen) {
-                if (session == generation) {
-                    cropSurface(surface, visibleWidth > 0
-                            ? visibleWidth : width,
-                            visibleHeight > 0
-                                    ? visibleHeight : height);
-                }
-            }
-
-            @Override
-            public void onSurfacesCreated(IVLCVout vlcVout) {
-            }
-
-            @Override
-            public void onSurfacesDestroyed(IVLCVout vlcVout) {
-            }
-        });
-        vout.attachViews();
+        vlcPlayer.attachViews(videoLayout, null, false, false);
 
         Media media = new Media(libVlc, Uri.parse(startUri));
         try {

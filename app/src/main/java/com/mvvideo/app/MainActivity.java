@@ -115,6 +115,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.cache.CacheSpan;
+import androidx.media3.datasource.cache.ContentMetadata;
 import androidx.media3.datasource.cache.CacheWriter;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
@@ -6145,7 +6146,11 @@ public class MainActivity extends Activity {
                     || !isDirectHttpVideo(uri)) {
                 return uri;
             }
-            long contentLength = cache.getContentLength(uri);
+            // SimpleCache nao tem getContentLength(uri): o
+            // tamanho total fica nos metadados do conteudo
+            // (KEY_CONTENT_LENGTH), lido pelo ajudante oficial.
+            long contentLength = ContentMetadata.getContentLength(
+                    cache.getContentMetadata(uri));
             if (contentLength <= 0L) return uri;
             for (CacheSpan span : cache.getCachedSpans(uri)) {
                 if (span != null && span.isCached
