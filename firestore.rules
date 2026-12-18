@@ -170,14 +170,19 @@ service cloud.firestore {
              .data.get('childSafetyBlocked', false) == true;
     }
 
-    // Contato privado só passa se não for par adulto↔menor
-    // conhecido. Quem já foi marcado suspeito (denúncia
-    // envolvendo menor) só conversa com adulto confirmado:
-    // menor ou idade desconhecida, a mensagem não chega.
+    // Linha do Date (Marco, 0.47.80): maiores de um lado,
+    // menores do outro, e a linha no meio não deixa cruzar
+    // mensagem. Menor conhecido só troca contato privado
+    // com outro menor conhecido: maior OU idade não
+    // confirmada do outro lado, a conversa/mensagem nem é
+    // criada no servidor (vale também para seguir, comentar
+    // e entrar/chat na live, que usam esta mesma função).
+    // Quem já foi marcado suspeito (denúncia envolvendo
+    // menor) só conversa com adulto confirmado.
     function privateContactAllowed(firstUid, secondUid) {
       return firstUid == secondUid
-        || (!((knownAdult(firstUid) && knownMinor(secondUid))
-               || (knownMinor(firstUid) && knownAdult(secondUid)))
+        || (!(knownMinor(firstUid) && !knownMinor(secondUid))
+            && !(knownMinor(secondUid) && !knownMinor(firstUid))
             && !(childSafetyBlocked(firstUid)
                  && !knownAdult(secondUid))
             && !(childSafetyBlocked(secondUid)
