@@ -94,6 +94,13 @@ public class LiveActivity extends Activity {
     private final java.util.Set<String> seenGiftEvents =
             new java.util.HashSet<>();
     private final Handler bannerHandler = new Handler();
+    private TextView presenceLine;
+    private final Handler presenceLineHandler = new Handler();
+    private final java.util.Map<String, String> knownViewers =
+            new java.util.HashMap<>();
+    private boolean presenceFirst = true;
+    private boolean presenceBeatRunning;
+    private int flyingGifts;
     // Motor da live (Marco): Firebase so mensageiro — aviso e
     // sinalizacao no Firestore; video/som pelo WebRTC
     // (LiveRtcEngine), direto do dono para cada espectador.
@@ -206,6 +213,7 @@ public class LiveActivity extends Activity {
         desejosView = findViewById(R.id.live_desejos);
         desejosBar = findViewById(R.id.live_desejos_bar);
         chatView = findViewById(R.id.live_chat);
+        presenceLine = findViewById(R.id.live_presence_line);
         giftBanner = findViewById(R.id.live_gift_banner);
         chatInput = findViewById(R.id.live_chat_input);
         if (hostNameView != null) {
@@ -352,6 +360,12 @@ public class LiveActivity extends Activity {
 
     private void sendChatMessage() {
         if (chatInput == null) return;
+        if (commentsCancelled) {
+            Toast.makeText(this,
+                    "Comentários cancelados nesta live.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         String text = chatInput.getText().toString().trim();
         if (text.isEmpty()) return;
         if (ModerationStore.containsProhibitedText(text)) {
@@ -364,8 +378,12 @@ public class LiveActivity extends Activity {
         publishLiveEvent("chat", text, "", "", 0);
     }
 
-    // Evento da sala da live (chat/presente/chamada) em
+    // Evento da sala da live (chat/chamada) em
     // liveSessions/{dono}/events: todos na live veem na hora.
+    // Presente NAO passa por aqui: quem publica o evento do
+    // presente e o servidor, depois de conferir saldo,
+    // descontar e creditar o dono (sendLiveGift /
+    // sendBackpackGift). Assim ninguem finge presente.
     private void publishLiveEvent(String type, String text,
                                   String giftEmoji, String giftName,
                                   long cost) {
@@ -379,6 +397,8 @@ public class LiveActivity extends Activity {
         Map<String, Object> data = new HashMap<>();
         data.put("uid", uid);
         data.put("name", myDisplayName());
+        data.put("username", VideoStore.prefs(this)
+                .getString("profile_username", ""));
         data.put("type", type);
         data.put("text", text == null ? "" : text);
         data.put("giftEmoji", giftEmoji == null ? "" : giftEmoji);
@@ -388,28 +408,70 @@ public class LiveActivity extends Activity {
         com.google.firebase.firestore.FirebaseFirestore.getInstance()
                 .collection("liveSessions").document(host)
                 .collection("events").add(data)
-                .addOnSuccessListener(ref -> {
-                    if ("gift".equals(type)) {
-                        seenGiftEvents.add(ref.getId());
-                        showGiftBanner(myDisplayName(), giftEmoji,
-                                giftName);
-                    }
-                })
+                .addOnSuccessListener(ref -> { })
                 .addOnFailureListener(e -> Toast.makeText(this,
                         "Não consegui enviar agora. Verifique a internet.",
                         Toast.LENGTH_SHORT).show());
     }
 
+    // Balao do presente (Maria enviou 🌹 Rosa) + presente
+    // voando/subindo na tela. Animacao leve de View, no
+    // maximo 6 ao mesmo tempo: sem ANR e sem travar a live.
     private void showGiftBanner(String name, String emoji,
                                 String giftName) {
-        if (giftBanner == null) return;
-        giftBanner.setText(name + "\npresenteou "
-                + emoji + " " + giftName + "  x 1");
-        giftBanner.setVisibility(android.view.View.VISIBLE);
-        bannerHandler.removeCallbacksAndMessages(null);
-        bannerHandler.postDelayed(() ->
-                giftBanner.setVisibility(android.view.View.GONE),
-                4000L);
+        if (giftBanner != null) {
+            giftBanner.setText(name + " enviou "
+                    + (emoji == null ? "🎁" : emoji) + " "
+                    + (giftName == null ? "Presente" : giftName)
+                    + "  x 1");
+            giftBanner.setVisibility(android.view.View.VISIBLE);
+            bannerHandler.removeCallbacksAndMessages(null);
+        presenceLineHandler.removeCallbacksAndMessages(null);
+            bannerHandler.postDelayed(() ->
+                    giftBanner.setVisibility(android.view.View.GONE),
+                    4000L);
+        }
+        flyGift(emoji);
+    }
+
+    private void flyGift(String emoji) {
+        if (isFinishing() || flyingGifts >= 6) return;
+        try {
+            android.view.ViewGroup root =
+                    findViewById(android.R.id.content);
+            if (!(root instanceof android.widget.FrameLayout)) {
+                return;
+            }
+            float density = getResources().getDisplayMetrics()
+                    .density;
+            TextView fly = new TextView(this);
+            fly.setText(emoji == null || emoji.isEmpty()
+                    ? "🎁" : emoji);
+            fly.setTextSize(52f);
+            android.widget.FrameLayout.LayoutParams lp =
+                    new android.widget.FrameLayout.LayoutParams(
+                            android.widget.FrameLayout.LayoutParams
+                                    .WRAP_CONTENT,
+                            android.widget.FrameLayout.LayoutParams
+                                    .WRAP_CONTENT);
+            lp.gravity = android.view.Gravity.BOTTOM
+                    | android.view.Gravity.END;
+            lp.rightMargin = (int) ((24 + flyingGifts * 36)
+                    * density);
+            lp.bottomMargin = (int) (120 * density);
+            root.addView(fly, lp);
+            flyingGifts++;
+            fly.setAlpha(0f);
+            fly.animate().alpha(1f)
+                    .translationY(-420 * density)
+                    .rotation(flyingGifts % 2 == 0 ? 14f : -14f)
+                    .setDuration(2600L)
+                    .withEndAction(() -> {
+                        flyingGifts = Math.max(0, flyingGifts - 1);
+                        root.removeView(fly);
+                    })
+                    .start();
+        } catch (Exception ignored) { }
     }
 
     // Ouvintes da sala: meta/nome da sessao, chat e presentes.
@@ -459,6 +521,11 @@ public class LiveActivity extends Activity {
                                         "Live encerrada pelo dono.");
                             }
                         }
+                        Boolean comments = doc.getBoolean(
+                                "commentsEnabled");
+                        if (comments != null) {
+                            commentsCancelled = !comments;
+                        }
                         String name = doc.getString("name");
                         if (viewerMode && hostNameView != null
                                 && name != null && !name.isEmpty()) {
@@ -492,7 +559,7 @@ public class LiveActivity extends Activity {
                             if (name == null) name = "Alguém";
                             Long created = doc.getLong("createdAt");
                             if ("gift".equals(type)) {
-                                lines.append(name).append(" presenteou ")
+                                lines.append(name).append(" enviou ")
                                         .append(doc.getString("giftEmoji"))
                                         .append(" x 1\n");
                                 if (!liveEventsFirst
@@ -642,10 +709,10 @@ public class LiveActivity extends Activity {
 
     // Mochila de quem entrou na live: mostra os presentes que a
     // pessoa tem como enviar com o saldo dela (💎). Clicar num
-    // presente envia NA HORA para o dono da live, uma vez só:
-    // GiftShop.send é transação única (debita remetente, credita
-    // received do dono, registra giftEvents). Sem saldo, não
-    // envia. Trava giftSending impede toque duplo/duplicar.
+    // presente envia NA HORA para o dono da live, uma vez só,
+    // pelo servidor (sendLiveGift/sendBackpackGift: confere
+    // saldo, debita, credita o dono e avisa todos). Sem saldo,
+    // não envia. Trava giftSending impede toque duplo.
     private void openBackpack() {
         if (!viewerMode) {
             Toast.makeText(this, "A Mochila é para quem entra na live de outra pessoa presentear o dono da live.",
@@ -702,22 +769,16 @@ public class LiveActivity extends Activity {
                                 if (giftSending) return;
                                 giftSending = true;
                                 String[] item = owned.get(which);
-                                MarketBackpack.sendFromBackpack(item[0],
-                                        hostUid, hostUsername, item[1],
+                                MarketBackpack.sendFromBackpackToLive(
+                                        item[0], hostUid,
+                                        hostUsername, liveId, item[1],
                                         new MarketBackpack.Callback() {
                                     public void onSuccess(
                                             String message) {
                                         giftSending = false;
-                                        long cost = 0;
-                                        for (GiftShop.Gift g
-                                                : GiftShop.CATALOG) {
-                                            if (g.name.equals(item[4])) {
-                                                cost = g.price;
-                                                break;
-                                            }
-                                        }
-                                        publishLiveEvent("gift", "",
-                                                item[3], item[4], cost);
+                                        // Balao/animacao chegam pelo
+                                        // evento que o servidor
+                                        // publicou para todos.
                                         Toast.makeText(LiveActivity.this,
                                                 "Presente enviado 🎁",
                                                 Toast.LENGTH_LONG).show();
@@ -761,26 +822,26 @@ public class LiveActivity extends Activity {
                             return;
                         }
                         giftSending = true;
-                        String fromName = VideoStore.prefs(this)
-                                .getString("profile_name", "");
-                        long fromNumber = VideoStore.prefs(this)
-                                .getLong("profile_member_number", 0L);
-                        GiftShop.send(myUid, fromName, fromNumber,
-                                hostUid, hostUsername, gift, 1,
-                                new GiftShop.SendCallback() {
-                            public void onSent(long newBalance) {
+                        // Servidor confere saldo pelo preco do
+                        // catalogo dele, desconta de quem manda,
+                        // credita o dono e avisa todos na live
+                        // (balao + animacao). Nada de transacao
+                        // nem evento de presente pelo celular.
+                        MarketBackpack.sendLiveGift(gift, hostUid,
+                                liveId,
+                                new MarketBackpack.Callback() {
+                            @Override public void onSuccess(
+                                    String message) {
                                 giftSending = false;
-                                publishLiveEvent("gift", "",
-                                        gift.emoji, gift.name,
-                                        gift.price);
                                 Toast.makeText(LiveActivity.this,
-                                        "Presente enviado 🎁 Saldo: 💎 "
-                                                + newBalance,
+                                        message,
                                         Toast.LENGTH_LONG).show();
                             }
-                            @Override public void onError(String message) {
+                            @Override public void onError(
+                                    String message) {
                                 giftSending = false;
-                                Toast.makeText(LiveActivity.this, message,
+                                Toast.makeText(LiveActivity.this,
+                                        message,
                                         Toast.LENGTH_LONG).show();
                             }
                         });
@@ -833,6 +894,7 @@ public class LiveActivity extends Activity {
                 data.put("endedAt", System.currentTimeMillis());
             }
             data.put("desejoMeta", desejoMeta);
+            data.put("commentsEnabled", !commentsCancelled);
             if ("vip_pro".equals(VideoStore.prefs(this)
                     .getString("profile_vip_tier", ""))) {
                 data.put("distributionBoost", 2);
@@ -920,16 +982,30 @@ public class LiveActivity extends Activity {
         if (uid.isEmpty()) return;
         presenceActive = true;
         attachViewerCountListener();
-        if (viewerMode) {
+        if (viewerMode && !presenceBeatRunning) {
+            presenceBeatRunning = true;
             Runnable beat = new Runnable() {
                 @Override public void run() {
-                    if (!presenceActive) return;
+                    if (!presenceActive) {
+                        presenceBeatRunning = false;
+                        return;
+                    }
                     writeViewerPresence(true);
                     presenceHandler.postDelayed(this, 30_000L);
                 }
             };
             presenceHandler.post(beat);
         }
+    }
+
+    // Espectador saiu da tela (pausa): sai do contador na hora,
+    // sem esperar o sinal vencer. Voltou: entra de novo.
+    private void pausePresence() {
+        if (!viewerMode) return;
+        presenceActive = false;
+        presenceBeatRunning = false;
+        presenceHandler.removeCallbacksAndMessages(null);
+        writeViewerPresence(false);
     }
 
     private void attachViewerCountListener() {
@@ -944,18 +1020,62 @@ public class LiveActivity extends Activity {
                         if (snap == null) return;
                         long cutoff =
                                 System.currentTimeMillis() - 90_000L;
-                        int count = 0;
+                        java.util.Map<String, String> now =
+                                new java.util.HashMap<>();
                         for (com.google.firebase.firestore
                                 .QueryDocumentSnapshot doc : snap) {
                             Long seen = doc.getLong("lastSeenAt");
                             if (Boolean.TRUE.equals(
                                     doc.getBoolean("active"))
                                     && seen != null
-                                    && seen >= cutoff) count++;
+                                    && seen >= cutoff) {
+                                String who = doc.getString("name");
+                                if (who == null || who.isEmpty()) {
+                                    who = doc.getString("username");
+                                }
+                                now.put(doc.getId(), who == null
+                                        || who.isEmpty()
+                                        ? "Alguém" : who);
+                            }
                         }
-                        setViewerCount(count);
+                        setViewerCount(now.size());
+                        if (!presenceFirst) {
+                            for (java.util.Map.Entry<String,
+                                    String> e : now.entrySet()) {
+                                if (!knownViewers.containsKey(
+                                        e.getKey())) {
+                                    showPresenceLine(e.getValue()
+                                            + " entrou 👋 • "
+                                            + now.size()
+                                            + " assistindo");
+                                }
+                            }
+                            for (java.util.Map.Entry<String,
+                                    String> e
+                                    : knownViewers.entrySet()) {
+                                if (!now.containsKey(e.getKey())) {
+                                    showPresenceLine(e.getValue()
+                                            + " saiu • "
+                                            + now.size()
+                                            + " assistindo");
+                                }
+                            }
+                        }
+                        presenceFirst = false;
+                        knownViewers.clear();
+                        knownViewers.putAll(now);
                     });
         } catch (Exception ignored) { }
+    }
+
+    private void showPresenceLine(String text) {
+        if (presenceLine == null) return;
+        presenceLine.setText(text);
+        presenceLine.setVisibility(android.view.View.VISIBLE);
+        presenceLineHandler.removeCallbacksAndMessages(null);
+        presenceLineHandler.postDelayed(() ->
+                presenceLine.setVisibility(android.view.View.GONE),
+                3000L);
     }
 
     private void writeViewerPresence(boolean active) {
@@ -966,6 +1086,7 @@ public class LiveActivity extends Activity {
             data.put("uid", uid);
             data.put("username", VideoStore.prefs(this)
                     .getString("profile_username", ""));
+            data.put("name", myDisplayName());
             data.put("active", active);
             data.put("lastSeenAt", System.currentTimeMillis());
             com.google.firebase.firestore.FirebaseFirestore.getInstance()
@@ -976,6 +1097,7 @@ public class LiveActivity extends Activity {
 
     private void stopPresence() {
         presenceActive = false;
+        presenceBeatRunning = false;
         presenceHandler.removeCallbacksAndMessages(null);
         if (viewerMode) writeViewerPresence(false);
         if (presenceListener != null) presenceListener.remove();
@@ -1335,12 +1457,14 @@ public class LiveActivity extends Activity {
 
     private void cancelLiveComments() {
         commentsCancelled = true;
+        if (live || paused) publishLiveSession(true);
         Toast.makeText(this, "Comentários cancelados nesta live.",
                 Toast.LENGTH_LONG).show();
     }
 
     private void reactivateLiveComments() {
         commentsCancelled = false;
+        if (live || paused) publishLiveSession(true);
         Toast.makeText(this, "Comentários liberados de novo.",
                 Toast.LENGTH_LONG).show();
     }
@@ -1736,6 +1860,7 @@ public class LiveActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (viewerMode) {
+            pausePresence();
             stopViewerRtc(null);
         } else if (live && !paused) stopLive();
         else {
@@ -1746,7 +1871,11 @@ public class LiveActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // Voltou para a tela da live: reconecta o player.
-        if (viewerMode) maybeStartViewerRtc();
+        // Voltou para a tela da live: entra no contador de
+        // novo e reconecta o player.
+        if (viewerMode) {
+            startPresence();
+            maybeStartViewerRtc();
+        }
     }
 }

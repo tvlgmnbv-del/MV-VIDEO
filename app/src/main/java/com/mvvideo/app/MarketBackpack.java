@@ -75,10 +75,37 @@ final class MarketBackpack {
     static void sendFromBackpack(String itemId, String toUid,
                                  String toUsername, String giftLabel,
                                  Callback callback) {
+        sendFromBackpack(itemId, toUid, toUsername, giftLabel,
+                "", "", callback);
+    }
+
+    /**
+     * Presente da mochila dentro da live: o servidor consome o
+     * item, credita o dono e publica o aviso (balão/animação)
+     * para todos na mesma transação.
+     */
+    static void sendFromBackpackToLive(String itemId, String hostUid,
+                                       String hostUsername,
+                                       String liveId, String giftLabel,
+                                       Callback callback) {
+        sendFromBackpack(itemId, hostUid, hostUsername, giftLabel,
+                hostUid, liveId, callback);
+    }
+
+    private static void sendFromBackpack(String itemId, String toUid,
+                                         String toUsername,
+                                         String giftLabel,
+                                         String liveHostUid,
+                                         String liveId,
+                                         Callback callback) {
         Map<String, Object> data = new HashMap<>();
         data.put("itemId", itemId);
         data.put("toUid", toUid);
         data.put("toUsername", toUsername == null ? "" : toUsername);
+        if (liveHostUid != null && !liveHostUid.isEmpty()) {
+            data.put("liveHostUid", liveHostUid);
+            data.put("liveId", liveId == null ? "" : liveId);
+        }
         data.put("requestId", UUID.randomUUID().toString());
         functions().getHttpsCallable("sendBackpackGift").call(data)
                 .addOnSuccessListener(result -> callback.onSuccess(
@@ -129,6 +156,39 @@ final class MarketBackpack {
                 .addOnFailureListener(e -> callback.onError(message(e,
                         "Não consegui enviar da mochila agora. "
                                 + "Nada foi enviado. Tente de novo.")));
+    }
+
+
+    /**
+     * Presente na live pagando com diamantes: quem confere o
+     * saldo, desconta, credita o dono da live e avisa todo
+     * mundo é o servidor (sendLiveGift). O celular só manda
+     * qual presente e de quem é a live — preço nunca vai daqui.
+     */
+    static void sendLiveGift(GiftShop.Gift gift, String hostUid,
+                             String liveId, Callback callback) {
+        Map<String, Object> data = new HashMap<>();
+        data.put("giftName", gift.name);
+        data.put("hostUid", hostUid == null ? "" : hostUid);
+        data.put("liveId", liveId == null ? "" : liveId);
+        data.put("quantity", 1);
+        data.put("requestId", UUID.randomUUID().toString());
+        functions().getHttpsCallable("sendLiveGift").call(data)
+                .addOnSuccessListener(result -> {
+                    String remaining = "";
+                    Object balance = resultData(result).get("balance");
+                    if (balance instanceof Number) {
+                        remaining = " Saldo: 💎 "
+                                + ((Number) balance).longValue() + ".";
+                    }
+                    callback.onSuccess(gift.emoji + " " + gift.name
+                            + " enviado para o dono da live!"
+                            + remaining);
+                })
+                .addOnFailureListener(e -> callback.onError(message(e,
+                        "Não consegui enviar o presente agora. "
+                                + "Seu saldo não foi mexido. "
+                                + "Tente de novo.")));
     }
 
     /** Negociante: 10 diamantes = R$ 2,00 (R$ 0,20 por diamante; 500 = R$ 100,00). */
@@ -203,7 +263,9 @@ final class MarketBackpack {
                 return m;
             }
         }
-        if (m.contains("insuficiente") || m.contains("mínimo")
+        if (m.contains("insuficiente") || m.contains("live já encerrou")
+                || m.contains("live não está no ar")
+                || m.contains("mínimo")
                 || m.contains("chave Pix") || m.contains("mochila")
                 || m.contains("si mesmo")) {
             return m;
