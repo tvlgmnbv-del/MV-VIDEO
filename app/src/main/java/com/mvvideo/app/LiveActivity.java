@@ -76,13 +76,30 @@ public class LiveActivity extends Activity {
     private final Handler presenceHandler = new Handler();
     private boolean presenceActive;
     private ListenerRegistration liveBlockListener;
+    // 0.47.78 (Marco): interface da live da referencia — chat,
+    // presente na tela e Desejos (meta em diamantes).
+    private TextView hostNameView;
+    private TextView desejosView;
+    private android.widget.ProgressBar desejosBar;
+    private TextView chatView;
+    private TextView giftBanner;
+    private EditText chatInput;
+    private ListenerRegistration liveEventsListener;
+    private ListenerRegistration liveSessionListener;
+    private ListenerRegistration liveGiftsListener;
+    private long desejoMeta = 100;
+    private long desejoAtual;
+    private long liveStartedAt;
+    private boolean liveEventsFirst = true;
+    private final java.util.Set<String> seenGiftEvents =
+            new java.util.HashSet<>();
+    private final Handler bannerHandler = new Handler();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_live);
         preview = findViewById(R.id.live_preview);
-        installGiftButton();
         status = findViewById(R.id.live_status);
         viewers = findViewById(R.id.live_viewers);
         followersView = findViewById(R.id.live_followers);
@@ -123,14 +140,12 @@ public class LiveActivity extends Activity {
         attachLiveListeners();
         if (viewerMode) {
             hideMarcoPhoto();
-            toggle.setText("🎁 Abrir minha Mochila");
-            status.setVisibility(android.view.View.VISIBLE);
-            status.setText("Você entrou na live de @" + hostUsername
-                    + ". Toque em 🎁 Mochila para enviar um presente ao dono da live.");
+            toggle.setVisibility(android.view.View.GONE);
             startPresence();
         }
         findViewById(R.id.live_close).setOnClickListener(v -> finish());
         setupLiveControls();
+        setupLiveInterface();
         toggle.setOnClickListener(v -> {
             if (viewerMode) openBackpack();
             else if (live) stopLive();
@@ -150,27 +165,432 @@ public class LiveActivity extends Activity {
     }
 
 
-    // Botão 🎁 Mochila no lado superior, perto do contador de
-    // pessoas entrando (👤 + quadradinho no topo da tela).
-    private void installGiftButton() {
-        android.view.ViewGroup parent =
-                (android.view.ViewGroup) preview.getParent();
-        giftButton = new Button(this);
-        giftButton.setText("🎁 Mochila");
-        giftButton.setAllCaps(false);
-        giftButton.setTextColor(android.graphics.Color.WHITE);
-        giftButton.setTextSize(15);
-        giftButton.setBackgroundColor(android.graphics.Color.rgb(229, 57, 53));
-        float d = getResources().getDisplayMetrics().density;
-        android.widget.FrameLayout.LayoutParams params =
-                new android.widget.FrameLayout.LayoutParams(
-                        (int) (118 * d), (int) (48 * d),
-                        android.view.Gravity.TOP | android.view.Gravity.END);
-        params.topMargin = (int) (118 * d);
-        params.rightMargin = (int) (14 * d);
-        giftButton.setLayoutParams(params);
-        giftButton.setOnClickListener(v -> openBackpack());
-        parent.addView(giftButton);
+    private String roomHostUid() {
+        return viewerMode ? hostUid : AccountSync.currentUid();
+    }
+
+    private String myDisplayName() {
+        String name = VideoStore.prefs(this)
+                .getString("profile_name", "");
+        if (name == null || name.trim().isEmpty()) {
+            name = VideoStore.prefs(this)
+                    .getString("profile_username", "");
+        }
+        return name == null || name.trim().isEmpty()
+                ? "Alguém" : name.trim();
+    }
+
+    // Barra de baixo e topo limpos (referencia do Marco):
+    // digitar mensagem, 💎 saldo, 📞 chamada, ⋯ comprar presente
+    // (Loja) e 🎁 presentinho = Mochila para enviar.
+    private void setupLiveInterface() {
+        hostNameView = findViewById(R.id.live_host_name);
+        desejosView = findViewById(R.id.live_desejos);
+        desejosBar = findViewById(R.id.live_desejos_bar);
+        chatView = findViewById(R.id.live_chat);
+        giftBanner = findViewById(R.id.live_gift_banner);
+        chatInput = findViewById(R.id.live_chat_input);
+        if (hostNameView != null) {
+            hostNameView.setText("👤 " + (viewerMode
+                    ? (hostUsername.isEmpty() ? "Live" : hostUsername)
+                    : myDisplayName()));
+        }
+        android.view.View follow = findViewById(R.id.live_follow);
+        if (follow != null) {
+            follow.setVisibility(viewerMode
+                    ? android.view.View.VISIBLE
+                    : android.view.View.GONE);
+            follow.setOnClickListener(v -> {
+                if (hostUid.isEmpty()) return;
+                RealFollows.setFollowing(hostUid, true,
+                        new RealFollows.Callback() {
+                    @Override public void onSuccess(boolean following) {
+                        follow.setVisibility(android.view.View.GONE);
+                        Toast.makeText(LiveActivity.this,
+                                "Você está seguindo @"
+                                        + hostUsername + ".",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                    @Override public void onError(String message) {
+                        Toast.makeText(LiveActivity.this, message,
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+        }
+        android.view.View controls = findViewById(R.id.live_controls);
+        if (controls != null) {
+            controls.setVisibility(viewerMode
+                    ? android.view.View.GONE
+                    : android.view.View.VISIBLE);
+        }
+        findViewById(R.id.live_gift_box)
+                .setOnClickListener(v -> openBackpack());
+        findViewById(R.id.live_more)
+                .setOnClickListener(v -> openGiftShop());
+        findViewById(R.id.live_diamond).setOnClickListener(v ->
+                DiamondStore.fetchBalance(
+                        new DiamondStore.WalletCallback() {
+                    @Override public void onResult(long balance,
+                                                   long received) {
+                        Toast.makeText(LiveActivity.this,
+                                "Seus diamantes: 💎 " + balance
+                                        + " (recebidos: 💎 "
+                                        + received + ")",
+                                Toast.LENGTH_LONG).show();
+                    }
+                    @Override public void onError(String message) {
+                        Toast.makeText(LiveActivity.this, message,
+                                Toast.LENGTH_LONG).show();
+                    }
+                }));
+        findViewById(R.id.live_call).setOnClickListener(v -> {
+            if (viewerMode) {
+                publishLiveEvent("call", "quer falar na live 🎤",
+                        "", "", 0);
+                Toast.makeText(this,
+                        "Pedido para falar enviado ao dono da live.",
+                        Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this,
+                        "Microfone da live: fale normalmente; "
+                                + "pausar a live fecha câmera e som.",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+        if (chatInput != null) {
+            chatInput.setOnEditorActionListener((v, actionId, event) -> {
+                sendChatMessage();
+                return true;
+            });
+        }
+        android.view.View desejosBox =
+                findViewById(R.id.live_desejos_box);
+        if (desejosBox != null) {
+            desejosBox.setOnClickListener(v -> {
+                if (viewerMode) {
+                    Toast.makeText(this,
+                            "Desejos: meta de 💎 " + desejoMeta
+                                    + " do dono da live.",
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    askDesejoMeta();
+                }
+            });
+        }
+        updateDesejos();
+        attachLiveRoomListeners();
+    }
+
+    // Dono define a meta dos Desejos em diamantes.
+    private void askDesejoMeta() {
+        EditText input = new EditText(this);
+        input.setHint("Meta em diamantes — ex.: 100");
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(desejoMeta));
+        new AlertDialog.Builder(this)
+                .setTitle("💎 Desejos — meta da live")
+                .setMessage("Quantos diamantes você quer juntar "
+                        + "nesta live? Conforme os presentes "
+                        + "chegam, a barra enche até bater a meta.")
+                .setView(input)
+                .setPositiveButton("Salvar meta", (d, w) -> {
+                    try {
+                        long meta = Long.parseLong(
+                                input.getText().toString().trim());
+                        if (meta < 1) throw new NumberFormatException();
+                        desejoMeta = meta;
+                        updateDesejos();
+                        publishLiveSession(live);
+                        Toast.makeText(this,
+                                "Meta dos Desejos: 💎 " + meta,
+                                Toast.LENGTH_SHORT).show();
+                    } catch (Exception e) {
+                        Toast.makeText(this,
+                                "Escreva um número de diamantes, "
+                                        + "ex.: 100.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void updateDesejos() {
+        if (desejosView != null) {
+            desejosView.setText(desejoAtual >= desejoMeta
+                    ? "Desejos\n🎉 Meta batida! "
+                            + desejoAtual + "/" + desejoMeta + " 💎"
+                    : "Desejos\n" + desejoAtual + "/"
+                            + desejoMeta + " 💎");
+        }
+        if (desejosBar != null) {
+            desejosBar.setMax(100);
+            desejosBar.setProgress(desejoMeta <= 0 ? 0
+                    : (int) Math.min(100,
+                            desejoAtual * 100 / desejoMeta));
+        }
+    }
+
+    private void sendChatMessage() {
+        if (chatInput == null) return;
+        String text = chatInput.getText().toString().trim();
+        if (text.isEmpty()) return;
+        if (ModerationStore.containsProhibitedText(text)) {
+            Toast.makeText(this,
+                    "Mensagem com termo proibido não foi enviada.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        chatInput.setText("");
+        publishLiveEvent("chat", text, "", "", 0);
+    }
+
+    // Evento da sala da live (chat/presente/chamada) em
+    // liveSessions/{dono}/events: todos na live veem na hora.
+    private void publishLiveEvent(String type, String text,
+                                  String giftEmoji, String giftName,
+                                  long cost) {
+        String host = roomHostUid();
+        String uid = AccountSync.currentUid();
+        if (host.isEmpty() || uid.isEmpty()) {
+            Toast.makeText(this, "Entre na sua conta para participar da live.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Map<String, Object> data = new HashMap<>();
+        data.put("uid", uid);
+        data.put("name", myDisplayName());
+        data.put("type", type);
+        data.put("text", text == null ? "" : text);
+        data.put("giftEmoji", giftEmoji == null ? "" : giftEmoji);
+        data.put("giftName", giftName == null ? "" : giftName);
+        data.put("cost", cost);
+        data.put("createdAt", System.currentTimeMillis());
+        com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                .collection("liveSessions").document(host)
+                .collection("events").add(data)
+                .addOnSuccessListener(ref -> {
+                    if ("gift".equals(type)) {
+                        seenGiftEvents.add(ref.getId());
+                        showGiftBanner(myDisplayName(), giftEmoji,
+                                giftName);
+                    }
+                })
+                .addOnFailureListener(e -> Toast.makeText(this,
+                        "Não consegui enviar agora. Verifique a internet.",
+                        Toast.LENGTH_SHORT).show());
+    }
+
+    private void showGiftBanner(String name, String emoji,
+                                String giftName) {
+        if (giftBanner == null) return;
+        giftBanner.setText(name + "\npresenteou "
+                + emoji + " " + giftName + "  x 1");
+        giftBanner.setVisibility(android.view.View.VISIBLE);
+        bannerHandler.removeCallbacksAndMessages(null);
+        bannerHandler.postDelayed(() ->
+                giftBanner.setVisibility(android.view.View.GONE),
+                4000L);
+    }
+
+    // Ouvintes da sala: meta/nome da sessao, chat e presentes.
+    // Limite de 30 eventos; tela mostra as ultimas linhas.
+    private void attachLiveRoomListeners() {
+        String host = roomHostUid();
+        if (host.isEmpty()
+                || AccountSync.currentUid().isEmpty()) return;
+        com.google.firebase.firestore.FirebaseFirestore db =
+                com.google.firebase.firestore.FirebaseFirestore
+                        .getInstance();
+        if (liveSessionListener == null) {
+            liveSessionListener = db.collection("liveSessions")
+                    .document(host)
+                    .addSnapshotListener((doc, error) -> {
+                        if (doc == null || !doc.exists()) return;
+                        Long meta = doc.getLong("desejoMeta");
+                        if (meta != null && meta > 0) {
+                            desejoMeta = meta;
+                        }
+                        Long started = doc.getLong("startedAt");
+                        if (started != null) liveStartedAt = started;
+                        String name = doc.getString("name");
+                        if (viewerMode && hostNameView != null
+                                && name != null && !name.isEmpty()) {
+                            hostNameView.setText("👤 " + name);
+                        }
+                        updateDesejos();
+                    });
+        }
+        if (liveEventsListener == null) {
+            liveEventsListener = db.collection("liveSessions")
+                    .document(host).collection("events")
+                    .orderBy("createdAt",
+                            com.google.firebase.firestore.Query
+                                    .Direction.DESCENDING)
+                    .limit(30)
+                    .addSnapshotListener((snap, error) -> {
+                        if (snap == null) return;
+                        java.util.List<com.google.firebase.firestore
+                                .QueryDocumentSnapshot> docs =
+                                new java.util.ArrayList<>();
+                        for (com.google.firebase.firestore
+                                .QueryDocumentSnapshot doc : snap) {
+                            docs.add(doc);
+                        }
+                        Collections.reverse(docs);
+                        StringBuilder lines = new StringBuilder();
+                        for (com.google.firebase.firestore
+                                .QueryDocumentSnapshot doc : docs) {
+                            String type = doc.getString("type");
+                            String name = doc.getString("name");
+                            if (name == null) name = "Alguém";
+                            Long created = doc.getLong("createdAt");
+                            if ("gift".equals(type)) {
+                                lines.append(name).append(" presenteou ")
+                                        .append(doc.getString("giftEmoji"))
+                                        .append(" x 1\n");
+                                if (!liveEventsFirst
+                                        && !seenGiftEvents.contains(
+                                                doc.getId())) {
+                                    seenGiftEvents.add(doc.getId());
+                                    showGiftBanner(name,
+                                            doc.getString("giftEmoji"),
+                                            doc.getString("giftName"));
+                                }
+                            } else if ("call".equals(type)) {
+                                lines.append(name)
+                                        .append(" quer falar 🎤\n");
+                            } else {
+                                lines.append(name).append(": ")
+                                        .append(doc.getString("text"))
+                                        .append("\n");
+                            }
+                        }
+                        liveEventsFirst = false;
+                        if (chatView != null) {
+                            String all = lines.toString().trim();
+                            String[] parts = all.isEmpty()
+                                    ? new String[0] : all.split("\n");
+                            StringBuilder last = new StringBuilder();
+                            for (int i = Math.max(0, parts.length - 6);
+                                 i < parts.length; i++) {
+                                if (last.length() > 0) last.append("\n");
+                                last.append(parts[i]);
+                            }
+                            chatView.setText(last.toString());
+                        }
+                    });
+        }
+        if (liveGiftsListener == null) {
+            liveGiftsListener = db.collection("liveSessions")
+                    .document(host).collection("events")
+                    .whereEqualTo("type", "gift")
+                    .orderBy("createdAt",
+                            com.google.firebase.firestore.Query
+                                    .Direction.DESCENDING)
+                    .limit(100)
+                    .addSnapshotListener((snap, error) -> {
+                        if (snap == null) return;
+                        long gifts = 0;
+                        for (com.google.firebase.firestore
+                                .QueryDocumentSnapshot doc : snap) {
+                            Long cost = doc.getLong("cost");
+                            Long created = doc.getLong("createdAt");
+                            if (cost != null && (liveStartedAt == 0
+                                    || created == null
+                                    || created >= liveStartedAt)) {
+                                gifts += cost;
+                            }
+                        }
+                        desejoAtual = gifts;
+                        updateDesejos();
+                    });
+        }
+    }
+
+    // Tres pontinhos: Loja de comprar presente (vai para a
+    // Mochila; enviar e pelo presentinho do canto).
+    private void openGiftShop() {
+        if (AccountSync.currentUid().isEmpty()) {
+            Toast.makeText(this, "Entre na sua conta para comprar presente.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        DiamondStore.fetchBalance(new DiamondStore.WalletCallback() {
+            @Override public void onResult(long balance, long received) {
+                String[] labels = new String[GiftShop.CATALOG.length];
+                for (int i = 0; i < GiftShop.CATALOG.length; i++) {
+                    GiftShop.Gift g = GiftShop.CATALOG[i];
+                    labels[i] = g.emoji + " " + g.name + " — 💎 "
+                            + g.price + (balance >= g.price
+                                    ? "" : " (sem saldo)");
+                }
+                new AlertDialog.Builder(LiveActivity.this)
+                        .setTitle("🛒 Comprar presente — saldo 💎 "
+                                + balance)
+                        .setItems(labels, (dialog, which) -> {
+                            GiftShop.Gift gift =
+                                    GiftShop.CATALOG[which];
+                            if (balance < gift.price) {
+                                Toast.makeText(LiveActivity.this,
+                                        "Sem saldo: " + gift.name
+                                                + " custa 💎 "
+                                                + gift.price
+                                                + " e você tem 💎 "
+                                                + balance + ".",
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            new AlertDialog.Builder(LiveActivity.this)
+                                    .setTitle("Comprar " + gift.emoji
+                                            + " " + gift.name + "?")
+                                    .setMessage("Custa 💎 " + gift.price
+                                            + ". Seu saldo: 💎 "
+                                            + balance
+                                            + ". Vai restar: 💎 "
+                                            + (balance - gift.price)
+                                            + ". O presente vai para "
+                                            + "sua Mochila 🎁.")
+                                    .setPositiveButton("Comprar",
+                                            (d, w) -> MarketBackpack.buy(
+                                                    gift, 1,
+                                                    new MarketBackpack
+                                                            .Callback() {
+                                                @Override public void
+                                                        onSuccess(
+                                                                String m) {
+                                                    Toast.makeText(
+                                                            LiveActivity
+                                                                    .this,
+                                                            m,
+                                                            Toast
+                                                                    .LENGTH_LONG)
+                                                            .show();
+                                                }
+                                                @Override public void
+                                                        onError(
+                                                                String m) {
+                                                    Toast.makeText(
+                                                            LiveActivity
+                                                                    .this,
+                                                            m,
+                                                            Toast
+                                                                    .LENGTH_LONG)
+                                                            .show();
+                                                }
+                                            }))
+                                    .setNegativeButton("Cancelar", null)
+                                    .show();
+                        })
+                        .setNegativeButton("Fechar", null)
+                        .show();
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(LiveActivity.this, message,
+                        Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     // Mochila de quem entrou na live: mostra os presentes que a
@@ -205,7 +625,13 @@ public class LiveActivity extends Activity {
                         owned.add(new String[]{doc.getId(),
                                 doc.getString("giftEmoji") + " "
                                         + doc.getString("giftName"),
-                                String.valueOf(qty)});
+                                String.valueOf(qty),
+                                doc.getString("giftEmoji") == null
+                                        ? "🎁"
+                                        : doc.getString("giftEmoji"),
+                                doc.getString("giftName") == null
+                                        ? "Presente"
+                                        : doc.getString("giftName")});
                     }
                     if (owned.isEmpty()) {
                         openMarketBackpack(myUid);
@@ -232,12 +658,19 @@ public class LiveActivity extends Activity {
                                 MarketBackpack.sendFromBackpack(item[0],
                                         hostUid, hostUsername, item[1],
                                         new MarketBackpack.Callback() {
-                                    @Override public void onSuccess(
+                                    public void onSuccess(
                                             String message) {
                                         giftSending = false;
-                                        status.setVisibility(
-                                                android.view.View.VISIBLE);
-                                        status.setText(message);
+                                        long cost = 0;
+                                        for (GiftShop.Gift g
+                                                : GiftShop.CATALOG) {
+                                            if (g.name.equals(item[4])) {
+                                                cost = g.price;
+                                                break;
+                                            }
+                                        }
+                                        publishLiveEvent("gift", "",
+                                                item[3], item[4], cost);
                                         Toast.makeText(LiveActivity.this,
                                                 "Presente enviado 🎁",
                                                 Toast.LENGTH_LONG).show();
@@ -287,14 +720,15 @@ public class LiveActivity extends Activity {
                         GiftShop.send(myUid, fromName, fromNumber,
                                 hostUid, hostUsername, gift, 1,
                                 new GiftShop.SendCallback() {
-                            @Override public void onSent(long newBalance) {
+                            public void onSent(long newBalance) {
                                 giftSending = false;
-                                status.setVisibility(android.view.View.VISIBLE);
-                                status.setText("🎉 Você enviou " + gift.emoji + " "
-                                        + gift.name + " para o dono da live! "
-                                        + "Saldo agora: 💎 " + newBalance);
+                                publishLiveEvent("gift", "",
+                                        gift.emoji, gift.name,
+                                        gift.price);
                                 Toast.makeText(LiveActivity.this,
-                                        "Presente enviado 🎁", Toast.LENGTH_LONG).show();
+                                        "Presente enviado 🎁 Saldo: 💎 "
+                                                + newBalance,
+                                        Toast.LENGTH_LONG).show();
                             }
                             @Override public void onError(String message) {
                                 giftSending = false;
@@ -328,10 +762,16 @@ public class LiveActivity extends Activity {
             data.put("name", VideoStore.prefs(this)
                     .getString("profile_name", ""));
             data.put("active", active);
-            data.put("startedAt", System.currentTimeMillis());
+            if (active) {
+                liveStartedAt = System.currentTimeMillis();
+                data.put("startedAt", liveStartedAt);
+            }
+            data.put("desejoMeta", desejoMeta);
             data.put("updatedAt", System.currentTimeMillis());
             com.google.firebase.firestore.FirebaseFirestore.getInstance()
-                    .collection("liveSessions").document(uid).set(data);
+                    .collection("liveSessions").document(uid)
+                    .set(data, com.google.firebase.firestore
+                            .SetOptions.merge());
         } catch (Exception ignored) { }
     }
 
@@ -339,6 +779,7 @@ public class LiveActivity extends Activity {
         String uid = AccountSync.currentUid();
         if (uid.isEmpty()) return;
         presenceActive = true;
+        attachViewerCountListener();
         if (viewerMode) {
             Runnable beat = new Runnable() {
                 @Override public void run() {
@@ -348,27 +789,33 @@ public class LiveActivity extends Activity {
                 }
             };
             presenceHandler.post(beat);
-        } else {
-            // Dono: ouve quem entrou/saiu e atualiza o contador.
-            try {
-                presenceListener = com.google.firebase.firestore
-                        .FirebaseFirestore.getInstance()
-                        .collection("liveSessions").document(uid)
-                        .collection("viewers")
-                        .addSnapshotListener((snap, error) -> {
-                            if (snap == null) return;
-                            long cutoff = System.currentTimeMillis() - 90_000L;
-                            int count = 0;
-                            for (com.google.firebase.firestore
-                                    .QueryDocumentSnapshot doc : snap) {
-                                Long seen = doc.getLong("lastSeenAt");
-                                if (Boolean.TRUE.equals(doc.getBoolean("active"))
-                                        && seen != null && seen >= cutoff) count++;
-                            }
-                            setViewerCount(count);
-                        });
-            } catch (Exception ignored) { }
         }
+    }
+
+    private void attachViewerCountListener() {
+        String host = roomHostUid();
+        if (host.isEmpty() || presenceListener != null) return;
+        try {
+            presenceListener = com.google.firebase.firestore
+                    .FirebaseFirestore.getInstance()
+                    .collection("liveSessions").document(host)
+                    .collection("viewers")
+                    .addSnapshotListener((snap, error) -> {
+                        if (snap == null) return;
+                        long cutoff =
+                                System.currentTimeMillis() - 90_000L;
+                        int count = 0;
+                        for (com.google.firebase.firestore
+                                .QueryDocumentSnapshot doc : snap) {
+                            Long seen = doc.getLong("lastSeenAt");
+                            if (Boolean.TRUE.equals(
+                                    doc.getBoolean("active"))
+                                    && seen != null
+                                    && seen >= cutoff) count++;
+                        }
+                        setViewerCount(count);
+                    });
+        } catch (Exception ignored) { }
     }
 
     private void writeViewerPresence(boolean active) {
@@ -510,7 +957,7 @@ public class LiveActivity extends Activity {
     private void setViewerCount(int total) {
         viewerTotal = Math.max(0, total);
         if (viewerCount != null) {
-            viewerCount.setText(String.valueOf(viewerTotal));
+            viewerCount.setText("○ ○ ○  " + viewerTotal);
         }
         if (viewers != null) {
             viewers.setText(viewerTotal + " assistindo");
@@ -799,11 +1246,9 @@ public class LiveActivity extends Activity {
                             attachLiveListeners();
         if (viewerMode) {
             hideMarcoPhoto();
-            toggle.setText("🎁 Abrir minha Mochila");
-            status.setVisibility(android.view.View.VISIBLE);
-            status.setText("Você entrou na live de @" + hostUsername
-                    + ". Toque em 🎁 Mochila para enviar um presente ao dono da live.");
+            toggle.setVisibility(android.view.View.GONE);
             startPresence();
+            attachLiveRoomListeners();
         }
                         }
                         @Override public void onError(String m) { }
@@ -1027,9 +1472,10 @@ public class LiveActivity extends Activity {
                                     paused = false;
                                     toggle.setText("Encerrar live");
                                     updateLiveControls();
-                                    status.setText("Você está em live. Mantenha a roupa: expor o corpo de forma inadequada encerra a live e gera advertência. O contador no topo mostra quem entrou; transmissão de vídeo para outros aparelhos ainda depende do servidor de live.");
+                                    status.setVisibility(android.view.View.GONE);
                                     publishLiveSession(true);
                                     startPresence();
+                                    attachLiveRoomListeners();
                                     VideoStore.addNotification(LiveActivity.this, "Você fez uma live local de teste no Via Láxia.");
                                 });
                             } catch (Exception e) {
@@ -1097,6 +1543,10 @@ public class LiveActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (liveBlockListener != null) liveBlockListener.remove();
+        if (liveEventsListener != null) liveEventsListener.remove();
+        if (liveSessionListener != null) liveSessionListener.remove();
+        if (liveGiftsListener != null) liveGiftsListener.remove();
+        bannerHandler.removeCallbacksAndMessages(null);
         stopPresence();
         publishLiveSession(false);
         liveBlockListener = null;

@@ -901,6 +901,22 @@ public class MainActivity extends Activity {
             View tab = findViewById(tabId);
             if (tab != null) tab.setVisibility(View.GONE);
         }
+        // 0.47.78 (Marco, foto da nova interface): em cima só a
+        // lupa de pesquisa, no canto direito sobre o vídeo, sem
+        // faixa atrás. As funções das abas continuam no código e
+        // nos outros lugares (perfil, +, menu); some só a barra.
+        View searchTab = findViewById(R.id.tab_search);
+        if (searchTab != null) {
+            searchTab.setContentDescription("Pesquisar");
+            if (searchTab.getParent() instanceof LinearLayout) {
+                LinearLayout tabsRow = (LinearLayout) searchTab.getParent();
+                tabsRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                ViewGroup.LayoutParams rowParams = tabsRow.getLayoutParams();
+                rowParams.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                tabsRow.setLayoutParams(rowParams);
+            }
+        }
+        if (topTabs != null) topTabs.setBackgroundColor(Color.TRANSPARENT);
         handleProfileIntent(getIntent());
         handleEmailLinkIntent(getIntent());
         watchConnectivity();
@@ -6160,20 +6176,12 @@ public class MainActivity extends Activity {
         actionsParams.bottomMargin = dp(12);
         page.addView(actions, actionsParams);
 
-        TextView accessSquare = text("Acesso Privado", "#FFFFFF", 11, true);
-        accessSquare.setGravity(Gravity.CENTER);
-        accessSquare.setContentDescription("Acesso Privado");
-        accessSquare.setPadding(dp(2), dp(2), dp(2), dp(2));
-        GradientDrawable accessBg = new GradientDrawable();
-        accessBg.setColor(Color.rgb(211, 0, 0));
-        accessBg.setCornerRadius(dp(7));
-        accessSquare.setBackground(accessBg);
-        LinearLayout.LayoutParams accessParams = new LinearLayout.LayoutParams(dp(82), dp(44));
-        accessParams.bottomMargin = dp(8);
-        accessSquare.setLayoutParams(accessParams);
-        accessSquare.setOnClickListener(v -> startActivity(
-                new Intent(this, AcessoPrivadoActivity.class)));
-        actions.addView(accessSquare);
+        // 0.47.78 (Marco, foto da nova interface): coluna da
+        // direita igual à foto — bolinha com foto e Seguir,
+        // coração, balão de comentários, setinha de encaminhar,
+        // setinha de baixar/salvar e, no lugar do disco preto,
+        // o suporte ao cliente. O quadradinho vermelho de Acesso
+        // Privado saiu daqui; a entrada fica no menu do perfil.
         actions.addView(ownerAvatar(video));
         if (!video.own) {
             boolean realOwner = video.remote && video.ownerId != null
@@ -6308,19 +6316,19 @@ public class MainActivity extends Activity {
                 : video.baseComments + VideoStore.comments(this, video.id).size();
         actions.addView(commentDotsButton(video, commentCount));
         actions.addView(actionButton("➦", !video.own && video.forbidShare ? "Sem encaminhar" : formatCount(VideoStore.shareCount(this, video)), "#FFFFFF", v -> shareVideo(video)));
-        actions.addView(actionButton("⬇", video.own || video.allowDownload || video.allowVideoOnlyDownload ? "Baixar" : "Sem baixar", "#FFFFFF", v -> downloadVideo(video)));
-        actions.addView(audioDiscButton(video));
-        boolean saved = VideoStore.isSaved(this, video.id);
-        actions.addView(actionButton(saved ? "🔖" : "♡", saved ? "Salvo" : "Salvar", saved ? "#35A05E" : "#F5E9DC", v -> {
-            boolean next = VideoStore.toggleSaved(this, video.id);
-            if (video.remote || (video.own && "synced".equals(video.syncState))) {
-                CloudSync.setSaved(video.id, next);
+        // Setinha para baixo: baixar e salvar no perfil de uma
+        // vez (sem botão separado de Salvar na coluna).
+        actions.addView(actionButton("⬇", video.own || video.allowDownload || video.allowVideoOnlyDownload ? "Baixar" : "Sem baixar", "#FFFFFF", v -> {
+            if (!VideoStore.isSaved(this, video.id)) {
+                VideoStore.toggleSaved(this, video.id);
+                if (video.remote || (video.own && "synced".equals(video.syncState))) {
+                    CloudSync.setSaved(video.id, true);
+                }
             }
-            Toast.makeText(this, next ? "Vídeo salvo no seu perfil." : "Vídeo removido dos salvos.", Toast.LENGTH_SHORT).show();
-            updateActionButton(v, next ? "🔖" : "♡",
-                    next ? "Salvo" : "Salvar",
-                    next ? "#35A05E" : "#F5E9DC");
+            downloadVideo(video);
         }));
+        // No lugar do disco preto: suporte ao cliente (apoio).
+        actions.addView(audioDiscButton(video));
 
         if (profileFeedMode) {
             TextView backArrow = text("←", "#FFFFFF", 34, true);
@@ -6968,16 +6976,11 @@ public class MainActivity extends Activity {
         box.setGravity(Gravity.CENTER);
         box.setPadding(dp(4), dp(5), dp(4), dp(5));
         TextView dots = new TextView(this);
-        dots.setText("⋯");
-        dots.setTextSize(28);
-        dots.setTypeface(null, android.graphics.Typeface.BOLD);
-        dots.setTextColor(Color.WHITE);
+        // Balãozinho de comentários da foto da nova interface.
+        dots.setText("💬");
+        dots.setTextSize(34);
         dots.setGravity(Gravity.CENTER);
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(Color.argb(200, 20, 20, 30));
-        circle.setStroke(dp(2), Color.WHITE);
-        dots.setBackground(circle);
+        dots.setShadowLayer(7, 0, 1, Color.BLACK);
         dots.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
         box.addView(dots);
         TextView label = text(!video.own && video.forbidComments ? "Sem comentar" : formatCount(commentCount), "#FFFFFF", 13, true);
@@ -15895,6 +15898,7 @@ public class MainActivity extends Activity {
         addMenuRow("$", "Ganhar dinheiro", "", v -> show("earn_money"));
         addMenuRow("⚡", "Central do criador", "", v -> { creatorReturn = "profile_menu"; show("creator"); });
         addMenuRow("🛍", "Shopping", "", v -> show("mv_shop"));
+        addMenuRow("🔴", "Acesso Privado", "", v -> show("access_board"));
         addMenuRow("💳", "Crédito shopping", "", v -> show("mv_credit"));
         addMenuRow("☝", "Solicitar novas publicações", "", v -> show("request_publications"));
         addMenuRow("⚙", "Configurações", "", v -> show("settings"));
