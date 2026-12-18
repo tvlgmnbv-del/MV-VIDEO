@@ -12592,6 +12592,13 @@ public class MainActivity extends Activity {
         balanceCard.addView(text("Saldo guardado na sua conta (Firebase). "
                 + "Diamante só entra depois do pagamento Pix confirmado.",
                 "#666666", 15, false));
+        // 0.47.77 (Marco): embaixo do saldo, sacar valores de
+        // diamantes (500 = R$ 190,00), com validação no apoio.
+        Button withdrawUnderBalance = button(
+                "Sacar valores de diamantes", true);
+        withdrawUnderBalance.setOnClickListener(v ->
+                showWithdrawDialog(myUid));
+        balanceCard.addView(withdrawUnderBalance);
         content.addView(balanceCard);
         diamondWalletListener = DiamondStore.listenBalance(myUid,
                 (balance, received) -> {
@@ -12615,12 +12622,11 @@ public class MainActivity extends Activity {
         openShop.setOnClickListener(v -> showGiftShop(myUid, "presente"));
         content.addView(openShop);
 
-        creatorCard("🏦 Sacar diamantes recebidos (a cada 15 dias)",
-                "Quem recebe recompila os diamantes e saca a cada 15 dias via "
-                + "Pix informado. O saque real é a próxima etapa: precisa de "
-                + "provedor de pagamento e dos dados de quem saca (nome, CPF, "
-                + "data de nascimento e Pix). Nesta versão nenhum pagamento "
-                + "real é feito.");
+        creatorCard("🏦 Sacar valores de diamantes",
+                "Saque dos diamantes recebidos: 500 diamantes = "
+                + "R$ 190,00. Ao pedir, o aviso chega no apoio e o "
+                + "Marco valida antes de pagar via Pix. Nenhum "
+                + "pagamento é feito automaticamente.");
         SharedPreferences prefs = VideoStore.prefs(this);
         EditText pix = input("Sua chave Pix para saque (privada)",
                 prefs.getString("creator_pix_key", ""));
@@ -12632,24 +12638,33 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
         });
         content.addView(savePix);
-        Button withdraw = button("Pedir saque (próxima etapa, a cada 15 dias)", true);
+        EditText withdrawAmount = input(
+                "Quantos diamantes sacar? (ex.: 500)", "500");
+        withdrawAmount.setInputType(
+                android.text.InputType.TYPE_CLASS_NUMBER);
+        content.addView(withdrawAmount);
+        Button withdraw = button("Sacar valores de diamantes", true);
         withdraw.setOnClickListener(v -> {
+            int diamonds;
+            try {
+                diamonds = Integer.parseInt(clean(withdrawAmount, "0"));
+            } catch (NumberFormatException e) {
+                diamonds = 0;
+            }
             if (clean(pix, "").isEmpty()) {
                 Toast.makeText(this, "Informe sua chave Pix primeiro.",
                         Toast.LENGTH_SHORT).show();
                 return;
             }
+            if (diamonds < 10) {
+                Toast.makeText(this,
+                        "Saque mínimo de 10 diamantes.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
             prefs.edit().putString("creator_pix_key", clean(pix, ""))
-                    .putLong("creator_withdraw_requested_at",
-                            System.currentTimeMillis()).apply();
-            new AlertDialog.Builder(this)
-                    .setTitle("Saque — próxima etapa")
-                    .setMessage("Pedido registrado neste aparelho. O saque real "
-                            + "a cada 15 dias via Pix só começa com o provedor "
-                            + "de pagamento ligado, regras, imposto, antifraude "
-                            + "e decisão do dono. Nenhum pagamento real foi feito.")
-                    .setPositiveButton("Entendi", null)
-                    .show();
+                    .apply();
+            confirmWithdraw(myUid, diamonds, clean(pix, ""));
         });
         content.addView(withdraw);
     }
@@ -12660,6 +12675,74 @@ public class MainActivity extends Activity {
     // abas Presente/Fãs/Mochila/Acessórios/Vip, grade com nome e
     // preço em diamantes, saldo embaixo, enviar debitando da
     // carteira e creditando quem recebe, aviso animado do presente.
+    // 0.47.77 — Saque pelo botão embaixo do saldo.
+    private void showWithdrawDialog(final String myUid) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(8), dp(18), 0);
+        final EditText amount = input(
+                "Quantos diamantes sacar? (ex.: 500)", "500");
+        amount.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        form.addView(amount);
+        final EditText pix = input("Sua chave Pix para saque",
+                prefs.getString("creator_pix_key", ""));
+        form.addView(pix);
+        form.addView(text("500 diamantes = R$ 190,00. O pedido vai "
+                + "para o apoio e o Marco valida antes de pagar.",
+                "#555555", 15, false));
+        new AlertDialog.Builder(this)
+                .setTitle("Sacar valores de diamantes")
+                .setView(form)
+                .setPositiveButton("Pedir saque", (d, w) -> {
+                    int diamonds;
+                    try {
+                        diamonds = Integer.parseInt(clean(amount, "0"));
+                    } catch (NumberFormatException e) {
+                        diamonds = 0;
+                    }
+                    if (clean(pix, "").isEmpty() || diamonds < 10) {
+                        Toast.makeText(this,
+                                "Informe a chave Pix e pelo menos "
+                                        + "10 diamantes.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    prefs.edit().putString("creator_pix_key",
+                            clean(pix, "")).apply();
+                    confirmWithdraw(myUid, diamonds, clean(pix, ""));
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void confirmWithdraw(final String myUid, final int diamonds,
+                                 final String pixKey) {
+        new AlertDialog.Builder(this)
+                .setTitle("Confirmar saque")
+                .setMessage("Sacar " + diamonds + " diamantes recebidos = "
+                        + MarketBackpack.withdrawValueText(diamonds)
+                        + "?\n\nOs diamantes ficam reservados e o "
+                        + "pedido chega no apoio para o Marco validar "
+                        + "antes de pagar.")
+                .setPositiveButton("Confirmar", (d, w) ->
+                        MarketBackpack.requestWithdraw(diamonds, pixKey,
+                                new MarketBackpack.Callback() {
+                            @Override public void onSuccess(String message) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                                VideoStore.addNotification(
+                                        MainActivity.this, "🏦 " + message);
+                            }
+                            @Override public void onError(String message) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        }))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
     private GiftShop.Gift giftSelected;
     private int giftQuantity = 1;
 
@@ -12718,34 +12801,143 @@ public class MainActivity extends Activity {
         panel.addView(tabRow);
 
         if ("mochila".equals(tab)) {
-            final TextView bag = text("Carregando sua mochila…",
-                    "#FFFFFF", 16, false);
-            panel.addView(bag);
+            // 0.47.77: mochila de verdade — presentes comprados no
+            // mercado (backpackItems), enviáveis para amigo/colega
+            // pelo @ acima ou na live, sem cobrar de novo.
+            final LinearLayout bagBox = new LinearLayout(this);
+            bagBox.setOrientation(LinearLayout.VERTICAL);
+            bagBox.addView(text("Carregando sua mochila…",
+                    "#FFFFFF", 16, false));
+            panel.addView(bagBox);
             com.google.firebase.firestore.FirebaseFirestore.getInstance()
-                    .collection("giftEvents")
-                    .whereEqualTo("toUid", myUid)
-                    .limit(50).get()
+                    .collection("backpackItems")
+                    .whereEqualTo("ownerUid", myUid)
+                    .limit(100).get()
                     .addOnSuccessListener(snapshot -> {
-                        if (snapshot.isEmpty()) {
-                            bag.setText("Sua mochila está vazia. "
-                                    + "Presentes que você receber na live "
-                                    + "aparecem aqui.");
-                            return;
-                        }
-                        StringBuilder sb = new StringBuilder();
+                        bagBox.removeAllViews();
+                        int available = 0;
                         for (com.google.firebase.firestore
                                 .QueryDocumentSnapshot doc : snapshot) {
-                            sb.append(doc.getString("giftEmoji"))
-                                    .append(" ").append(doc.getString("giftName"))
-                                    .append(" x").append(doc.getLong("quantity"))
-                                    .append(" — de ")
-                                    .append(doc.getString("fromName"))
-                                    .append("\n");
+                            Long qty = doc.getLong("quantity");
+                            if (qty == null || qty < 1) continue;
+                            available++;
+                            final String itemId = doc.getId();
+                            final String label = doc.getString("giftEmoji")
+                                    + " " + doc.getString("giftName");
+                            LinearLayout rowItem = new LinearLayout(this);
+                            rowItem.setOrientation(
+                                    LinearLayout.HORIZONTAL);
+                            rowItem.setGravity(Gravity.CENTER_VERTICAL);
+                            rowItem.setPadding(0, dp(6), 0, dp(6));
+                            TextView itemText = text(label + " x" + qty,
+                                    "#FFFFFF", 17, true);
+                            itemText.setLayoutParams(
+                                    new LinearLayout.LayoutParams(0,
+                                            ViewGroup.LayoutParams
+                                                    .WRAP_CONTENT, 1));
+                            rowItem.addView(itemText);
+                            Button sendItem = new Button(this);
+                            sendItem.setText("Enviar");
+                            sendItem.setAllCaps(false);
+                            sendItem.setTextColor(Color.WHITE);
+                            sendItem.setBackgroundResource(
+                                    R.drawable.bg_button_red);
+                            sendItem.setOnClickListener(v -> {
+                                String who = clean(target, "")
+                                        .replaceFirst("^@", "").trim();
+                                if (who.isEmpty()) {
+                                    Toast.makeText(this,
+                                            "Escreva o @ de quem vai "
+                                                    + "receber o presente.",
+                                            Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                sendItem.setEnabled(false);
+                                PublicProfileSearch.findByUsername(who,
+                                        new PublicProfileSearch.Callback() {
+                                    @Override public void onResult(
+                                            List<PublicProfileSearch
+                                                    .PublicProfile> profiles) {
+                                        String wanted = ProfileStore
+                                                .normalizeUsername(who);
+                                        PublicProfileSearch.PublicProfile
+                                                found = null;
+                                        for (PublicProfileSearch
+                                                .PublicProfile profile
+                                                : profiles) {
+                                            if (wanted.equals(
+                                                    profile.username)) {
+                                                found = profile;
+                                                break;
+                                            }
+                                        }
+                                        if (found == null
+                                                || found.uid == null
+                                                || found.uid.equals(myUid)) {
+                                            sendItem.setEnabled(true);
+                                            Toast.makeText(
+                                                    MainActivity.this,
+                                                    "Confira o @ de quem "
+                                                            + "recebe (não "
+                                                            + "pode ser você).",
+                                                    Toast.LENGTH_LONG)
+                                                    .show();
+                                            return;
+                                        }
+                                        MarketBackpack.sendFromBackpack(
+                                                itemId, found.uid, wanted,
+                                                label,
+                                                new MarketBackpack
+                                                        .Callback() {
+                                            @Override public void onSuccess(
+                                                    String message) {
+                                                Toast.makeText(
+                                                        MainActivity.this,
+                                                        message,
+                                                        Toast.LENGTH_LONG)
+                                                        .show();
+                                                showGiftShop(myUid,
+                                                        "mochila");
+                                            }
+                                            @Override public void onError(
+                                                    String message) {
+                                                sendItem.setEnabled(true);
+                                                Toast.makeText(
+                                                        MainActivity.this,
+                                                        message,
+                                                        Toast.LENGTH_LONG)
+                                                        .show();
+                                            }
+                                        });
+                                    }
+                                    @Override public void onError(
+                                            String message) {
+                                        sendItem.setEnabled(true);
+                                        Toast.makeText(MainActivity.this,
+                                                message, Toast.LENGTH_LONG)
+                                                .show();
+                                    }
+                                });
+                            });
+                            rowItem.addView(sendItem);
+                            bagBox.addView(rowItem);
                         }
-                        bag.setText(sb.toString());
+                        if (available == 0) {
+                            bagBox.addView(text(
+                                    "Sua mochila está vazia. Compre um "
+                                            + "presente no mercado (toque "
+                                            + "no item e em Comprar) e ele "
+                                            + "fica guardado aqui para "
+                                            + "enviar quando quiser.",
+                                    "#FFFFFF", 16, false));
+                        }
                     })
-                    .addOnFailureListener(e -> bag.setText(
-                            "Não consegui carregar a mochila agora."));
+                    .addOnFailureListener(e -> {
+                        bagBox.removeAllViews();
+                        bagBox.addView(text(
+                                "Não consegui carregar a mochila agora.",
+                                "#FFFFFF", 16, false));
+                    });
         } else {
             LinearLayout row = null;
             int shown = 0;
@@ -12795,6 +12987,9 @@ public class MainActivity extends Activity {
             }
         }
 
+        final TextView announce = text("", "#FFD54F", 18, true);
+        announce.setGravity(Gravity.CENTER);
+        announce.setPadding(0, dp(12), 0, 0);
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
@@ -12834,12 +13029,57 @@ public class MainActivity extends Activity {
         sp.setMargins(dp(10), 0, 0, 0);
         send.setLayoutParams(sp);
         bottom.addView(send);
+        // 0.47.77: Comprar guarda o presente na mochila.
+        Button buy = new Button(this);
+        buy.setText("Comprar");
+        buy.setAllCaps(false);
+        buy.setTextColor(Color.WHITE);
+        buy.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        buy.setBackgroundResource(R.drawable.bg_button_pine);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                dp(104), dp(52));
+        bp.setMargins(dp(10), 0, 0, 0);
+        buy.setLayoutParams(bp);
+        buy.setOnClickListener(v -> {
+            if (giftSelected == null) {
+                Toast.makeText(this,
+                        "Escolha um presente primeiro para comprar.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final GiftShop.Gift gift = giftSelected;
+            final int quantity = giftQuantity;
+            new AlertDialog.Builder(this)
+                    .setTitle("Comprar para a mochila")
+                    .setMessage(gift.emoji + " " + gift.name + " x"
+                            + quantity + " por 💎 "
+                            + (gift.price * quantity)
+                            + "?\n\nO presente vai para a sua mochila "
+                            + "e você envia quando quiser, sem pagar "
+                            + "de novo.")
+                    .setPositiveButton("Comprar", (d, w) -> {
+                        buy.setEnabled(false);
+                        MarketBackpack.buy(gift, quantity,
+                                new MarketBackpack.Callback() {
+                            @Override public void onSuccess(String message) {
+                                buy.setEnabled(true);
+                                announce.setText(message);
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                            @Override public void onError(String message) {
+                                buy.setEnabled(true);
+                                announce.setText(message);
+                            }
+                        });
+                    })
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+        });
+        bottom.addView(buy);
         panel.addView(bottom);
-
-        final TextView announce = text("", "#FFD54F", 18, true);
-        announce.setGravity(Gravity.CENTER);
-        announce.setPadding(0, dp(12), 0, 0);
         panel.addView(announce);
+
 
         send.setOnClickListener(v -> {
             if (giftSelected == null) {
