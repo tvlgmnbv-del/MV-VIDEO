@@ -134,20 +134,25 @@ final class GiftShop {
             new Gift("🕯️", "Jantar à Luz", 699, "presente"),
     };
 
+    /** 1 pepita de ouro = R$ 50,00 = 100 diamantes (10 = R$ 5,00). */
+    static final int GOLD_NUGGET_DIAMONDS = 100;
+    static final int GOLD_NUGGET_REAIS = 50;
+
     /**
      * 0.47.78 (Marco): nomes valiosos distribuídos por faixa de
-     * preço na Loja — ex.: produto na faixa do ouro mostra
-     * "1 pepita de ouro". É só nome exibido: sem aposta, sem
-     * tabela financeira, sem ganho e sem saque pelo item. Por
-     * trás continua o débito exato em diamantes (price).
+     * preço na Loja. A faixa do ouro fica em torno de 100
+     * diamantes, que é o valor de 1 pepita de ouro (R$ 50,00).
+     * É só nome/valor exibido: sem aposta, sem tabela
+     * financeira, sem ganho e sem saque pelo item. Por trás
+     * continua o débito exato em diamantes (price).
      */
     static String priceTierName(int price) {
         if (price < 5) return "chumbo";
         if (price < 10) return "cobre";
         if (price < 20) return "níquel";
         if (price < 50) return "aço";
-        if (price < 100) return "prata";
-        if (price < 300) return "ouro";
+        if (price < GOLD_NUGGET_DIAMONDS) return "prata";
+        if (price < 2 * GOLD_NUGGET_DIAMONDS) return "ouro";
         if (price < 600) return "platina";
         if (price < 1000) return "água-marinha";
         if (price < 2000) return "topázio";
@@ -160,10 +165,13 @@ final class GiftShop {
     /** Rótulo da faixa + custo exato em diamantes. */
     static String priceLabel(int price) {
         String tier = priceTierName(price);
-        String label = "ouro".equals(tier)
-                ? "1 pepita de ouro"
-                : "1 " + tier;
-        return label + " • 💎 " + price;
+        if ("ouro".equals(tier)) {
+            String label = price == GOLD_NUGGET_DIAMONDS
+                    ? "1 pepita de ouro = R$ 50,00"
+                    : "ouro (1 pepita = R$ 50,00)";
+            return label + " • 💎 " + price;
+        }
+        return "1 " + tier + " • 💎 " + price;
     }
 
     interface SendCallback {
