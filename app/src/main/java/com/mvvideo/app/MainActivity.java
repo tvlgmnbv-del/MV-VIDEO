@@ -240,6 +240,7 @@ public class MainActivity extends Activity {
     private TextView vaultStatusView;
     private LinearLayout vaultListBox;
     private LinearLayout vaultReferenceBox;
+    private LinearLayout vaultSensitiveBox;
     private Runnable developerSharpnessRefresh;
     private TextView developerSharpnessStatus;
     private ObjectAnimator voiceSearchAnimator;
@@ -19338,10 +19339,12 @@ public class MainActivity extends Activity {
     // cartão, chave Pix completa nem dado privado da conta.
     private static final String[] VAULT_CATEGORIES = {
             "video_secreto", "informacao", "mensagem", "foto",
+            "imagem", "musica", "localizacao",
             "video_live_removido", "relatorio", "comprovante"};
     private static final String[] VAULT_CATEGORY_LABELS = {
             "🎬 Vídeo secreto", "ℹ️ Informação", "💬 Mensagem",
-            "🖼 Foto", "📹 Vídeo removido de live", "📋 Relatório",
+            "📷 Foto", "🖼 Imagem", "🎵 Música", "📍 Localização",
+            "📹 Vídeo removido de live", "📋 Relatório",
             "🧾 Comprovante"};
 
     private String vaultCategoryLabel(String category) {
@@ -19363,6 +19366,7 @@ public class MainActivity extends Activity {
         vaultStatusView = null;
         vaultListBox = null;
         vaultReferenceBox = null;
+        vaultSensitiveBox = null;
     }
 
     private boolean vaultStillOpen(int generation) {
@@ -19442,7 +19446,8 @@ public class MainActivity extends Activity {
         title.setPadding(0, dp(12), 0, dp(4));
         content.addView(title);
         TextView sub = text("Vídeos secretos, informações, "
-                + "mensagens, fotos, vídeos removidos de live, "
+                + "mensagens, fotos, imagens, músicas, "
+                + "localizações, vídeos removidos de live, "
                 + "relatórios e comprovantes — guardados no "
                 + "Firebase, só para o Marco nº 1. Sair daqui "
                 + "tranca o cofre.", "#B9F6CA", 16, false);
@@ -19542,13 +19547,46 @@ public class MainActivity extends Activity {
         EditText sourceRef = input(
                 "Referência (pedido, live, relatório…)", "");
         addCard.addView(sourceRef);
+        // Lugares de publicar (Marco): cada botão já escolhe a
+        // categoria certa e abre o seletor daquele tipo.
+        // Localização é texto digitado pelo Marco (lugar, link
+        // ou coordenada que ele quiser guardar): o aplicativo
+        // não coleta GPS de ninguém para o cofre.
+        addCard.addView(text("Publicar no cofre",
+                "#FFFFFF", 18, true));
+        String[][] publishPlaces = {
+                {"video_secreto", "🎬 Publicar vídeo"},
+                {"foto", "📷 Publicar foto"},
+                {"imagem", "🖼 Publicar imagem"},
+                {"musica", "🎵 Publicar música"}};
+        for (String[] place : publishPlaces) {
+            final String placeCategory = place[0];
+            Button publish = button(place[1], false);
+            publish.setOnClickListener(v -> {
+                vaultAddCategory = placeCategory;
+                categoryButton.setText("Categoria: "
+                        + vaultCategoryLabel(vaultAddCategory));
+                pickMarcoVaultFile(itemTitle, itemBody, related,
+                        sourceRef);
+            });
+            addCard.addView(publish);
+        }
+        Button publishLocation = button(
+                "📍 Publicar localização", false);
+        publishLocation.setOnClickListener(v -> {
+            vaultAddCategory = "localizacao";
+            categoryButton.setText("Categoria: "
+                    + vaultCategoryLabel(vaultAddCategory));
+            askMarcoVaultLocation(generation, related);
+        });
+        addCard.addView(publishLocation);
         Button saveNote = button("Guardar texto no cofre", true);
         saveNote.setOnClickListener(v -> saveMarcoVaultNote(
                 generation, itemTitle, itemBody, related,
                 sourceRef));
         addCard.addView(saveNote);
         Button publishFile = button(
-                "Publicar arquivo no cofre (vídeo/foto/PDF)",
+                "Publicar arquivo no cofre (vídeo/foto/imagem/música/PDF)",
                 false);
         publishFile.setOnClickListener(v -> pickMarcoVaultFile(
                 itemTitle, itemBody, related, sourceRef));
@@ -19582,6 +19620,44 @@ public class MainActivity extends Activity {
         vaultReferenceBox.setOrientation(LinearLayout.VERTICAL);
         refCard.addView(vaultReferenceBox);
         content.addView(refCard);
+
+        // Área Sensível (Marco): monitoramento manual diário,
+        // só do Marco nº 1, dentro do cofre destravado. Lista
+        // contas (nome, número e maioridade), denúncias/
+        // relatórios e sinais de risco para revisão humana.
+        // Conversa privada de outra pessoa NÃO é lida aqui:
+        // só entra o que chegou por denúncia ou ordem. Nunca
+        // mostra nem guarda senha ou CPF.
+        LinearLayout sensitiveCard = card();
+        sensitiveCard.addView(text("🛡️ Sensível — monitoramento "
+                + "manual", "#FFFFFF", 20, true));
+        sensitiveCard.addView(text("Revisão do dia, só sua: "
+                + "contas com nome, número e maioridade, "
+                + "denúncias e sinais de risco. Conversa "
+                + "privada alheia não é aberta sem denúncia ou "
+                + "ordem, e senha/CPF nunca aparecem aqui. "
+                + "Suspeita envolvendo criança: preserve a "
+                + "denúncia, suspenda/bloqueie pela busca por "
+                + "número e acione as autoridades (Disque 100).",
+                "#FFCDD2", 15, false));
+        Button accountsButton = button(
+                "👥 Contas: nome, número e maioridade", false);
+        accountsButton.setOnClickListener(v ->
+                loadSensitiveAccounts(generation));
+        sensitiveCard.addView(accountsButton);
+        Button reportsButton = button(
+                "🚨 Denúncias e relatórios", false);
+        reportsButton.setOnClickListener(v ->
+                loadSensitiveReports(generation));
+        sensitiveCard.addView(reportsButton);
+        Button risksButton = button("⚠️ Sinais de risco", false);
+        risksButton.setOnClickListener(v ->
+                loadSensitiveRisks(generation));
+        sensitiveCard.addView(risksButton);
+        vaultSensitiveBox = new LinearLayout(this);
+        vaultSensitiveBox.setOrientation(LinearLayout.VERTICAL);
+        sensitiveCard.addView(vaultSensitiveBox);
+        content.addView(sensitiveCard);
 
         loadMarcoVaultItems(generation);
     }
@@ -19669,8 +19745,11 @@ public class MainActivity extends Activity {
         if ("video_secreto".equals(vaultAddCategory)
                 || "video_live_removido".equals(vaultAddCategory)) {
             intent.setType("video/*");
-        } else if ("foto".equals(vaultAddCategory)) {
+        } else if ("foto".equals(vaultAddCategory)
+                || "imagem".equals(vaultAddCategory)) {
             intent.setType("image/*");
+        } else if ("musica".equals(vaultAddCategory)) {
+            intent.setType("audio/*");
         } else if ("comprovante".equals(vaultAddCategory)) {
             intent.setType("*/*");
             intent.putExtra(Intent.EXTRA_MIME_TYPES,
@@ -19678,8 +19757,8 @@ public class MainActivity extends Activity {
         } else {
             intent.setType("*/*");
             intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                    "video/*", "image/*", "application/pdf",
-                    "text/plain"});
+                    "video/*", "image/*", "audio/*",
+                    "application/pdf", "text/plain"});
         }
         vaultPickerInFlight = true;
         try {
@@ -19746,12 +19825,13 @@ public class MainActivity extends Activity {
                 if (!vaultStillOpen(generation)) return;
                 boolean typeOk = safeType.startsWith("video/")
                         || safeType.startsWith("image/")
+                        || safeType.startsWith("audio/")
                         || "application/pdf".equals(safeType)
                         || "text/plain".equals(safeType);
                 if (!typeOk) {
                     Toast.makeText(this, "Esse tipo de arquivo "
                             + "não entra no cofre. Use vídeo, "
-                            + "foto, PDF ou texto.",
+                            + "foto, imagem, música, PDF ou texto.",
                             Toast.LENGTH_LONG).show();
                     return;
                 }
@@ -20204,6 +20284,472 @@ public class MainActivity extends Activity {
         });
         box.addView(save);
         return box;
+    }
+
+
+    // Publicar localização no cofre: lugar digitado pelo
+    // Marco (nome do lugar, link de mapa ou coordenada que
+    // ele mesmo escreveu). Sem coleta de GPS de ninguém.
+    private void askMarcoVaultLocation(int generation,
+            EditText related) {
+        if (!vaultStillOpen(generation)) return;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText place = input("Nome do lugar", "");
+        form.addView(place);
+        EditText detail = input(
+                "Link do mapa, coordenada ou descrição", "");
+        detail.setSingleLine(false);
+        detail.setMinLines(3);
+        detail.setGravity(Gravity.TOP);
+        form.addView(detail);
+        new AlertDialog.Builder(this)
+                .setTitle("📍 Publicar localização no cofre")
+                .setMessage("Guarde só localização sua ou que "
+                        + "você tenha autorização para guardar.")
+                .setView(form)
+                .setPositiveButton("Guardar no cofre",
+                        (dialog, which) -> {
+                            if (!vaultStillOpen(generation)) {
+                                return;
+                            }
+                            String title = place.getText()
+                                    .toString().trim();
+                            String body = detail.getText()
+                                    .toString().trim();
+                            if (title.isEmpty() && body.isEmpty()) {
+                                Toast.makeText(this,
+                                        "Escreva o lugar primeiro.",
+                                        Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            if (title.isEmpty()) {
+                                title = "📍 Localização";
+                            }
+                            FirebaseBackend.firestore()
+                                    .collection("marco_vault_items")
+                                    .add(marcoVaultPayload(
+                                            "localizacao", title,
+                                            body, "", "", "", 0L,
+                                            vaultRelatedNumber(
+                                                    related),
+                                            "localizacao"))
+                                    .addOnSuccessListener(done -> {
+                                        if (!vaultStillOpen(
+                                                generation)) {
+                                            return;
+                                        }
+                                        Toast.makeText(this,
+                                                "Localização "
+                                                + "guardada no "
+                                                + "cofre.",
+                                                Toast.LENGTH_SHORT)
+                                                .show();
+                                        loadMarcoVaultItems(
+                                                generation);
+                                    })
+                                    .addOnFailureListener(e -> {
+                                        if (!vaultStillOpen(
+                                                generation)) {
+                                            return;
+                                        }
+                                        Toast.makeText(this,
+                                                "Não consegui "
+                                                + "guardar agora. "
+                                                + "Confira a "
+                                                + "internet e as "
+                                                + "regras do cofre.",
+                                                Toast.LENGTH_LONG)
+                                                .show();
+                                    });
+                        })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    // ---- Área Sensível: monitoramento manual (só Marco) ----
+    // Leituras limitadas e assíncronas, listas montadas em
+    // lotes entre quadros (sem ANR). Só nome público, número,
+    // maioridade (sim/não), denúncias e sinais de risco.
+    // Nunca lê conversa privada alheia, senha ou CPF: o
+    // documento access_board_private só é consultado para o
+    // adultConfirmed/idade mínima, e nada além disso é
+    // mostrado ou guardado.
+    private void sensitiveLoading(String message) {
+        if (vaultSensitiveBox == null) return;
+        vaultSensitiveBox.removeAllViews();
+        vaultSensitiveBox.addView(text(message,
+                "#E8E8E8", 15, false));
+    }
+
+    private void sensitiveError(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultSensitiveBox == null) return;
+        vaultSensitiveBox.removeAllViews();
+        vaultSensitiveBox.addView(text("Não consegui carregar "
+                + "agora. Confira a internet e se as regras "
+                + "novas já foram publicadas no Firebase.",
+                "#FFCDD2", 15, false));
+    }
+
+    private void loadSensitiveAccounts(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultSensitiveBox == null) return;
+        sensitiveLoading("Carregando contas…");
+        FirebaseBackend.firestore().collection("users")
+                .orderBy("memberNumber",
+                        com.google.firebase.firestore.Query
+                                .Direction.DESCENDING)
+                .limit(30)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultSensitiveBox == null) return;
+                    vaultSensitiveBox.removeAllViews();
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs =
+                            snapshot == null
+                                    ? new ArrayList<>()
+                                    : snapshot.getDocuments();
+                    vaultSensitiveBox.addView(text(docs.isEmpty()
+                            ? "Nenhuma conta encontrada."
+                            : docs.size() + " conta(s) mais "
+                                    + "recentes por número. "
+                                    + "Maioridade vem da "
+                                    + "confirmação registrada; "
+                                    + "sem registro, conferir "
+                                    + "manualmente.",
+                            "#B9F6CA", 15, false));
+                    renderSensitiveAccounts(generation, docs, 0);
+                })
+                .addOnFailureListener(e ->
+                        sensitiveError(generation));
+    }
+
+    private void renderSensitiveAccounts(int generation,
+            List<com.google.firebase.firestore.DocumentSnapshot> docs,
+            int start) {
+        if (!vaultStillOpen(generation)
+                || vaultSensitiveBox == null) return;
+        int end = Math.min(docs.size(), start + 10);
+        for (int i = start; i < end; i++) {
+            vaultSensitiveBox.addView(sensitiveAccountView(
+                    generation, docs.get(i)));
+        }
+        if (end < docs.size()) {
+            handler.postDelayed(() -> renderSensitiveAccounts(
+                    generation, docs, end), 16);
+        }
+    }
+
+    private View sensitiveAccountView(int generation,
+            com.google.firebase.firestore.DocumentSnapshot doc) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(10), 0, dp(2));
+        Long number = doc.getLong("memberNumber");
+        long memberNumber = number == null ? 0L : number;
+        String name = doc.getString("displayName");
+        String username = doc.getString("username");
+        Boolean online = doc.getBoolean("online");
+        box.addView(text("Nº " + memberNumber + " • "
+                + (name == null || name.isEmpty()
+                        ? "(sem nome)" : name)
+                + (username == null || username.isEmpty()
+                        ? "" : " (@" + username + ")")
+                + (Boolean.TRUE.equals(online)
+                        ? " • online" : " • offline"),
+                "#FFFFFF", 16, true));
+        TextView adulthood = text("Maioridade: conferindo…",
+                "#E8E8E8", 15, false);
+        box.addView(adulthood);
+        final String[] adulthoodState = {"conferindo"};
+        FirebaseBackend.firestore()
+                .collection("access_board_private")
+                .document(doc.getId()).get()
+                .addOnSuccessListener(priv -> {
+                    if (!vaultStillOpen(generation)) return;
+                    String state;
+                    if (priv == null || !priv.exists()) {
+                        state = "sem confirmação registrada";
+                    } else {
+                        Boolean confirmed =
+                                priv.getBoolean("adultConfirmed");
+                        Long age = priv.getLong("age");
+                        if (age != null && age < 18) {
+                            state = "⚠️ sinal de menor de idade "
+                                    + "— revisar já";
+                        } else if (Boolean.TRUE.equals(confirmed)) {
+                            state = "maior de idade confirmado";
+                        } else {
+                            state = "sem confirmação registrada";
+                        }
+                    }
+                    adulthoodState[0] = state;
+                    adulthood.setText("Maioridade: " + state);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    adulthoodState[0] =
+                            "não consegui conferir agora";
+                    adulthood.setText("Maioridade: "
+                            + adulthoodState[0]);
+                });
+        Button review = button("Guardar na revisão do dia",
+                false);
+        review.setOnClickListener(v -> {
+            if (!vaultStillOpen(generation)) return;
+            String summary = "Conta nº " + memberNumber + " • "
+                    + (name == null ? "" : name)
+                    + (username == null ? ""
+                            : " (@" + username + ")")
+                    + " • maioridade: " + adulthoodState[0]
+                    + " • revisão manual do Marco";
+            FirebaseBackend.firestore()
+                    .collection("marco_vault_items")
+                    .add(marcoVaultPayload("relatorio",
+                            "Revisão da conta nº " + memberNumber,
+                            summary, "", "", "", 0L, memberNumber,
+                            "sensivel/contas"))
+                    .addOnSuccessListener(done -> {
+                        if (!vaultStillOpen(generation)) return;
+                        Toast.makeText(this, "Guardado na "
+                                + "revisão do dia.",
+                                Toast.LENGTH_SHORT).show();
+                        loadMarcoVaultItems(generation);
+                    })
+                    .addOnFailureListener(e -> {
+                        if (!vaultStillOpen(generation)) return;
+                        Toast.makeText(this, "Não consegui "
+                                + "guardar a revisão agora.",
+                                Toast.LENGTH_LONG).show();
+                    });
+        });
+        box.addView(review);
+        return box;
+    }
+
+    private void loadSensitiveReports(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultSensitiveBox == null) return;
+        sensitiveLoading("Carregando denúncias…");
+        FirebaseBackend.firestore().collection("reports")
+                .orderBy("createdAt",
+                        com.google.firebase.firestore.Query
+                                .Direction.DESCENDING)
+                .limit(50)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultSensitiveBox == null) return;
+                    vaultSensitiveBox.removeAllViews();
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs =
+                            snapshot == null
+                                    ? new ArrayList<>()
+                                    : snapshot.getDocuments();
+                    vaultSensitiveBox.addView(text(docs.isEmpty()
+                            ? "Nenhuma denúncia registrada."
+                            : docs.size() + " denúncia(s) mais "
+                                    + "recentes. Conteúdo só do "
+                                    + "que foi denunciado; "
+                                    + "conversa privada não é "
+                                    + "aberta aqui.",
+                            "#B9F6CA", 15, false));
+                    renderSensitiveReports(generation, docs, 0);
+                })
+                .addOnFailureListener(e ->
+                        sensitiveError(generation));
+    }
+
+    private void renderSensitiveReports(int generation,
+            List<com.google.firebase.firestore.DocumentSnapshot> docs,
+            int start) {
+        if (!vaultStillOpen(generation)
+                || vaultSensitiveBox == null) return;
+        int end = Math.min(docs.size(), start + 10);
+        for (int i = start; i < end; i++) {
+            com.google.firebase.firestore.DocumentSnapshot doc =
+                    docs.get(i);
+            Long number = doc.getLong("targetMemberNumber");
+            String username = doc.getString("targetUsername");
+            String type = doc.getString("targetType");
+            String reason = doc.getString("reason");
+            String details = doc.getString("details");
+            String status = doc.getString("status");
+            com.google.firebase.Timestamp createdAt =
+                    doc.getTimestamp("createdAt");
+            String when = createdAt == null ? ""
+                    : new java.text.SimpleDateFormat(
+                            "dd/MM/yyyy HH:mm", Locale.ROOT)
+                            .format(createdAt.toDate());
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(0, dp(10), 0, dp(2));
+            box.addView(text("🚨 Denúncia • conta nº "
+                    + (number == null ? 0 : number)
+                    + (username == null || username.isEmpty()
+                            ? "" : " (@" + username + ")")
+                    + (when.isEmpty() ? "" : " • " + when),
+                    "#FFFFFF", 16, true));
+            StringBuilder detail = new StringBuilder();
+            if (type != null && !type.isEmpty()) {
+                detail.append("Tipo: ").append(type);
+            }
+            if (reason != null && !reason.isEmpty()) {
+                detail.append(detail.length() == 0 ? "" : " • ")
+                        .append(reason);
+            }
+            if (status != null && !status.isEmpty()) {
+                detail.append(detail.length() == 0 ? "" : " • ")
+                        .append("status ").append(status);
+            }
+            if (details != null && !details.isEmpty()) {
+                detail.append("\n").append(details.length() > 400
+                        ? details.substring(0, 400) + "…"
+                        : details);
+            }
+            box.addView(text(detail.toString(),
+                    "#E8E8E8", 15, false));
+            vaultSensitiveBox.addView(box);
+        }
+        if (end < docs.size()) {
+            handler.postDelayed(() -> renderSensitiveReports(
+                    generation, docs, end), 16);
+        }
+    }
+
+    private void loadSensitiveRisks(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultSensitiveBox == null) return;
+        sensitiveLoading("Procurando sinais de risco…");
+        // Sinais sem abrir conversa privada: denúncias
+        // repetidas contra a mesma conta, conta bloqueada,
+        // bloqueio de live e registro de menor de idade.
+        FirebaseBackend.firestore().collection("reports")
+                .orderBy("createdAt",
+                        com.google.firebase.firestore.Query
+                                .Direction.DESCENDING)
+                .limit(100)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultSensitiveBox == null) return;
+                    Map<Long, Integer> counts = new HashMap<>();
+                    Map<Long, String> names = new HashMap<>();
+                    if (snapshot != null) {
+                        for (com.google.firebase.firestore
+                                .DocumentSnapshot doc
+                                : snapshot.getDocuments()) {
+                            Long number =
+                                    doc.getLong("targetMemberNumber");
+                            if (number == null || number <= 0) {
+                                continue;
+                            }
+                            Integer count = counts.get(number);
+                            counts.put(number,
+                                    count == null ? 1 : count + 1);
+                            String username =
+                                    doc.getString("targetUsername");
+                            if (username != null
+                                    && !username.isEmpty()) {
+                                names.put(number, username);
+                            }
+                        }
+                    }
+                    vaultSensitiveBox.removeAllViews();
+                    vaultSensitiveBox.addView(text("Sinais para "
+                            + "revisão humana (não é prova "
+                            + "sozinho):", "#B9F6CA", 15, false));
+                    boolean any = false;
+                    List<Long> numbers =
+                            new ArrayList<>(counts.keySet());
+                    java.util.Collections.sort(numbers,
+                            (a, b) -> counts.get(b)
+                                    .compareTo(counts.get(a)));
+                    for (Long number : numbers) {
+                        int count = counts.get(number);
+                        if (count < 2) continue;
+                        any = true;
+                        String username = names.get(number);
+                        vaultSensitiveBox.addView(text(
+                                "⚠️ Conta nº " + number
+                                + (username == null ? ""
+                                        : " (@" + username + ")")
+                                + " • " + count
+                                + " denúncias recentes",
+                                "#FFCDD2", 16, true));
+                    }
+                    if (!any) {
+                        vaultSensitiveBox.addView(text(
+                                "Nenhuma conta com 2+ denúncias "
+                                + "nas 100 mais recentes.",
+                                "#E8E8E8", 15, false));
+                    }
+                    loadSensitiveRiskExtra(generation);
+                })
+                .addOnFailureListener(e ->
+                        sensitiveError(generation));
+    }
+
+    private void loadSensitiveRiskExtra(int generation) {
+        FirebaseBackend.firestore().collection("moderation")
+                .whereEqualTo("banned", true)
+                .limit(30)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultSensitiveBox == null) return;
+                    if (snapshot != null && !snapshot.isEmpty()) {
+                        for (com.google.firebase.firestore
+                                .DocumentSnapshot doc
+                                : snapshot.getDocuments()) {
+                            Long number =
+                                    doc.getLong("memberNumber");
+                            vaultSensitiveBox.addView(text(
+                                    "🚫 Conta bloqueada • nº "
+                                    + (number == null ? 0 : number),
+                                    "#FFCDD2", 16, false));
+                        }
+                    }
+                });
+        FirebaseBackend.firestore().collection("liveBlocks")
+                .limit(30)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultSensitiveBox == null) return;
+                    if (snapshot != null && !snapshot.isEmpty()) {
+                        for (com.google.firebase.firestore
+                                .DocumentSnapshot doc
+                                : snapshot.getDocuments()) {
+                            Long number =
+                                    doc.getLong("memberNumber");
+                            vaultSensitiveBox.addView(text(
+                                    "🔴 Live bloqueada • conta nº "
+                                    + (number == null ? 0 : number),
+                                    "#FFCDD2", 16, false));
+                        }
+                    }
+                });
+        FirebaseBackend.firestore()
+                .collection("access_board_private")
+                .whereLessThan("age", 18)
+                .limit(30)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultSensitiveBox == null) return;
+                    if (snapshot != null && !snapshot.isEmpty()) {
+                        vaultSensitiveBox.addView(text(
+                                "⚠️ " + snapshot.size()
+                                + " registro(s) com sinal de "
+                                + "menor de idade — revisar já "
+                                + "nas contas.",
+                                "#FFCDD2", 16, true));
+                    }
+                });
     }
 
     private void stopLocalPlayer() {
