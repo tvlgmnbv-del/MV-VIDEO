@@ -116,6 +116,74 @@ service cloud.firestore {
                          .data.suspendedUntil < request.time)));
     }
 
+
+    // Proteção de menores (0.47.80): maioridade comparada
+    // pelo servidor a partir da idade/data registrada.
+    // ageProtection/{uid} é mantido só pela Cloud Function
+    // (functions/childSafety.js, que lê a data de nascimento
+    // registrada); os campos de idade e liveBlocks entram
+    // como sinal imediato antes da função rodar. Sinal de
+    // menor vence sinal de maior. Nenhuma conversa privada
+    // é lida para isto: a regra só recusa criar conversa/
+    // mensagem/seguir/comentar entre adulto e menor.
+    function knownMinor(uid) {
+      return uid != ''
+        && ((exists(/databases/$(database)/documents/ageProtection/$(uid))
+              && get(/databases/$(database)/documents/ageProtection/$(uid))
+                   .data.get('status', '') == 'minor')
+            || exists(/databases/$(database)/documents/liveBlocks/$(uid))
+            || (exists(/databases/$(database)/documents/users/$(uid)/private/account)
+                && get(/databases/$(database)/documents/users/$(uid)/private/account)
+                     .data.get('age', 99) is int
+                && get(/databases/$(database)/documents/users/$(uid)/private/account)
+                     .data.get('age', 99) < 18)
+            || (exists(/databases/$(database)/documents/access_board_private/$(uid))
+                && get(/databases/$(database)/documents/access_board_private/$(uid))
+                     .data.get('age', 99) is int
+                && get(/databases/$(database)/documents/access_board_private/$(uid))
+                     .data.get('age', 99) < 18));
+    }
+
+    function knownAdult(uid) {
+      return uid != '' && !knownMinor(uid)
+        && ((exists(/databases/$(database)/documents/ageProtection/$(uid))
+              && get(/databases/$(database)/documents/ageProtection/$(uid))
+                   .data.get('status', '') == 'adult')
+            || (exists(/databases/$(database)/documents/access_board_private/$(uid))
+                && get(/databases/$(database)/documents/access_board_private/$(uid))
+                     .data.get('adultConfirmed', false) == true)
+            || (exists(/databases/$(database)/documents/users/$(uid)/private/account)
+                && get(/databases/$(database)/documents/users/$(uid)/private/account)
+                     .data.get('age', 0) is int
+                && get(/databases/$(database)/documents/users/$(uid)/private/account)
+                     .data.get('age', 0) >= 18)
+            || (exists(/databases/$(database)/documents/access_board_private/$(uid))
+                && get(/databases/$(database)/documents/access_board_private/$(uid))
+                     .data.get('age', 0) is int
+                && get(/databases/$(database)/documents/access_board_private/$(uid))
+                     .data.get('age', 0) >= 18));
+    }
+
+    function childSafetyBlocked(uid) {
+      return exists(/databases/$(database)/documents/moderation/$(uid))
+        && get(/databases/$(database)/documents/moderation/$(uid))
+             .data.get('childSafetyBlocked', false) == true;
+    }
+
+    // Contato privado só passa se não for par adulto↔menor
+    // conhecido. Quem já foi marcado suspeito (denúncia
+    // envolvendo menor) só conversa com adulto confirmado:
+    // menor ou idade desconhecida, a mensagem não chega.
+    function privateContactAllowed(firstUid, secondUid) {
+      return firstUid == secondUid
+        || (!((knownAdult(firstUid) && knownMinor(secondUid))
+               || (knownMinor(firstUid) && knownAdult(secondUid)))
+            && !(childSafetyBlocked(firstUid)
+                 && !knownAdult(secondUid))
+            && !(childSafetyBlocked(secondUid)
+                 && !knownAdult(firstUid)));
+    }
+
     // Reserva do @ único. Criar o perfil e reservar o @ devem ir na mesma
     // transação/lote: users/{uid} + usernames/{username}.
     match /usernames/{username} {
@@ -282,6 +350,7 @@ service cloud.firestore {
         allow create: if isOwner(uid)
           && targetUid != uid
           && !blockedBetween(uid, targetUid)
+          && privateContactAllowed(uid, targetUid)
           && request.resource.data.keys().hasOnly(['followerUid', 'targetUid', 'createdAt'])
           && request.resource.data.followerUid == uid
           && request.resource.data.targetUid == targetUid;
@@ -295,6 +364,7 @@ service cloud.firestore {
         allow create: if isOwner(followerUid)
           && followerUid != uid
           && !blockedBetween(uid, followerUid)
+          && privateContactAllowed(uid, followerUid)
           && request.resource.data.keys().hasOnly(['followerUid', 'targetUid', 'createdAt'])
           && request.resource.data.followerUid == followerUid
           && request.resource.data.targetUid == uid;
@@ -460,6 +530,9 @@ service cloud.firestore {
         allow create: if signedIn()
           && moderationClear(request.auth.uid)
           && canReadVideoData(videoData())
+          && (videoData().get('ownerUid', '') == ''
+              || privateContactAllowed(request.auth.uid,
+                   videoData().get('ownerUid', '')))
           && request.resource.data.keys().hasOnly(
               ['authorUid', 'text', 'status', 'createdAt', 'editedAt'])
           && request.resource.data.authorUid == request.auth.uid
@@ -496,9 +569,14 @@ service cloud.firestore {
         && request.resource.data.participantUids[0] != request.resource.data.participantUids[1]
         && !blockedBetween(request.resource.data.participantUids[0],
                            request.resource.data.participantUids[1])
+        && privateContactAllowed(
+             request.resource.data.participantUids[0],
+             request.resource.data.participantUids[1])
         && validText(request.resource.data.lastMessageText, 200);
       allow update: if isParticipant()
         && participantsNotBlocked()
+        && privateContactAllowed(resource.data.participantUids[0],
+             resource.data.participantUids[1])
         && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['lastMessageText', 'lastSenderUid', 'updatedAt'])
         && validText(request.resource.data.lastMessageText, 200);
@@ -516,6 +594,9 @@ service cloud.firestore {
           && request.auth.uid in conversationData().participantUids
           && !blockedBetween(conversationData().participantUids[0],
                              conversationData().participantUids[1])
+          && privateContactAllowed(
+               conversationData().participantUids[0],
+               conversationData().participantUids[1])
           && request.resource.data.keys().hasOnly(['senderUid', 'text', 'createdAt', 'kind', 'audioData', 'audioDurationMs', 'mediaData', 'mediaMime'])
           && request.resource.data.senderUid == request.auth.uid
           && validRequiredText(request.resource.data.text, 4000)
@@ -556,7 +637,9 @@ service cloud.firestore {
       allow create, update: if (isSupportAdmin() || isDeveloperMarco())
         && request.resource.data.keys().hasOnly(
             ['warnings', 'banned', 'suspendedFrom', 'suspendedUntil',
-             'suspensionReason', 'memberNumber', 'reportCount', 'updatedAt'])
+             'suspensionReason', 'memberNumber', 'reportCount',
+             'childSafetyBlocked', 'childSafetyReason',
+             'childSafetyAt', 'updatedAt'])
         && (!('banned' in request.resource.data)
             || request.resource.data.banned is bool)
         && (!('memberNumber' in request.resource.data)
@@ -564,7 +647,13 @@ service cloud.firestore {
                 && request.resource.data.memberNumber >= 0))
         && (!('reportCount' in request.resource.data)
             || (request.resource.data.reportCount is int
-                && request.resource.data.reportCount >= 0));
+                && request.resource.data.reportCount >= 0))
+        && (!('childSafetyBlocked' in request.resource.data)
+            || request.resource.data.childSafetyBlocked is bool)
+        && (!('childSafetyReason' in request.resource.data)
+            || validText(request.resource.data.childSafetyReason, 200))
+        && (!('childSafetyAt' in request.resource.data)
+            || request.resource.data.childSafetyAt is int);
       allow delete: if false;
     }
 
@@ -1002,6 +1091,8 @@ service cloud.firestore {
         allow read: if signedIn();
         allow create, update: if signedIn()
           && request.auth.uid == viewerUid
+          && (viewerUid == hostUid
+              || privateContactAllowed(hostUid, viewerUid))
           && request.resource.data.keys().hasOnly(
               ['uid', 'username', 'name', 'active', 'lastSeenAt'])
           && request.resource.data.get('uid', '') == viewerUid
@@ -1025,6 +1116,7 @@ service cloud.firestore {
         allow create: if signedIn()
           && request.auth.uid == viewerUid
           && viewerUid != hostUid
+          && privateContactAllowed(hostUid, viewerUid)
           && request.resource.data.keys().hasOnly(
               ['viewerUid', 'username', 'liveId', 'channel',
                'engine', 'status', 'offerSdp', 'answerSdp',
@@ -1122,6 +1214,8 @@ service cloud.firestore {
       match /events/{eventId} {
         allow read: if signedIn();
         allow create: if signedIn()
+          && (request.auth.uid == hostUid
+              || privateContactAllowed(hostUid, request.auth.uid))
           && request.resource.data.keys().hasOnly(
               ['uid', 'name', 'username', 'type', 'text',
                'giftEmoji', 'giftName', 'cost', 'createdAt'])
@@ -1576,6 +1670,21 @@ service cloud.firestore {
         && (!('adultConfirmed' in request.resource.data)
             || request.resource.data.adultConfirmed is bool);
       allow delete: if false;
+    }
+
+    // Maioridade calculada pelo servidor (data de nascimento
+    // registrada): cliente nunca escreve; Marco nº 1 lê na
+    // área Sensível só status/idade registrada para comparar
+    // e bloquear. Alertas de par adulto↔menor bloqueado:
+    // só Marco/apoio leem, só servidor escreve, sem conteúdo
+    // de conversa.
+    match /ageProtection/{uid} {
+      allow read: if isDeveloperMarco() || isSupportAdmin();
+      allow write: if false;
+    }
+    match /childSafetyAlerts/{alertId} {
+      allow read: if isDeveloperMarco() || isSupportAdmin();
+      allow write: if false;
     }
 
     match /{document=**} {
