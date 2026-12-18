@@ -13424,7 +13424,7 @@ public class MainActivity extends Activity {
         content.addView(openShop);
 
         creatorCard("🏦 Sacar valores de diamantes",
-                Negocie com o Negociante: 10 diamantes = R$ 2,00 "
+                "Negocie com o Negociante: 10 diamantes = R$ 2,00 "
                 + "(500 = R$ 100,00). Ao pedir, o aviso chega no apoio com "
                 + "sua chave Pix e o Marco verifica antes de pagar. "
                 + "Em até um dia útil o dinheiro será creditado em "
