@@ -153,6 +153,7 @@ public class MainActivity extends Activity {
     private static final int REQ_SUPPORT_MIC = 55;
     private static final int REQ_SUPPORT_PHOTO_CAMERA = 56;
     private static final int REQ_SUPPORT_GALLERY = 57;
+    private static final int REQ_VAULT_FILE = 58;
     private TextView supportStatusView;
     private TextView supportMicButton;
     private boolean supportDeletingConversation = false;
@@ -223,6 +224,22 @@ public class MainActivity extends Activity {
     private int lastAppliedSharpness = Integer.MIN_VALUE;
     private int sharpnessWriteGeneration = 0;
     private boolean developerIsMarco = false;
+    // Cofre privado do Marco (0.47.80): destrava só com a
+    // senha a cada entrada pelo ícone; sair da tela/app
+    // tranca de novo (geração invalida respostas atrasadas).
+    private boolean vaultUnlocked = false;
+    private int vaultGeneration = 0;
+    private boolean vaultPickerInFlight = false;
+    private boolean vaultPickerReturning = false;
+    private String vaultFilterCategory = "todos";
+    private String vaultAddCategory = "informacao";
+    private String vaultPendingTitle = "";
+    private String vaultPendingBody = "";
+    private long vaultPendingRelated = 0L;
+    private String vaultPendingSourceRef = "";
+    private TextView vaultStatusView;
+    private LinearLayout vaultListBox;
+    private LinearLayout vaultReferenceBox;
     private Runnable developerSharpnessRefresh;
     private TextView developerSharpnessStatus;
     private ObjectAnimator voiceSearchAnimator;
@@ -1342,6 +1359,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        boolean returningFromVaultPicker = vaultPickerReturning;
+        vaultPickerReturning = false;
         if (negocianteView != null && negocianteView.isAttachedToWindow()) {
             startNegocianteAnimation(negocianteView);
         }
@@ -1391,7 +1410,8 @@ public class MainActivity extends Activity {
             } else if (!userPausedVideo) {
                 resumeCurrentPlayback();
             }
-        } else if (feedContainer != null && !"game".equals(section)) {
+        } else if (feedContainer != null && !"game".equals(section)
+                && !returningFromVaultPicker) {
             // 0.47.78 (ANR perfil, foto do Marco): voltar ao app
             // com o perfil ja montado nao remonta a tela inteira
             // (cabecalho + grade de 60 celulas + miniaturas).
@@ -1911,6 +1931,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (!vaultPickerInFlight) lockMarcoVault();
         stopNegocianteAnimation();
         super.onPause();
         // 0.47.57: minimizou/saiu — câmera e microfone do suporte
@@ -2163,6 +2184,7 @@ public class MainActivity extends Activity {
         // Áudio só da tela atual: sair do Player para o perfil (ou
         // qualquer outra tela) corta a música do aparelho na hora.
         if (!"player".equals(next)) {
+            lockMarcoVault();
             stopLocalPlayer();
             developerSharpnessRefresh = null;
             developerSharpnessStatus = null;
@@ -19267,8 +19289,16 @@ public class MainActivity extends Activity {
         TextView adultIcon = text("🔞", "#FFFFFF", 56, true);
         adultIcon.setGravity(Gravity.CENTER);
         adultIcon.setPadding(0, dp(4), 0, dp(8));
-        adultIcon.setContentDescription("🔞");
+        adultIcon.setContentDescription("Cofre privado do Marco");
+        adultIcon.setClickable(true);
+        adultIcon.setFocusable(true);
+        adultIcon.setOnClickListener(v -> askMarcoVaultPassword());
         card.addView(adultIcon);
+        TextView vaultHint = text("Toque no ícone para abrir o "
+                + "cofre privado (pede a senha a cada entrada).",
+                "#E8E8E8", 15, false);
+        vaultHint.setGravity(Gravity.CENTER);
+        card.addView(vaultHint);
         card.addView(text("🛠️ Área de trabalho", "#FFFFFF", 22, true));
         card.addView(text("Espaço só seu para anotações e comandos de trabalho. Nada do antigo Player ficou aqui.", "#E8E8E8", 16, false));
         content.addView(card);
@@ -19292,6 +19322,888 @@ public class MainActivity extends Activity {
         Button update = button("Conferir atualização", false);
         update.setOnClickListener(v -> checkForUpdate(false));
         content.addView(update);
+    }
+
+
+    // ---- Cofre privado do Marco (0.47.80) ----
+    // Clicar no ícone 🔞 pede a MESMA senha do Acesso a cada
+    // entrada (500 entradas, 500 senhas). Só o Marco nº 1
+    // (identificação Marco01) abre: admin do apoio não entra.
+    // A senha é a trava da tela; a segurança de verdade são as
+    // regras do Firebase (marco_vault_items + Storage
+    // marco_vault/), que só aceitam o Marco nº 1. Vídeo secreto
+    // publicado aqui fica só no cofre, nunca vai ao feed.
+    // Comprovante/relatório/usuário entram como referência
+    // mínima (número + resumo + origem), sem copiar senha,
+    // cartão, chave Pix completa nem dado privado da conta.
+    private static final String[] VAULT_CATEGORIES = {
+            "video_secreto", "informacao", "mensagem", "foto",
+            "video_live_removido", "relatorio", "comprovante"};
+    private static final String[] VAULT_CATEGORY_LABELS = {
+            "🎬 Vídeo secreto", "ℹ️ Informação", "💬 Mensagem",
+            "🖼 Foto", "📹 Vídeo removido de live", "📋 Relatório",
+            "🧾 Comprovante"};
+
+    private String vaultCategoryLabel(String category) {
+        for (int i = 0; i < VAULT_CATEGORIES.length; i++) {
+            if (VAULT_CATEGORIES[i].equals(category)) {
+                return VAULT_CATEGORY_LABELS[i];
+            }
+        }
+        return "ℹ️ Informação";
+    }
+
+    private void lockMarcoVault() {
+        if (vaultUnlocked) vaultGeneration++;
+        vaultUnlocked = false;
+        vaultPendingTitle = "";
+        vaultPendingBody = "";
+        vaultPendingRelated = 0L;
+        vaultPendingSourceRef = "";
+        vaultStatusView = null;
+        vaultListBox = null;
+        vaultReferenceBox = null;
+    }
+
+    private boolean vaultStillOpen(int generation) {
+        return vaultUnlocked && generation == vaultGeneration
+                && "player".equals(section);
+    }
+
+    private void askMarcoVaultPassword() {
+        if (!developerIsMarco) {
+            Toast.makeText(this, "🔒 O cofre é só do Marco nº 1.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        EditText password = input("Senha do cofre", "");
+        password.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(4)});
+        password.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("🔞 Cofre privado")
+                .setMessage("Digite a mesma senha do Acesso de "
+                        + "Marco Lopes. Ela é pedida a cada entrada.")
+                .setView(password)
+                .setPositiveButton("Abrir cofre", null)
+                .setNegativeButton("Cancelar", null)
+                .create();
+        final int[] attempts = {0};
+        dialog.setOnShowListener(shown -> {
+            Button open = dialog.getButton(
+                    AlertDialog.BUTTON_POSITIVE);
+            Runnable tryOpen = () -> {
+                String typed = password.getText().toString();
+                password.setText("");
+                if (developerPasswordMatches(typed)) {
+                    dialog.dismiss();
+                    vaultUnlocked = true;
+                    vaultGeneration++;
+                    showMarcoVault();
+                    return;
+                }
+                attempts[0]++;
+                if (attempts[0] >= 5) {
+                    dialog.dismiss();
+                    Toast.makeText(this, "Senha incorreta várias "
+                            + "vezes. Toque no ícone para tentar "
+                            + "de novo.", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, "Senha incorreta. "
+                            + "Tente de novo.",
+                            Toast.LENGTH_SHORT).show();
+                    password.requestFocus();
+                }
+            };
+            open.setOnClickListener(v -> tryOpen.run());
+            password.setOnEditorActionListener(
+                    (view, actionId, event) -> {
+                        if (actionId == EditorInfo.IME_ACTION_DONE) {
+                            tryOpen.run();
+                            return true;
+                        }
+                        return false;
+                    });
+            password.requestFocus();
+        });
+        dialog.show();
+    }
+
+    private void showMarcoVault() {
+        if (!vaultUnlocked || !developerIsMarco) return;
+        final int generation = vaultGeneration;
+        content.removeAllViews();
+        contentScroll.scrollTo(0, 0);
+        TextView title = text("🔞 Cofre privado do Marco",
+                "#FFFFFF", 28, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(12), 0, dp(4));
+        content.addView(title);
+        TextView sub = text("Vídeos secretos, informações, "
+                + "mensagens, fotos, vídeos removidos de live, "
+                + "relatórios e comprovantes — guardados no "
+                + "Firebase, só para o Marco nº 1. Sair daqui "
+                + "tranca o cofre.", "#B9F6CA", 16, false);
+        sub.setGravity(Gravity.CENTER);
+        content.addView(sub);
+        Button close = button("🔒 Fechar e trancar o cofre", false);
+        close.setOnClickListener(v -> {
+            lockMarcoVault();
+            content.removeAllViews();
+            TextView areaTitle = text("Acesso de Marco Lopes",
+                    "#FFFFFF", 30, true);
+            areaTitle.setGravity(Gravity.CENTER);
+            areaTitle.setPadding(0, dp(12), 0, dp(4));
+            content.addView(areaTitle);
+            TextView areaSub = text(
+                    "Área de trabalho do desenvolvedor",
+                    "#B9F6CA", 18, false);
+            areaSub.setGravity(Gravity.CENTER);
+            content.addView(areaSub);
+            TextView areaStatus = text("", "#E8E8E8", 17, false);
+            areaStatus.setGravity(Gravity.CENTER);
+            areaStatus.setPadding(dp(16), dp(24), dp(16), dp(12));
+            content.addView(areaStatus);
+            showDeveloperWorkspace(areaStatus);
+        });
+        content.addView(close);
+
+        // Filtro por categoria.
+        LinearLayout filterCard = card();
+        filterCard.addView(text("Guardado no cofre",
+                "#FFFFFF", 20, true));
+        HorizontalScrollView filterScroll =
+                new HorizontalScrollView(this);
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterScroll.addView(filterRow);
+        filterCard.addView(filterScroll);
+        String[] filterIds = new String[VAULT_CATEGORIES.length + 1];
+        filterIds[0] = "todos";
+        System.arraycopy(VAULT_CATEGORIES, 0, filterIds, 1,
+                VAULT_CATEGORIES.length);
+        for (String filterId : filterIds) {
+            Button chip = button("todos".equals(filterId)
+                    ? "Tudo" : vaultCategoryLabel(filterId), false);
+            chip.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)));
+            chip.setOnClickListener(v -> {
+                vaultFilterCategory = filterId;
+                loadMarcoVaultItems(generation);
+            });
+            filterRow.addView(chip);
+        }
+        vaultStatusView = text("Carregando o cofre…",
+                "#E8E8E8", 16, false);
+        filterCard.addView(vaultStatusView);
+        vaultListBox = new LinearLayout(this);
+        vaultListBox.setOrientation(LinearLayout.VERTICAL);
+        filterCard.addView(vaultListBox);
+        content.addView(filterCard);
+
+        // Guardar novo item (texto ou arquivo).
+        LinearLayout addCard = card();
+        addCard.addView(text("Guardar no cofre",
+                "#FFFFFF", 20, true));
+        addCard.addView(text("Não guarde senha, número de cartão "
+                + "nem chave Pix completa. Comprovante entra como "
+                + "foto/PDF + número do usuário + referência do "
+                + "pedido.", "#E8E8E8", 15, false));
+        Button categoryButton = button("Categoria: "
+                + vaultCategoryLabel(vaultAddCategory), false);
+        categoryButton.setOnClickListener(v ->
+                new AlertDialog.Builder(this)
+                        .setTitle("Categoria do cofre")
+                        .setItems(VAULT_CATEGORY_LABELS,
+                                (dialog, which) -> {
+                                    vaultAddCategory =
+                                            VAULT_CATEGORIES[which];
+                                    categoryButton.setText(
+                                            "Categoria: "
+                                            + vaultCategoryLabel(
+                                                    vaultAddCategory));
+                                })
+                        .show());
+        addCard.addView(categoryButton);
+        EditText itemTitle = input("Título", "");
+        addCard.addView(itemTitle);
+        EditText itemBody = input(
+                "Texto / informação / mensagem / resumo", "");
+        itemBody.setSingleLine(false);
+        itemBody.setMinLines(4);
+        itemBody.setGravity(Gravity.TOP);
+        addCard.addView(itemBody);
+        EditText related = input(
+                "Nº do usuário relacionado (se tiver)", "");
+        related.setInputType(InputType.TYPE_CLASS_NUMBER);
+        addCard.addView(related);
+        EditText sourceRef = input(
+                "Referência (pedido, live, relatório…)", "");
+        addCard.addView(sourceRef);
+        Button saveNote = button("Guardar texto no cofre", true);
+        saveNote.setOnClickListener(v -> saveMarcoVaultNote(
+                generation, itemTitle, itemBody, related,
+                sourceRef));
+        addCard.addView(saveNote);
+        Button publishFile = button(
+                "Publicar arquivo no cofre (vídeo/foto/PDF)",
+                false);
+        publishFile.setOnClickListener(v -> pickMarcoVaultFile(
+                itemTitle, itemBody, related, sourceRef));
+        addCard.addView(publishFile);
+        content.addView(addCard);
+
+        // Referências do Firebase: o dado continua na coleção
+        // de origem; o cofre guarda só o resumo mínimo.
+        LinearLayout refCard = card();
+        refCard.addView(text("Referências do Firebase",
+                "#FFFFFF", 20, true));
+        refCard.addView(text("Usuários, compras e relatórios já "
+                + "ficam registrados no Firebase. Aqui você vê o "
+                + "resumo e guarda a referência no cofre, sem "
+                + "copiar dado privado nem de pagamento.",
+                "#E8E8E8", 15, false));
+        Button usersRef = button("Usuários recentes", false);
+        usersRef.setOnClickListener(v ->
+                loadMarcoVaultReferences(generation, "users"));
+        refCard.addView(usersRef);
+        Button ordersRef = button(
+                "Compras / comprovantes recentes", false);
+        ordersRef.setOnClickListener(v ->
+                loadMarcoVaultReferences(generation, "orders"));
+        refCard.addView(ordersRef);
+        Button reportsRef = button("Relatórios recentes", false);
+        reportsRef.setOnClickListener(v ->
+                loadMarcoVaultReferences(generation, "reports"));
+        refCard.addView(reportsRef);
+        vaultReferenceBox = new LinearLayout(this);
+        vaultReferenceBox.setOrientation(LinearLayout.VERTICAL);
+        refCard.addView(vaultReferenceBox);
+        content.addView(refCard);
+
+        loadMarcoVaultItems(generation);
+    }
+
+    private long vaultRelatedNumber(EditText related) {
+        try {
+            String raw = related.getText().toString().trim();
+            if (raw.isEmpty()) return 0L;
+            return Math.max(0L, Long.parseLong(raw));
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private Map<String, Object> marcoVaultPayload(String category,
+            String title, String body, String storagePath,
+            String fileName, String contentType, long sizeBytes,
+            long relatedMemberNumber, String sourceRef) {
+        Map<String, Object> data = new HashMap<>();
+        data.put("ownerUid", AccountSync.currentUid());
+        data.put("category", category);
+        data.put("title", title.length() > 200
+                ? title.substring(0, 200) : title);
+        data.put("body", body.length() > 10000
+                ? body.substring(0, 10000) : body);
+        data.put("storagePath", storagePath);
+        data.put("fileName", fileName);
+        data.put("contentType", contentType);
+        data.put("sizeBytes", sizeBytes);
+        data.put("relatedMemberNumber", relatedMemberNumber);
+        data.put("sourceRef", sourceRef.length() > 200
+                ? sourceRef.substring(0, 200) : sourceRef);
+        data.put("createdAt", FieldValue.serverTimestamp());
+        data.put("updatedAt", FieldValue.serverTimestamp());
+        return data;
+    }
+
+    private void saveMarcoVaultNote(int generation,
+            EditText itemTitle, EditText itemBody,
+            EditText related, EditText sourceRef) {
+        if (!vaultStillOpen(generation)) return;
+        String title = itemTitle.getText().toString().trim();
+        String body = itemBody.getText().toString().trim();
+        if (title.isEmpty() && body.isEmpty()) {
+            Toast.makeText(this, "Escreva um título ou texto "
+                    + "para guardar.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (title.isEmpty()) title = vaultCategoryLabel(
+                vaultAddCategory);
+        FirebaseBackend.firestore().collection("marco_vault_items")
+                .add(marcoVaultPayload(vaultAddCategory, title, body,
+                        "", "", "", 0L, vaultRelatedNumber(related),
+                        sourceRef.getText().toString().trim()))
+                .addOnSuccessListener(done -> {
+                    if (!vaultStillOpen(generation)) return;
+                    itemTitle.setText("");
+                    itemBody.setText("");
+                    related.setText("");
+                    sourceRef.setText("");
+                    Toast.makeText(this, "Guardado no cofre.",
+                            Toast.LENGTH_SHORT).show();
+                    loadMarcoVaultItems(generation);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    Toast.makeText(this, "Não consegui guardar "
+                            + "agora. Confira a internet e se as "
+                            + "regras do cofre já foram publicadas.",
+                            Toast.LENGTH_LONG).show();
+                });
+    }
+
+    private void pickMarcoVaultFile(EditText itemTitle,
+            EditText itemBody, EditText related,
+            EditText sourceRef) {
+        if (!vaultUnlocked) return;
+        vaultPendingTitle = itemTitle.getText().toString().trim();
+        vaultPendingBody = itemBody.getText().toString().trim();
+        vaultPendingRelated = vaultRelatedNumber(related);
+        vaultPendingSourceRef =
+                sourceRef.getText().toString().trim();
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        if ("video_secreto".equals(vaultAddCategory)
+                || "video_live_removido".equals(vaultAddCategory)) {
+            intent.setType("video/*");
+        } else if ("foto".equals(vaultAddCategory)) {
+            intent.setType("image/*");
+        } else if ("comprovante".equals(vaultAddCategory)) {
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                    new String[]{"image/*", "application/pdf"});
+        } else {
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "video/*", "image/*", "application/pdf",
+                    "text/plain"});
+        }
+        vaultPickerInFlight = true;
+        try {
+            startActivityForResult(intent, REQ_VAULT_FILE);
+        } catch (Exception e) {
+            vaultPickerInFlight = false;
+            Toast.makeText(this, "Não encontrei seletor de "
+                    + "arquivo neste aparelho.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void uploadMarcoVaultFile(Uri uri) {
+        final int generation = vaultGeneration;
+        final String category = vaultAddCategory;
+        final String pendingTitle = vaultPendingTitle;
+        final String pendingBody = vaultPendingBody;
+        final long pendingRelated = vaultPendingRelated;
+        final String pendingSourceRef = vaultPendingSourceRef;
+        if (vaultStatusView != null) {
+            vaultStatusView.setText("Preparando o arquivo…");
+        }
+        // Nome/tamanho/tipo fora da tela principal (sem ANR).
+        new Thread(() -> {
+            String fileName = "arquivo";
+            long sizeBytes = -1L;
+            String contentType = getContentResolver().getType(uri);
+            Cursor cursor = null;
+            try {
+                cursor = getContentResolver().query(uri,
+                        new String[]{
+                                android.provider.OpenableColumns
+                                        .DISPLAY_NAME,
+                                android.provider.OpenableColumns
+                                        .SIZE},
+                        null, null, null);
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameIndex = cursor.getColumnIndex(
+                            android.provider.OpenableColumns
+                                    .DISPLAY_NAME);
+                    int sizeIndex = cursor.getColumnIndex(
+                            android.provider.OpenableColumns.SIZE);
+                    if (nameIndex >= 0
+                            && !cursor.isNull(nameIndex)) {
+                        fileName = cursor.getString(nameIndex);
+                    }
+                    if (sizeIndex >= 0
+                            && !cursor.isNull(sizeIndex)) {
+                        sizeBytes = cursor.getLong(sizeIndex);
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (cursor != null) cursor.close();
+            }
+            final String safeName = fileName == null
+                    || fileName.trim().isEmpty() ? "arquivo"
+                    : fileName.trim().replaceAll(
+                            "[^A-Za-z0-9._-]", "_");
+            final long safeSize = sizeBytes;
+            final String safeType = contentType == null
+                    ? "" : contentType;
+            handler.post(() -> {
+                if (!vaultStillOpen(generation)) return;
+                boolean typeOk = safeType.startsWith("video/")
+                        || safeType.startsWith("image/")
+                        || "application/pdf".equals(safeType)
+                        || "text/plain".equals(safeType);
+                if (!typeOk) {
+                    Toast.makeText(this, "Esse tipo de arquivo "
+                            + "não entra no cofre. Use vídeo, "
+                            + "foto, PDF ou texto.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (safeSize > 200L * 1024L * 1024L) {
+                    Toast.makeText(this, "Arquivo maior que "
+                            + "200 MB não entra no cofre.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                String uid = AccountSync.currentUid();
+                String itemId = FirebaseBackend.firestore()
+                        .collection("marco_vault_items")
+                        .document().getId();
+                String storagePath = "marco_vault/" + uid + "/"
+                        + itemId + "/" + safeName;
+                com.google.firebase.storage.StorageReference ref =
+                        FirebaseBackend.storage().getReference()
+                                .child(storagePath);
+                com.google.firebase.storage.StorageMetadata metadata =
+                        new com.google.firebase.storage
+                                .StorageMetadata.Builder()
+                                .setContentType(safeType)
+                                .setCustomMetadata("purpose",
+                                        "marco_vault")
+                                .setCustomMetadata("category",
+                                        category)
+                                .build();
+                final int[] lastPercent = {-1};
+                ref.putFile(uri, metadata)
+                        .addOnProgressListener(snapshot -> {
+                            long total = snapshot.getTotalByteCount();
+                            if (total <= 0
+                                    || !vaultStillOpen(generation)
+                                    || vaultStatusView == null) {
+                                return;
+                            }
+                            int percent = (int) (100L
+                                    * snapshot.getBytesTransferred()
+                                    / total);
+                            if (percent != lastPercent[0]
+                                    && percent % 5 == 0) {
+                                lastPercent[0] = percent;
+                                vaultStatusView.setText(
+                                        "Guardando no cofre… "
+                                        + percent + "%");
+                            }
+                        })
+                        .addOnSuccessListener(done -> {
+                            String title = pendingTitle.isEmpty()
+                                    ? safeName : pendingTitle;
+                            FirebaseBackend.firestore()
+                                    .collection("marco_vault_items")
+                                    .document(itemId)
+                                    .set(marcoVaultPayload(category,
+                                            title, pendingBody,
+                                            storagePath, safeName,
+                                            safeType,
+                                            Math.max(0L, safeSize),
+                                            pendingRelated,
+                                            pendingSourceRef))
+                                    .addOnSuccessListener(saved -> {
+                                        if (!vaultStillOpen(
+                                                generation)) {
+                                            return;
+                                        }
+                                        Toast.makeText(this,
+                                                "Arquivo guardado "
+                                                + "no cofre.",
+                                                Toast.LENGTH_SHORT)
+                                                .show();
+                                        loadMarcoVaultItems(
+                                                generation);
+                                    })
+                                    .addOnFailureListener(e -> {
+                                        // Sem registro, sem arquivo
+                                        // órfão escondido.
+                                        ref.delete();
+                                        if (!vaultStillOpen(
+                                                generation)) {
+                                            return;
+                                        }
+                                        Toast.makeText(this,
+                                                "Arquivo subiu, mas "
+                                                + "o registro falhou "
+                                                + "e ele foi apagado. "
+                                                + "Tente de novo.",
+                                                Toast.LENGTH_LONG)
+                                                .show();
+                                    });
+                        })
+                        .addOnFailureListener(e -> {
+                            if (!vaultStillOpen(generation)) return;
+                            Toast.makeText(this, "Não consegui "
+                                    + "guardar o arquivo. Confira "
+                                    + "a internet e se as regras "
+                                    + "do cofre já foram "
+                                    + "publicadas.",
+                                    Toast.LENGTH_LONG).show();
+                            loadMarcoVaultItems(generation);
+                        });
+            });
+        }).start();
+    }
+
+    private void loadMarcoVaultItems(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultListBox == null) return;
+        if (vaultStatusView != null) {
+            vaultStatusView.setText("Carregando o cofre…");
+        }
+        FirebaseBackend.firestore().collection("marco_vault_items")
+                .orderBy("createdAt",
+                        com.google.firebase.firestore.Query
+                                .Direction.DESCENDING)
+                .limit(50)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultListBox == null) return;
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs =
+                            new ArrayList<>();
+                    if (snapshot != null) {
+                        for (com.google.firebase.firestore
+                                .DocumentSnapshot doc
+                                : snapshot.getDocuments()) {
+                            if ("todos".equals(vaultFilterCategory)
+                                    || vaultFilterCategory.equals(
+                                            doc.getString(
+                                                    "category"))) {
+                                docs.add(doc);
+                            }
+                        }
+                    }
+                    vaultListBox.removeAllViews();
+                    if (vaultStatusView != null) {
+                        vaultStatusView.setText(docs.isEmpty()
+                                ? "Nada guardado nesta categoria "
+                                        + "ainda."
+                                : docs.size() + " item(ns) no cofre "
+                                        + "(50 mais recentes).");
+                    }
+                    renderMarcoVaultItems(generation, docs, 0);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    if (vaultStatusView != null) {
+                        vaultStatusView.setText("Não consegui abrir "
+                                + "o cofre agora. Confira a "
+                                + "internet e se as regras do cofre "
+                                + "já foram publicadas no Firebase.");
+                    }
+                });
+    }
+
+    // Monta a lista em lotes pequenos entre quadros (sem ANR).
+    private void renderMarcoVaultItems(int generation,
+            List<com.google.firebase.firestore.DocumentSnapshot> docs,
+            int start) {
+        if (!vaultStillOpen(generation)
+                || vaultListBox == null) return;
+        int end = Math.min(docs.size(), start + 10);
+        for (int i = start; i < end; i++) {
+            vaultListBox.addView(marcoVaultItemView(
+                    generation, docs.get(i)));
+        }
+        if (end < docs.size()) {
+            handler.postDelayed(() -> renderMarcoVaultItems(
+                    generation, docs, end), 16);
+        }
+    }
+
+    private View marcoVaultItemView(int generation,
+            com.google.firebase.firestore.DocumentSnapshot doc) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(12), 0, dp(4));
+        String category = doc.getString("category");
+        String title = doc.getString("title");
+        String body = doc.getString("body");
+        String storagePath = doc.getString("storagePath");
+        String contentType = doc.getString("contentType");
+        Long related = doc.getLong("relatedMemberNumber");
+        String sourceRef = doc.getString("sourceRef");
+        com.google.firebase.Timestamp createdAt =
+                doc.getTimestamp("createdAt");
+        String when = createdAt == null ? ""
+                : new java.text.SimpleDateFormat(
+                        "dd/MM/yyyy HH:mm", Locale.ROOT)
+                        .format(createdAt.toDate());
+        box.addView(text(vaultCategoryLabel(category) + " • "
+                + (title == null ? "" : title),
+                "#FFFFFF", 17, true));
+        StringBuilder detail = new StringBuilder();
+        if (!when.isEmpty()) detail.append(when);
+        if (related != null && related > 0) {
+            detail.append(detail.length() == 0 ? "" : " • ")
+                    .append("usuário nº ").append(related);
+        }
+        if (sourceRef != null && !sourceRef.isEmpty()) {
+            detail.append(detail.length() == 0 ? "" : " • ")
+                    .append(sourceRef);
+        }
+        if (detail.length() > 0) {
+            box.addView(text(detail.toString(),
+                    "#B9F6CA", 14, false));
+        }
+        if (body != null && !body.isEmpty()) {
+            String preview = body.length() > 400
+                    ? body.substring(0, 400) + "…" : body;
+            TextView bodyView = text(preview, "#E8E8E8", 15, false);
+            bodyView.setOnClickListener(v ->
+                    new AlertDialog.Builder(this)
+                            .setTitle(title == null ? "Cofre" : title)
+                            .setMessage(body)
+                            .setPositiveButton("Fechar", null)
+                            .show());
+            box.addView(bodyView);
+        }
+        if (storagePath != null && !storagePath.isEmpty()) {
+            Button open = button("Abrir arquivo", false);
+            open.setOnClickListener(v -> {
+                if (!vaultStillOpen(generation)) return;
+                FirebaseBackend.storage().getReference()
+                        .child(storagePath).getDownloadUrl()
+                        .addOnSuccessListener(uri -> {
+                            if (!vaultStillOpen(generation)) return;
+                            Intent intent = new Intent(
+                                    Intent.ACTION_VIEW);
+                            intent.setDataAndType(uri,
+                                    contentType == null
+                                            || contentType.isEmpty()
+                                            ? "*/*" : contentType);
+                            intent.addFlags(Intent
+                                    .FLAG_GRANT_READ_URI_PERMISSION);
+                            try {
+                                startActivity(Intent.createChooser(
+                                        intent, "Abrir do cofre"));
+                            } catch (Exception e) {
+                                Toast.makeText(this, "Não encontrei "
+                                        + "aplicativo para abrir "
+                                        + "este arquivo.",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        })
+                        .addOnFailureListener(e -> {
+                            if (!vaultStillOpen(generation)) return;
+                            Toast.makeText(this, "Não consegui "
+                                    + "abrir o arquivo agora.",
+                                    Toast.LENGTH_LONG).show();
+                        });
+            });
+            box.addView(open);
+        }
+        Button delete = button("Apagar do cofre", false);
+        delete.setOnClickListener(v ->
+                new AlertDialog.Builder(this)
+                        .setTitle("Apagar do cofre")
+                        .setMessage("Apagar este item do cofre "
+                                + "para sempre?")
+                        .setPositiveButton("Apagar", (dialog, which) ->
+                                deleteMarcoVaultItem(generation, doc))
+                        .setNegativeButton("Cancelar", null)
+                        .show());
+        box.addView(delete);
+        return box;
+    }
+
+    private void deleteMarcoVaultItem(int generation,
+            com.google.firebase.firestore.DocumentSnapshot doc) {
+        if (!vaultStillOpen(generation)) return;
+        String storagePath = doc.getString("storagePath");
+        Runnable deleteDoc = () -> doc.getReference().delete()
+                .addOnSuccessListener(done -> {
+                    if (!vaultStillOpen(generation)) return;
+                    Toast.makeText(this, "Apagado do cofre.",
+                            Toast.LENGTH_SHORT).show();
+                    loadMarcoVaultItems(generation);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    Toast.makeText(this, "Não consegui apagar "
+                            + "agora.", Toast.LENGTH_LONG).show();
+                });
+        if (storagePath == null || storagePath.isEmpty()) {
+            deleteDoc.run();
+        } else {
+            FirebaseBackend.storage().getReference()
+                    .child(storagePath).delete()
+                    .addOnSuccessListener(done -> deleteDoc.run())
+                    .addOnFailureListener(e -> {
+                        // Arquivo já sumiu: apaga o registro.
+                        deleteDoc.run();
+                    });
+        }
+    }
+
+    private void loadMarcoVaultReferences(int generation,
+            String kind) {
+        if (!vaultStillOpen(generation)
+                || vaultReferenceBox == null) return;
+        vaultReferenceBox.removeAllViews();
+        vaultReferenceBox.addView(text("Carregando…",
+                "#E8E8E8", 15, false));
+        com.google.firebase.firestore.Query query;
+        if ("users".equals(kind)) {
+            query = FirebaseBackend.firestore().collection("users")
+                    .orderBy("memberNumber",
+                            com.google.firebase.firestore.Query
+                                    .Direction.DESCENDING)
+                    .limit(20);
+        } else if ("orders".equals(kind)) {
+            query = FirebaseBackend.firestore()
+                    .collection("diamondOrders")
+                    .orderBy("createdAt",
+                            com.google.firebase.firestore.Query
+                                    .Direction.DESCENDING)
+                    .limit(20);
+        } else {
+            query = FirebaseBackend.firestore()
+                    .collection("reports")
+                    .orderBy("createdAt",
+                            com.google.firebase.firestore.Query
+                                    .Direction.DESCENDING)
+                    .limit(20);
+        }
+        query.get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultReferenceBox == null) return;
+                    vaultReferenceBox.removeAllViews();
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs =
+                            snapshot == null
+                                    ? new ArrayList<>()
+                                    : snapshot.getDocuments();
+                    if (docs.isEmpty()) {
+                        vaultReferenceBox.addView(text(
+                                "Nada encontrado.",
+                                "#E8E8E8", 15, false));
+                        return;
+                    }
+                    renderMarcoVaultReferences(generation, kind,
+                            docs, 0);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)
+                            || vaultReferenceBox == null) return;
+                    vaultReferenceBox.removeAllViews();
+                    vaultReferenceBox.addView(text(
+                            "Não consegui carregar agora. Confira "
+                            + "a internet e as regras publicadas.",
+                            "#FFCDD2", 15, false));
+                });
+    }
+
+    private void renderMarcoVaultReferences(int generation,
+            String kind,
+            List<com.google.firebase.firestore.DocumentSnapshot> docs,
+            int start) {
+        if (!vaultStillOpen(generation)
+                || vaultReferenceBox == null) return;
+        int end = Math.min(docs.size(), start + 10);
+        for (int i = start; i < end; i++) {
+            vaultReferenceBox.addView(marcoVaultReferenceView(
+                    generation, kind, docs.get(i)));
+        }
+        if (end < docs.size()) {
+            handler.postDelayed(() ->
+                    renderMarcoVaultReferences(generation, kind,
+                            docs, end), 16);
+        }
+    }
+
+    private View marcoVaultReferenceView(int generation, String kind,
+            com.google.firebase.firestore.DocumentSnapshot doc) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(10), 0, dp(2));
+        String title;
+        String summary;
+        String category;
+        long related = 0L;
+        String sourceRef;
+        if ("users".equals(kind)) {
+            Long number = doc.getLong("memberNumber");
+            related = number == null ? 0L : number;
+            String name = doc.getString("displayName");
+            String username = doc.getString("username");
+            title = "Usuário nº " + related;
+            summary = (name == null ? "" : name)
+                    + (username == null ? "" : " (@" + username + ")");
+            category = "informacao";
+            sourceRef = "users/" + doc.getId();
+        } else if ("orders".equals(kind)) {
+            Long number = doc.getLong("memberNumber");
+            Long diamonds = doc.getLong("diamonds");
+            Double amount = doc.getDouble("amountReais");
+            String status = doc.getString("status");
+            related = number == null ? 0L : number;
+            title = "Compra do usuário nº " + related;
+            summary = (diamonds == null ? 0 : diamonds)
+                    + " diamantes • R$ "
+                    + String.format(Locale.ROOT, "%.2f",
+                            amount == null ? 0.0 : amount)
+                    + " • " + (status == null ? "" : status)
+                    + " • pedido " + doc.getId();
+            category = "comprovante";
+            sourceRef = "diamondOrders/" + doc.getId();
+        } else {
+            Long number = doc.getLong("targetMemberNumber");
+            String reason = doc.getString("reason");
+            String status = doc.getString("status");
+            related = number == null ? 0L : number;
+            title = "Relatório do usuário nº " + related;
+            summary = (reason == null ? "" : reason)
+                    + " • " + (status == null ? "" : status)
+                    + " • relatório " + doc.getId();
+            category = "relatorio";
+            sourceRef = "reports/" + doc.getId();
+        }
+        box.addView(text(title, "#FFFFFF", 16, true));
+        box.addView(text(summary, "#E8E8E8", 15, false));
+        final String saveCategory = category;
+        final String saveTitle = title;
+        final String saveSummary = summary;
+        final long saveRelated = related;
+        final String saveSourceRef = sourceRef;
+        Button save = button("Guardar referência no cofre", false);
+        save.setOnClickListener(v -> {
+            if (!vaultStillOpen(generation)) return;
+            FirebaseBackend.firestore()
+                    .collection("marco_vault_items")
+                    .add(marcoVaultPayload(saveCategory, saveTitle,
+                            saveSummary, "", "", "", 0L, saveRelated,
+                            saveSourceRef))
+                    .addOnSuccessListener(done -> {
+                        if (!vaultStillOpen(generation)) return;
+                        Toast.makeText(this,
+                                "Referência guardada no cofre.",
+                                Toast.LENGTH_SHORT).show();
+                        loadMarcoVaultItems(generation);
+                    })
+                    .addOnFailureListener(e -> {
+                        if (!vaultStillOpen(generation)) return;
+                        Toast.makeText(this, "Não consegui "
+                                + "guardar a referência agora.",
+                                Toast.LENGTH_LONG).show();
+                    });
+        });
+        box.addView(save);
+        return box;
     }
 
     private void stopLocalPlayer() {
@@ -19956,6 +20868,25 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Não ouvi nada. Toque no microfone e fale de novo.",
                         Toast.LENGTH_LONG).show();
             }
+            return;
+        }
+        if (requestCode == REQ_VAULT_FILE) {
+            vaultPickerInFlight = false;
+            vaultPickerReturning = true;
+            if (resultCode != RESULT_OK || data == null
+                    || data.getData() == null) {
+                Toast.makeText(this, "Nenhum arquivo escolhido. "
+                        + "Nada foi guardado no cofre.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!vaultUnlocked || !"player".equals(section)) {
+                Toast.makeText(this, "Cofre trancado. Abra de novo "
+                        + "com a senha para guardar o arquivo.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            uploadMarcoVaultFile(data.getData());
             return;
         }
         if (requestCode == REQ_SUPPORT_PHOTO_CAMERA) {
