@@ -87,7 +87,7 @@ public class AcessoPrivadoActivity extends Activity {
         scroll.setFillViewport(true);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(18), dp(18), dp(28));
+        root.setPadding(dp(12), dp(14), dp(12), dp(28));
         scroll.addView(root, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -575,6 +575,9 @@ public class AcessoPrivadoActivity extends Activity {
         root.addView(row);
     }
 
+    // Espaco ampliado (0.47.78): perfis e publicacoes carregam em
+    // paginas (botao "carregar mais"), sem teto de 100 pessoas /
+    // 50 publicacoes, e a tela monta em lotes para nao travar.
     private void showPeople() {
         startCallListener();
         final int gen = newScreen();
@@ -586,66 +589,114 @@ public class AcessoPrivadoActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         root.addView(list);
         list.addView(text("Carregando pessoas…", "#D8D8E8", 15, false));
-        db().collection("access_board_profiles").limit(100).get()
-                .addOnSuccessListener(snap -> {
-                    if (gen != screenGen) return;
-                    List<DocumentSnapshot> people =
-                            new ArrayList<>(snap.getDocuments());
-                    renderPeople(list, people, "");
-                    search.addTextChangedListener(
-                            new android.text.TextWatcher() {
-                        @Override public void beforeTextChanged(
-                                CharSequence s, int a, int b, int c) { }
-                        @Override public void onTextChanged(
-                                CharSequence s, int a, int b, int c) {
-                            renderPeople(list, people, s.toString());
+        Button more = button("Carregar mais pessoas", false);
+        more.setVisibility(View.GONE);
+        root.addView(more);
+        final List<DocumentSnapshot> people = new ArrayList<>();
+        final DocumentSnapshot[] last = {null};
+        final Runnable[] loadPage = new Runnable[1];
+        loadPage[0] = () -> {
+            more.setEnabled(false);
+            com.google.firebase.firestore.Query query = db()
+                    .collection("access_board_profiles")
+                    .orderBy(com.google.firebase.firestore
+                            .FieldPath.documentId())
+                    .limit(100);
+            if (last[0] != null) query = query.startAfter(last[0]);
+            query.get()
+                    .addOnSuccessListener(snap -> {
+                        if (gen != screenGen) return;
+                        List<DocumentSnapshot> docs = snap.getDocuments();
+                        if (!docs.isEmpty())
+                            last[0] = docs.get(docs.size() - 1);
+                        people.addAll(docs);
+                        renderPeople(list, people,
+                                search.getText().toString(), gen);
+                        more.setVisibility(docs.size() >= 100
+                                ? View.VISIBLE : View.GONE);
+                        more.setEnabled(true);
+                    })
+                    .addOnFailureListener(e -> {
+                        if (gen != screenGen) return;
+                        more.setEnabled(true);
+                        if (people.isEmpty()) {
+                            list.removeAllViews();
+                            list.addView(text(
+                                    "Não consegui carregar agora.",
+                                    "#FFD54F", 15, false));
+                        } else {
+                            toast("Não consegui carregar mais agora.");
                         }
-                        @Override public void afterTextChanged(
-                                android.text.Editable s) { }
                     });
-                })
-                .addOnFailureListener(e -> {
-                    if (gen != screenGen) return;
-                    list.removeAllViews();
-                    list.addView(text("Não consegui carregar agora.",
-                            "#FFD54F", 15, false));
-                });
+        };
+        more.setOnClickListener(v -> loadPage[0].run());
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(
+                    CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(
+                    CharSequence s, int a, int b, int c) {
+                renderPeople(list, people, s.toString(), gen);
+            }
+            @Override public void afterTextChanged(
+                    android.text.Editable s) { }
+        });
+        loadPage[0].run();
     }
 
     private void renderPeople(LinearLayout list,
-                              List<DocumentSnapshot> people, String query) {
+                              List<DocumentSnapshot> people,
+                              String query, int gen) {
         list.removeAllViews();
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        int shown = 0;
+        List<DocumentSnapshot> filtered = new ArrayList<>();
         for (DocumentSnapshot doc : people) {
             String name = safe(doc.getString("name"));
             Long number = doc.getLong("userNumber");
             String numberText = number == null ? "" : String.valueOf(number);
             if (!q.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(q)
                     && !numberText.contains(q)) continue;
-            shown++;
-            LinearLayout card = card();
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView photo = thumb(doc.getString("photoBase64"), 64);
-            row.addView(photo);
-            LinearLayout info = new LinearLayout(this);
-            info.setOrientation(LinearLayout.VERTICAL);
-            info.setPadding(dp(12), 0, 0, 0);
-            info.addView(text(name, "#111118", 18, true));
-            Long age = doc.getLong("age");
-            info.addView(text("nº " + numberText
-                    + (age == null ? "" : " · " + age + " anos"),
-                    "#444455", 14, false));
-            row.addView(info);
-            card.addView(row);
-            card.setOnClickListener(v -> showProfile(doc));
-            list.addView(card);
+            filtered.add(doc);
         }
-        if (shown == 0)
+        if (filtered.isEmpty()) {
             list.addView(text("Nenhuma pessoa encontrada.",
                     "#D8D8E8", 15, false));
+            return;
+        }
+        // Lotes de 20 cartoes por quadro: muito mais perfis sem ANR.
+        final int[] index = {0};
+        final Runnable[] batch = new Runnable[1];
+        batch[0] = () -> {
+            if (gen != screenGen) return;
+            int end = Math.min(filtered.size(), index[0] + 20);
+            for (; index[0] < end; index[0]++) {
+                DocumentSnapshot doc = filtered.get(index[0]);
+                String name = safe(doc.getString("name"));
+                Long number = doc.getLong("userNumber");
+                String numberText =
+                        number == null ? "" : String.valueOf(number);
+                LinearLayout card = card();
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                ImageView photo = thumb(doc.getString("photoBase64"), 64);
+                row.addView(photo);
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                info.setPadding(dp(12), 0, 0, 0);
+                info.addView(text(name, "#111118", 18, true));
+                Long age = doc.getLong("age");
+                info.addView(text("nº " + numberText
+                        + (age == null ? "" : " · " + age + " anos"),
+                        "#444455", 14, false));
+                row.addView(info);
+                card.addView(row);
+                card.setOnClickListener(v -> showProfile(doc));
+                list.addView(card);
+            }
+            if (index[0] < filtered.size())
+                list.postDelayed(batch[0], 16);
+        };
+        batch[0].run();
     }
 
     private void showProfile(DocumentSnapshot profile) {
@@ -704,13 +755,13 @@ public class AcessoPrivadoActivity extends Activity {
         root.addView(posts);
         posts.addView(text("Carregando…", "#D8D8E8", 15, false));
         db().collection("access_board_posts")
-                .whereEqualTo("uid", targetUid).limit(50).get()
+                .whereEqualTo("uid", targetUid).limit(100).get()
                 .addOnSuccessListener(snap -> {
                     if (gen != screenGen) return;
                     List<DocumentSnapshot> docs =
                             new ArrayList<>(snap.getDocuments());
                     sortByCreatedDesc(docs);
-                    renderPosts(posts, docs, () -> showProfile(profile));
+                    renderPosts(posts, docs, () -> showProfile(profile), false, gen);
                 })
                 .addOnFailureListener(e -> {
                     if (gen != screenGen) return;
@@ -826,33 +877,69 @@ public class AcessoPrivadoActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         root.addView(list);
         list.addView(text("Carregando publicações…", "#D8D8E8", 15, false));
-        db().collection("access_board_posts")
-                .orderBy("createdAt",
-                        com.google.firebase.firestore.Query.Direction.DESCENDING)
-                .limit(50).get()
-                .addOnSuccessListener(snap -> {
-                    if (gen != screenGen) return;
-                    renderPosts(list,
-                            new ArrayList<>(snap.getDocuments()),
-                            this::showPosts);
-                })
-                .addOnFailureListener(e -> {
-                    if (gen != screenGen) return;
-                    list.removeAllViews();
-                    list.addView(text("Não consegui carregar agora.",
-                            "#FFD54F", 15, false));
-                });
+        Button more = button("Carregar mais publicações", false);
+        more.setVisibility(View.GONE);
+        root.addView(more);
+        final DocumentSnapshot[] last = {null};
+        final boolean[] firstPage = {true};
+        final Runnable[] loadPage = new Runnable[1];
+        loadPage[0] = () -> {
+            more.setEnabled(false);
+            com.google.firebase.firestore.Query query = db()
+                    .collection("access_board_posts")
+                    .orderBy("createdAt",
+                            com.google.firebase.firestore.Query
+                                    .Direction.DESCENDING)
+                    .limit(50);
+            if (last[0] != null) query = query.startAfter(last[0]);
+            query.get()
+                    .addOnSuccessListener(snap -> {
+                        if (gen != screenGen) return;
+                        List<DocumentSnapshot> docs =
+                                new ArrayList<>(snap.getDocuments());
+                        if (!docs.isEmpty())
+                            last[0] = docs.get(docs.size() - 1);
+                        renderPosts(list, docs, this::showPosts,
+                                !firstPage[0], gen);
+                        firstPage[0] = false;
+                        more.setVisibility(docs.size() >= 50
+                                ? View.VISIBLE : View.GONE);
+                        more.setEnabled(true);
+                    })
+                    .addOnFailureListener(e -> {
+                        if (gen != screenGen) return;
+                        more.setEnabled(true);
+                        if (firstPage[0]) {
+                            list.removeAllViews();
+                            list.addView(text(
+                                    "Não consegui carregar agora.",
+                                    "#FFD54F", 15, false));
+                        } else {
+                            toast("Não consegui carregar mais agora.");
+                        }
+                    });
+        };
+        more.setOnClickListener(v -> loadPage[0].run());
+        loadPage[0].run();
     }
 
     private void renderPosts(LinearLayout list,
-                             List<DocumentSnapshot> docs, Runnable refresh) {
-        list.removeAllViews();
-        if (docs.isEmpty()) {
+                             List<DocumentSnapshot> docs, Runnable refresh,
+                             boolean append, int gen) {
+        if (!append) list.removeAllViews();
+        if (docs.isEmpty() && !append) {
             list.addView(text("Nenhuma publicação ainda.",
                     "#D8D8E8", 15, false));
             return;
         }
-        for (DocumentSnapshot doc : docs) {
+        // Lotes de 10 cartoes por quadro: mais publicacoes sem ANR.
+        final int[] index = {0};
+        final Runnable[] batch = new Runnable[1];
+        batch[0] = () -> {
+            if (gen != screenGen) return;
+            int end = Math.min(docs.size(), index[0] + 10);
+            for (; index[0] < end; index[0]++) {
+                DocumentSnapshot doc = docs.get(index[0]);
             LinearLayout card = card();
             Long number = doc.getLong("userNumber");
             card.addView(text(safe(doc.getString("userName"))
@@ -863,9 +950,9 @@ public class AcessoPrivadoActivity extends Activity {
                 card.addView(text(body, "#222233", 16, false));
             String photo64 = safe(doc.getString("photoBase64"));
             if (!photo64.isEmpty()) {
-                ImageView image = thumb(photo64, 260);
+                ImageView image = thumb(photo64, 320);
                 LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(260));
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(320));
                 ip.setMargins(0, dp(10), 0, 0);
                 image.setLayoutParams(ip);
                 card.addView(image);
@@ -893,8 +980,12 @@ public class AcessoPrivadoActivity extends Activity {
                                 toast("Não consegui apagar agora.")));
                 card.addView(delete);
             }
-            list.addView(card);
-        }
+                list.addView(card);
+            }
+            if (index[0] < docs.size())
+                list.postDelayed(batch[0], 16);
+        };
+        batch[0].run();
     }
 
     // ---------- chat privado ----------
@@ -914,7 +1005,7 @@ public class AcessoPrivadoActivity extends Activity {
         root.addView(list);
         list.addView(text("Carregando conversas…", "#D8D8E8", 15, false));
         db().collection("access_board_chats")
-                .whereArrayContains("participants", uid).limit(50).get()
+                .whereArrayContains("participants", uid).limit(100).get()
                 .addOnSuccessListener(snap -> {
                     if (gen != screenGen) return;
                     list.removeAllViews();
