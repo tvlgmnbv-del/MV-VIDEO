@@ -422,7 +422,7 @@ public class LiveActivity extends Activity {
     }
 
     private void showMarcoPhoto() {
-        if (live || false || ageVerified) {
+        if (live || ageVerified) {
             hideMarcoPhoto();
             return;
         }
@@ -704,7 +704,7 @@ public class LiveActivity extends Activity {
         // aprovado OU verificação pendente (fotos com o Marco)
         // pode começar/continuar a live; bloqueado nesta conta
         // não faz mais live (resto da conta normal).
-        if (ageVerified || live || false) hideMarcoPhoto();
+        if (ageVerified || live) hideMarcoPhoto();
         if (!live) {
             boolean blocked = ModerationStore.isLiveBlocked(this);
             toggle.setEnabled(!blocked);
@@ -773,7 +773,6 @@ public class LiveActivity extends Activity {
     private void applyRemoteLiveBlock(String reason) {
         boolean wasLive = live || paused;
         ageVerified = false;
-        false = false;
         saveCachedVerificationState();
         ModerationStore.blockLivePermanently(this, reason);
         if (wasLive) stopLive();
@@ -813,7 +812,6 @@ public class LiveActivity extends Activity {
         status.setVisibility(android.view.View.VISIBLE);
         status.setText("Live bloqueada permanentemente nesta conta: " + reason
                 + ". O resto da sua conta continua normal.");
-        false = false;
         hideMarcoPhoto();
         updateLiveGate(false);
     }
