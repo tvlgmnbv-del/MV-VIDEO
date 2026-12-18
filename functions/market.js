@@ -437,6 +437,32 @@ function requireAuth(request) {
   return request.auth.uid;
 }
 
+// Proteção de menores: presente também é contato. Adulto
+// confirmado não presenteia menor conhecido (ageProtection,
+// mantido por functions/childSafety.js a partir da data de
+// nascimento registrada), e quem foi marcado suspeito
+// (childSafetyBlocked) só presenteia adulto confirmado.
+async function assertGiftContactAllowed(fromUid, toUid) {
+  const [fromAge, toAge, fromModeration] = await Promise.all([
+    db.doc(`ageProtection/${fromUid}`).get().catch(() => null),
+    db.doc(`ageProtection/${toUid}`).get().catch(() => null),
+    db.doc(`moderation/${fromUid}`).get().catch(() => null),
+  ]);
+  const fromStatus = fromAge && fromAge.exists
+    ? String(fromAge.data().status || "") : "";
+  const toStatus = toAge && toAge.exists
+    ? String(toAge.data().status || "") : "";
+  const suspect = Boolean(fromModeration && fromModeration.exists
+    && fromModeration.data().childSafetyBlocked === true);
+  if ((fromStatus === "adult" && toStatus === "minor")
+      || (fromStatus === "minor" && toStatus === "adult")
+      || (suspect && toStatus !== "adult")) {
+    throw new HttpsError("permission-denied",
+      "Presente recusado pela proteção de menores. "
+      + "Nada foi debitado nem enviado.");
+  }
+}
+
 // Comprar presente no mercado: debita balance e guarda na mochila.
 // requestId do aparelho torna a compra idempotente (toque duplo/timeout
 // não cobra duas vezes).
@@ -561,6 +587,7 @@ exports.sendBackpackGift = onCall(FAST, async (request) => {
   if (liveHostUid && liveHostUid !== toUid) {
     throw new HttpsError("invalid-argument", "Presente da live só vai para o dono da live.");
   }
+  await assertGiftContactAllowed(uid, toUid);
   const itemRef = db.doc(`backpackItems/${itemId}`);
   const eventRef = db.doc(`giftEvents/${itemId}_${requestId}`);
   const receiverRef = db.doc(`diamondWallets/${toUid}`);
@@ -669,6 +696,7 @@ exports.sendLiveGift = onCall(FAST, async (request) => {
   const requestId = cleanId(request.data?.requestId) || String(Date.now());
   if (!hostUid) throw new HttpsError("invalid-argument", "Falta o dono da live.");
   if (hostUid === uid) throw new HttpsError("invalid-argument", "Você não pode presentear a si mesmo.");
+  await assertGiftContactAllowed(uid, hostUid);
   const cost = gift.price * quantity; // preço do servidor, nunca do celular
   const senderRef = db.doc(`diamondWallets/${uid}`);
   const hostWalletRef = db.doc(`diamondWallets/${hostUid}`);

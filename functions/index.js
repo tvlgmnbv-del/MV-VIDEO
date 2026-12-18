@@ -335,3 +335,5 @@ Object.assign(exports, require("./invite"));
 Object.assign(exports, require("./purchase"));
 // Acesso de Marco Lopes: notificação para os usuários (só Marco/apoio).
 Object.assign(exports, require("./developer"));
+// Proteção de menores: maioridade registrada, bloqueio adulto↔menor.
+Object.assign(exports, require("./childSafety"));
