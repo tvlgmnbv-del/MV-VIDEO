@@ -939,7 +939,7 @@ service cloud.firestore {
             ['uid', 'hostUid', 'username', 'name', 'memberNumber',
              'liveId', 'channel', 'engine', 'status', 'active',
              'startedAt', 'endedAt', 'updatedAt', 'desejoMeta',
-             'distributionBoost'])
+             'commentsEnabled', 'distributionBoost'])
         && request.resource.data.get('uid', '') == hostUid
         && (!('hostUid' in request.resource.data)
             || request.resource.data.hostUid == hostUid)
@@ -961,6 +961,8 @@ service cloud.firestore {
             || validText(request.resource.data.name, 80))
         && (!('active' in request.resource.data)
             || request.resource.data.active is bool)
+        && (!('commentsEnabled' in request.resource.data)
+            || request.resource.data.commentsEnabled is bool)
         && (!('desejoMeta' in request.resource.data)
             || (request.resource.data.desejoMeta is int
                 && request.resource.data.desejoMeta >= 1
@@ -976,10 +978,12 @@ service cloud.firestore {
         allow create, update: if signedIn()
           && request.auth.uid == viewerUid
           && request.resource.data.keys().hasOnly(
-              ['uid', 'username', 'active', 'lastSeenAt'])
+              ['uid', 'username', 'name', 'active', 'lastSeenAt'])
           && request.resource.data.get('uid', '') == viewerUid
           && (!('username' in request.resource.data)
               || validText(request.resource.data.username, 30))
+          && (!('name' in request.resource.data)
+              || validText(request.resource.data.name, 80))
           && (!('active' in request.resource.data)
               || request.resource.data.active is bool);
         allow delete: if false;
@@ -1086,16 +1090,22 @@ service cloud.firestore {
         }
       }
 
+      // Estrada dois da live: chat/chamada o aparelho publica;
+      // presente SO o servidor (Cloud Function confere saldo,
+      // desconta, credita o dono e publica o aviso). Celular
+      // nao finge presente nem balao.
       match /events/{eventId} {
         allow read: if signedIn();
         allow create: if signedIn()
           && request.resource.data.keys().hasOnly(
-              ['uid', 'name', 'type', 'text', 'giftEmoji',
-               'giftName', 'cost', 'createdAt'])
+              ['uid', 'name', 'username', 'type', 'text',
+               'giftEmoji', 'giftName', 'cost', 'createdAt'])
           && request.resource.data.get('uid', '')
               == request.auth.uid
           && request.resource.data.get('type', '')
-              in ['chat', 'gift', 'call']
+              in ['chat', 'call']
+          && (!('username' in request.resource.data)
+              || validText(request.resource.data.username, 30))
           && (!('name' in request.resource.data)
               || validText(request.resource.data.name, 80))
           && (!('text' in request.resource.data)
