@@ -76,6 +76,7 @@
                 <data android:scheme="vialike" android:host="perfil" />
                 <data android:scheme="vialaxia" android:host="profile" />
                 <data android:scheme="vialike" android:host="profile" />
+                <data android:scheme="vialaxia" android:host="convite" />
             </intent-filter>
             <!-- Link de entrada por e-mail do Firebase Auth. O link que
                  chega no e-mail usa /__/auth/action; sem esse caminho o
