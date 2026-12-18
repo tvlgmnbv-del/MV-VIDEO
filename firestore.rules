@@ -767,6 +767,13 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Link de convite uso único: só admin do Apoio lê; escrita só
+    // pela Cloud Function (Admin SDK), que guarda só o hash.
+    match /config/inviteLink {
+      allow read: if isSupportAdmin();
+      allow write: if false;
+    }
+
     // Contador de entrada para o nome de identificação (Gabriel03,
     // Matheus2ML): conta logada só lê e só soma 1 por vez, na mesma
     // transação que grava o perfil público com a identificação.
