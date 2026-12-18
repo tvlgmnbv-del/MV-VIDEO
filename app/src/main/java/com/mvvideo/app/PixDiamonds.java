@@ -90,6 +90,15 @@ final class PixDiamonds {
                             String userEmail,
                             int diamonds, String clientOrderId,
                             OrderCallback callback) {
+        // Só pacote da tabela oficial (2 diamantes = R$ 1,00).
+        // O servidor confere pacote e preço de novo: o celular
+        // nunca decide quanto credita.
+        boolean packOk = false;
+        for (int pack : PACK_DIAMONDS) if (pack == diamonds) packOk = true;
+        if (!packOk || uid == null || uid.isEmpty()) {
+            callback.onError("Pacote de diamantes inválido.");
+            return;
+        }
         long now = System.currentTimeMillis();
         Map<String, Object> order = new HashMap<>();
         order.put("uid", uid);
@@ -104,7 +113,11 @@ final class PixDiamonds {
         order.put("userEmail", userEmail == null ? "" : userEmail.trim());
         order.put("diamonds", diamonds);
         order.put("amountReais", amountReais(diamonds));
+        order.put("amountCents", amountReais(diamonds) * 100);
         order.put("status", "aguardando");
+        // Nunca nasce liberado: só o Marco confirma e o servidor
+        // credita. Copiar o Pix não prova pagamento.
+        order.put("liberado", false);
         // Evento para o Apoio avisar uma vez só: "fulano comprou
         // Y diamantes por R$ Z — em análise". Não prova Pix pago.
         order.put("eventType", "compra_diamantes");
@@ -117,6 +130,9 @@ final class PixDiamonds {
         String orderId = clientOrderId == null
                 || clientOrderId.isEmpty()
                 ? uid + "_" + now : clientOrderId;
+        // ID único do pedido também dentro do documento, para
+        // nunca confundir uma compra com outra.
+        order.put("orderId", orderId);
         com.google.firebase.firestore.DocumentReference ref =
                 FirebaseFirestore.getInstance()
                         .collection("diamondOrders").document(orderId);

@@ -15276,7 +15276,8 @@ public class MainActivity extends Activity {
                 .addSnapshotListener((doc, error) -> {
                     if (doc == null || pixConfirmedNotified) return;
                     String orderStatus = doc.getString("status");
-                    if ("recusado".equals(orderStatus)) {
+                    if ("recusado".equals(orderStatus)
+                            || "invalido".equals(orderStatus)) {
                         pixConfirmedNotified = true;
                         stopPixCountdown();
                         stopPixAnalysisTimers();
