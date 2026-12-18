@@ -39,7 +39,10 @@ public class LiveActivity extends Activity {
     private static final int REQ_LIVE_PERMISSION = 61;
 
     private TextureView preview;
-    private android.view.View faceOval;
+    private ImageView marcoPhoto;
+    private TextView warning;
+    private TextView viewerCount;
+    private int viewerTotal;
     private TextView status;
     private TextView viewers;
     private TextView followersView;
