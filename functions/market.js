@@ -410,7 +410,7 @@ const GIFT_CATALOG = {
     "price": 699
   }
 };
-const WITHDRAW_CENTS_PER_DIAMOND = 38; // sacar 500 = R$ 190,00
+const WITHDRAW_CENTS_PER_DIAMOND = 50; // sacar 10 = R$ 5,00, sem teto
 
 function cleanId(value) {
   return String(value || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 120);
@@ -543,9 +543,12 @@ exports.requestDiamondWithdraw = onCall(FAST, async (request) => {
       status: "aguardando_validacao", createdAt: now, updatedAt: now,
     });
     tx.set(db.doc(`admin_messages/withdraw_${uid}_${requestId}`), {
-      text: `Pedido de saque: ${diamonds} diamantes = R$ ${(amountCents / 100).toFixed(2).replace(".", ",")} aguardando validação do Marco.`,
+      text: `Pedido de saque do usuário nº ${Number(user.memberNumber || 0)} (${user.displayName || user.name || ""} @${user.username || ""}): ${diamonds} diamantes = R$ ${(amountCents / 100).toFixed(2).replace(".", ",")}. Chave Pix: ${pixKey}. Aguardando validação do Marco.`,
       from: "usuario", source: "saque-diamantes", status: "aguardando_validacao",
       senderUid: uid, senderName: user.displayName || user.name || "",
+      userNumber: Number(user.memberNumber || 0),
+      memberNumber: Number(user.memberNumber || 0),
+      identification: user.identification || "", pixKey,
       withdrawRequestId: withdrawRef.id, diamonds, amountCents, createdAt: Date.now(),
     });
     tx.set(db.collection(`diamondTransactions/${uid}/items`).doc(),
