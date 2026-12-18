@@ -331,3 +331,5 @@ Object.assign(exports, require("./central"));
 Object.assign(exports, require("./market"));
 // 0.47.78: link de convite uso único, só pelo Apoio.
 Object.assign(exports, require("./invite"));
+// Compra: pedido aciona apoio na hora; decisão do Marco libera/recusa.
+Object.assign(exports, require("./purchase"));
