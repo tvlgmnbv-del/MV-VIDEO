@@ -775,6 +775,29 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Nitidez global (Marco, 0.47.80): ele ajusta na tela
+    // privada Acesso de Marco Lopes e a informação vai ao
+    // Firebase na mesma hora; todos os aplicativos ViaLáxia
+    // escutam este documento e aplicam automaticamente.
+    // Leitura para todos (logado ou não); gravação só do
+    // Marco nº 1 (identificação Marco01), com valor válido
+    // de -50 a +50, de 10 em 10. Ninguém apaga.
+    match /config/appSharpness {
+      allow read: if true;
+      allow create, update: if isDeveloperMarco()
+        && request.resource.data.keys().hasOnly(
+            ['sharpnessPercent', 'updatedBy', 'updatedAt'])
+        && request.resource.data.keys().hasAll(
+            ['sharpnessPercent', 'updatedBy', 'updatedAt'])
+        && request.resource.data.sharpnessPercent is int
+        && request.resource.data.sharpnessPercent >= -50
+        && request.resource.data.sharpnessPercent <= 50
+        && request.resource.data.sharpnessPercent % 10 == 0
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
     // Versão mais nova da central (⬇ Atualização): leitura pública,
     // escrita só pelo dono no console do Firebase.
     match /config/centralUpdate {
