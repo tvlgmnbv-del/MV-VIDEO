@@ -460,9 +460,10 @@ final class RealMessages {
                     ((FirebaseFirestoreException) error).getCode();
             if (code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                 return "Não deu para enviar: o Firebase recusou esta conversa. "
-                        + "Confira se as duas contas sincronizaram o perfil e se "
-                        + "ninguém bloqueou a outra. Seu texto ficou aqui, sem "
-                        + "precisar digitar de novo.";
+                        + "Pode ser bloqueio entre as contas ou a proteção "
+                        + "de menores (adulto não manda mensagem privada "
+                        + "para menor). A mensagem não foi entregue. "
+                        + "Seu texto ficou aqui, sem precisar digitar de novo.";
             }
             if (code == FirebaseFirestoreException.Code.UNAVAILABLE) {
                 return "Sem internet agora. Seu texto ficou aqui; toque em "

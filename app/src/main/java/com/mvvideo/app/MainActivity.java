@@ -241,6 +241,7 @@ public class MainActivity extends Activity {
     private LinearLayout vaultListBox;
     private LinearLayout vaultReferenceBox;
     private LinearLayout vaultSensitiveBox;
+    private LinearLayout vaultAuthorityBox;
     private Runnable developerSharpnessRefresh;
     private TextView developerSharpnessStatus;
     private ObjectAnimator voiceSearchAnimator;
@@ -19340,12 +19341,13 @@ public class MainActivity extends Activity {
     private static final String[] VAULT_CATEGORIES = {
             "video_secreto", "informacao", "mensagem", "foto",
             "imagem", "musica", "localizacao",
-            "video_live_removido", "relatorio", "comprovante"};
+            "video_live_removido", "relatorio", "comprovante",
+            "bar_serjupiter"};
     private static final String[] VAULT_CATEGORY_LABELS = {
             "🎬 Vídeo secreto", "ℹ️ Informação", "💬 Mensagem",
             "📷 Foto", "🖼 Imagem", "🎵 Música", "📍 Localização",
             "📹 Vídeo removido de live", "📋 Relatório",
-            "🧾 Comprovante"};
+            "🧾 Comprovante", "🔒 Bar SerJúpiter (autoridade)"};
 
     private String vaultCategoryLabel(String category) {
         for (int i = 0; i < VAULT_CATEGORIES.length; i++) {
@@ -19367,6 +19369,7 @@ public class MainActivity extends Activity {
         vaultListBox = null;
         vaultReferenceBox = null;
         vaultSensitiveBox = null;
+        vaultAuthorityBox = null;
     }
 
     private boolean vaultStillOpen(int generation) {
@@ -19661,6 +19664,34 @@ public class MainActivity extends Activity {
         vaultSensitiveBox.setOrientation(LinearLayout.VERTICAL);
         sensitiveCard.addView(vaultSensitiveBox);
         content.addView(sensitiveCard);
+
+        // Bar SerJúpiter (Marco): função trancada dentro do
+        // cofre, só para autoridade com ordem judicial. Pede a
+        // mesma senha a cada abertura e serve apenas para
+        // preservar/exportar dados que JÁ existem no Firebase
+        // (cadastro público, denúncia, relatórios e registros)
+        // para entrega à polícia/juiz. Não rastreia ninguém:
+        // sem torre de celular, sem Wi-Fi, sem GPS e sem
+        // localização. Conversa privada, senha, CPF, cartão e
+        // chave Pix completa não entram no pacote.
+        LinearLayout authorityCard = card();
+        authorityCard.addView(text("🔒 Bar SerJúpiter — "
+                + "autoridade", "#FFFFFF", 20, true));
+        authorityCard.addView(text("Trancada. Só abrir com "
+                + "pedido da polícia ou ordem do juiz, para "
+                + "preservar e exportar os registros que já "
+                + "existem no Firebase e entregar à autoridade. "
+                + "Não localiza ninguém: sem torre, sem Wi-Fi, "
+                + "sem GPS.", "#FFCDD2", 15, false));
+        Button authorityButton = button(
+                "🔒 Abrir Bar SerJúpiter (pede a senha)", false);
+        authorityButton.setOnClickListener(v ->
+                askBarSerJupiterPassword(generation));
+        authorityCard.addView(authorityButton);
+        vaultAuthorityBox = new LinearLayout(this);
+        vaultAuthorityBox.setOrientation(LinearLayout.VERTICAL);
+        authorityCard.addView(vaultAuthorityBox);
+        content.addView(authorityCard);
 
         loadMarcoVaultItems(generation);
     }
@@ -20371,6 +20402,471 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    // ---- Bar SerJúpiter: autoridade com ordem judicial ----
+    // Trancada dentro do cofre: pede a mesma senha a cada
+    // abertura. Só preserva/exporta o que já existe no
+    // Firebase para entregar à polícia/juiz. Sem rastrear
+    // localização, sem torre/Wi-Fi e sem coletar GPS.
+    private void askBarSerJupiterPassword(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultAuthorityBox == null) return;
+        EditText password = input("Senha da Bar SerJúpiter", "");
+        password.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(4)});
+        password.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("🔒 Bar SerJúpiter")
+                .setMessage("Função só para autoridade com "
+                        + "ordem judicial. Digite a mesma senha "
+                        + "do Acesso de Marco Lopes. Ela é "
+                        + "pedida a cada abertura.")
+                .setView(password)
+                .setPositiveButton("Destravar", null)
+                .setNegativeButton("Cancelar", null)
+                .create();
+        final int[] attempts = {0};
+        dialog.setOnShowListener(shown -> {
+            Button open = dialog.getButton(
+                    AlertDialog.BUTTON_POSITIVE);
+            Runnable tryOpen = () -> {
+                String typed = password.getText().toString();
+                password.setText("");
+                if (developerPasswordMatches(typed)) {
+                    dialog.dismiss();
+                    showBarSerJupiter(generation);
+                    return;
+                }
+                attempts[0]++;
+                if (attempts[0] >= 5) {
+                    dialog.dismiss();
+                    Toast.makeText(this, "🔒 Bar SerJúpiter "
+                            + "continua trancada.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Toast.makeText(this, "Senha incorreta.",
+                        Toast.LENGTH_SHORT).show();
+                password.requestFocus();
+            };
+            open.setOnClickListener(v -> tryOpen.run());
+            password.setOnEditorActionListener(
+                    (view, actionId, event) -> {
+                        if (actionId == EditorInfo.IME_ACTION_DONE) {
+                            tryOpen.run();
+                            return true;
+                        }
+                        return false;
+                    });
+            password.requestFocus();
+        });
+        dialog.show();
+    }
+
+    private void showBarSerJupiter(int generation) {
+        if (!vaultStillOpen(generation)
+                || vaultAuthorityBox == null) return;
+        vaultAuthorityBox.removeAllViews();
+        vaultAuthorityBox.addView(text("Preservar e exportar "
+                + "para a autoridade", "#FFFFFF", 17, true));
+        vaultAuthorityBox.addView(text("Preencha a autoridade, "
+                + "o número da ordem/processo e o número do "
+                + "usuário. O pacote leva só cadastro público, "
+                + "denúncias, relatórios e registros de compra "
+                + "já existentes. Sem localização, sem conversa "
+                + "privada, sem senha, sem CPF, sem cartão e sem "
+                + "chave Pix completa.", "#E8E8E8", 15, false));
+        EditText authority = input(
+                "Autoridade (delegacia / vara / juiz)", "");
+        vaultAuthorityBox.addView(authority);
+        EditText order = input(
+                "Nº da ordem judicial / processo / ofício", "");
+        vaultAuthorityBox.addView(order);
+        EditText member = input("Nº do usuário", "");
+        member.setInputType(InputType.TYPE_CLASS_NUMBER);
+        vaultAuthorityBox.addView(member);
+        EditText scope = input(
+                "Motivo / alcance da ordem (resumo)", "");
+        scope.setSingleLine(false);
+        scope.setMinLines(2);
+        scope.setGravity(Gravity.TOP);
+        vaultAuthorityBox.addView(scope);
+        TextView status = text("", "#B9F6CA", 15, false);
+        vaultAuthorityBox.addView(status);
+        Button preserve = button(
+                "🛡️ Preservar registros no cofre", false);
+        preserve.setOnClickListener(v -> preserveBarSerJupiter(
+                generation, authority, order, member, scope,
+                status, ""));
+        vaultAuthorityBox.addView(preserve);
+        Button export = button(
+                "📦 Exportar pacote para a autoridade", true);
+        export.setOnClickListener(v -> exportBarSerJupiter(
+                generation, authority, order, member, scope,
+                status));
+        vaultAuthorityBox.addView(export);
+        Button lock = button("🔒 Trancar Bar SerJúpiter", false);
+        lock.setOnClickListener(v -> {
+            if (vaultAuthorityBox != null) {
+                vaultAuthorityBox.removeAllViews();
+            }
+        });
+        vaultAuthorityBox.addView(lock);
+    }
+
+    private String barField(EditText field) {
+        return field.getText().toString().trim();
+    }
+
+    private boolean barSerJupiterValid(EditText authority,
+            EditText order, EditText member, TextView status) {
+        if (barField(authority).isEmpty()
+                || barField(order).isEmpty()
+                || vaultRelatedNumber(member) <= 0L) {
+            status.setText("Preencha autoridade, nº da ordem "
+                    + "e nº do usuário. Sem ordem identificada, "
+                    + "a Bar SerJúpiter não abre os registros.");
+            return false;
+        }
+        return true;
+    }
+
+    private String barSerJupiterHeader(EditText authority,
+            EditText order, EditText member, EditText scope) {
+        return "BAR SERJÚPITER — PRESERVAÇÃO PARA AUTORIDADE\n"
+                + "Autoridade: " + barField(authority) + "\n"
+                + "Ordem/processo/ofício: " + barField(order)
+                + "\nUsuário nº: " + vaultRelatedNumber(member)
+                + "\nMotivo/alcance: " + barField(scope)
+                + "\nGerado em: "
+                + new java.text.SimpleDateFormat(
+                        "dd/MM/yyyy HH:mm:ss", Locale.ROOT)
+                        .format(new java.util.Date())
+                + "\nFonte: registros já existentes no Firebase "
+                + "da ViaLáxia. Sem localização, sem torre, sem "
+                + "Wi-Fi, sem GPS, sem conversa privada, sem "
+                + "senha, sem CPF, sem cartão e sem chave Pix "
+                + "completa.\n";
+    }
+
+    private void preserveBarSerJupiter(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status, String extra) {
+        if (!vaultStillOpen(generation)
+                || !barSerJupiterValid(authority, order, member,
+                        status)) return;
+        long number = vaultRelatedNumber(member);
+        String body = barSerJupiterHeader(authority, order,
+                member, scope)
+                + "\nRegistros preservados para entrega à "
+                + "autoridade: cadastro público (users), "
+                + "denúncias/relatórios (reports), compras "
+                + "(diamondOrders), moderação (moderation) e "
+                + "maioridade calculada (ageProtection), "
+                + "conforme existirem no Firebase."
+                + (extra.isEmpty() ? "" : "\n" + extra);
+        status.setText("Preservando no cofre…");
+        FirebaseBackend.firestore().collection("marco_vault_items")
+                .add(marcoVaultPayload("bar_serjupiter",
+                        "🔒 Bar SerJúpiter — usuário nº " + number,
+                        body, "", "", "", 0L, number,
+                        barField(order)))
+                .addOnSuccessListener(done -> {
+                    if (!vaultStillOpen(generation)) return;
+                    status.setText("✅ Preservado no cofre para "
+                            + "a autoridade. Ordem "
+                            + barField(order) + ".");
+                    loadMarcoVaultItems(generation);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    status.setText("Não consegui preservar "
+                            + "agora. Confira a internet e se as "
+                            + "regras novas já foram publicadas.");
+                });
+    }
+
+    private String barDocValue(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            String field) {
+        Object value = doc.get(field);
+        if (value == null) return "";
+        if (value instanceof com.google.firebase.Timestamp) {
+            return new java.text.SimpleDateFormat(
+                    "dd/MM/yyyy HH:mm:ss", Locale.ROOT).format(
+                    ((com.google.firebase.Timestamp) value)
+                            .toDate());
+        }
+        return String.valueOf(value);
+    }
+
+    private void exportBarSerJupiter(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status) {
+        if (!vaultStillOpen(generation)
+                || !barSerJupiterValid(authority, order, member,
+                        status)) return;
+        long number = vaultRelatedNumber(member);
+        status.setText("Montando o pacote da autoridade…");
+        FirebaseBackend.firestore().collection("users")
+                .whereEqualTo("memberNumber", number).limit(2)
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)) return;
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> users = snapshot
+                            == null ? new ArrayList<>()
+                            : snapshot.getDocuments();
+                    if (users.size() != 1) {
+                        status.setText(users.isEmpty()
+                                ? "Usuário nº " + number
+                                        + " não encontrado."
+                                : "Número duplicado: pacote "
+                                        + "não gerado.");
+                        return;
+                    }
+                    com.google.firebase.firestore.DocumentSnapshot
+                            user = users.get(0);
+                    StringBuilder pack = new StringBuilder(
+                            barSerJupiterHeader(authority, order,
+                                    member, scope));
+                    pack.append("\n[CADASTRO PÚBLICO]\n")
+                            .append("uid: ").append(user.getId())
+                            .append("\nnome: ").append(barDocValue(
+                                    user, "displayName"))
+                            .append("\n@: ").append(barDocValue(
+                                    user, "username"))
+                            .append("\nidentificação: ")
+                            .append(barDocValue(user,
+                                    "identification"))
+                            .append("\nnúmero: ").append(number)
+                            .append("\ncadastro criado em: ")
+                            .append(barDocValue(user, "createdAt"))
+                            .append("\natualizado em: ")
+                            .append(barDocValue(user, "updatedAt"))
+                            .append("\n");
+                    exportBarReports(generation, authority, order,
+                            member, scope, status, user.getId(),
+                            pack);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    status.setText("Não consegui montar o pacote "
+                            + "agora. Confira a internet e as "
+                            + "regras publicadas.");
+                });
+    }
+
+    private void exportBarReports(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status, String uid,
+            StringBuilder pack) {
+        long number = vaultRelatedNumber(member);
+        FirebaseBackend.firestore().collection("reports")
+                .whereEqualTo("targetMemberNumber", number)
+                .limit(50).get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)) return;
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs = snapshot
+                            == null ? new ArrayList<>()
+                            : snapshot.getDocuments();
+                    pack.append("\n[DENÚNCIAS E RELATÓRIOS: ")
+                            .append(docs.size()).append("]\n");
+                    for (com.google.firebase.firestore
+                            .DocumentSnapshot doc : docs) {
+                        pack.append("- relatório ")
+                                .append(doc.getId())
+                                .append(" | tipo: ")
+                                .append(barDocValue(doc,
+                                        "targetType"))
+                                .append(" | alvo: ")
+                                .append(barDocValue(doc,
+                                        "targetId"))
+                                .append(" | motivo: ")
+                                .append(barDocValue(doc, "reason"))
+                                .append(" | detalhes: ")
+                                .append(barDocValue(doc, "details"))
+                                .append(" | status: ")
+                                .append(barDocValue(doc, "status"))
+                                .append(" | data: ")
+                                .append(barDocValue(doc,
+                                        "createdAt"))
+                                .append(" | denunciante uid: ")
+                                .append(barDocValue(doc,
+                                        "reporterUid"))
+                                .append("\n");
+                    }
+                    exportBarOrders(generation, authority, order,
+                            member, scope, status, uid, pack);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    pack.append("\n[DENÚNCIAS: leitura recusada]\n");
+                    exportBarOrders(generation, authority, order,
+                            member, scope, status, uid, pack);
+                });
+    }
+
+    private void exportBarOrders(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status, String uid,
+            StringBuilder pack) {
+        long number = vaultRelatedNumber(member);
+        FirebaseBackend.firestore().collection("diamondOrders")
+                .whereEqualTo("memberNumber", number)
+                .limit(50).get()
+                .addOnSuccessListener(snapshot -> {
+                    if (!vaultStillOpen(generation)) return;
+                    List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs = snapshot
+                            == null ? new ArrayList<>()
+                            : snapshot.getDocuments();
+                    pack.append("\n[REGISTROS DE COMPRA: ")
+                            .append(docs.size()).append("]\n");
+                    for (com.google.firebase.firestore
+                            .DocumentSnapshot doc : docs) {
+                        pack.append("- pedido ")
+                                .append(doc.getId())
+                                .append(" | diamantes: ")
+                                .append(barDocValue(doc, "diamonds"))
+                                .append(" | valor R$: ")
+                                .append(barDocValue(doc,
+                                        "amountReais"))
+                                .append(" | status: ")
+                                .append(barDocValue(doc, "status"))
+                                .append(" | liberado: ")
+                                .append(barDocValue(doc, "liberado"))
+                                .append(" | criado em: ")
+                                .append(barDocValue(doc,
+                                        "createdAt"))
+                                .append("\n");
+                    }
+                    exportBarModeration(generation, authority,
+                            order, member, scope, status, uid,
+                            pack);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    pack.append("\n[COMPRAS: leitura recusada]\n");
+                    exportBarModeration(generation, authority,
+                            order, member, scope, status, uid,
+                            pack);
+                });
+    }
+
+    private void exportBarModeration(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status, String uid,
+            StringBuilder pack) {
+        FirebaseBackend.firestore().collection("moderation")
+                .document(uid).get()
+                .addOnCompleteListener(task -> {
+                    if (!vaultStillOpen(generation)) return;
+                    pack.append("\n[MODERAÇÃO]\n");
+                    if (task.isSuccessful()
+                            && task.getResult() != null
+                            && task.getResult().exists()) {
+                        com.google.firebase.firestore
+                                .DocumentSnapshot doc =
+                                task.getResult();
+                        pack.append("banido: ").append(
+                                        barDocValue(doc, "banned"))
+                                .append("\nsuspenso até: ")
+                                .append(barDocValue(doc,
+                                        "suspendedUntil"))
+                                .append("\nmotivo: ").append(
+                                        barDocValue(doc,
+                                                "suspensionReason"))
+                                .append("\nbloqueio proteção de "
+                                        + "menor: ")
+                                .append(barDocValue(doc,
+                                        "childSafetyBlocked"))
+                                .append("\n");
+                    } else {
+                        pack.append("sem registro de moderação "
+                                + "ou leitura recusada\n");
+                    }
+                    FirebaseBackend.firestore()
+                            .collection("ageProtection")
+                            .document(uid).get()
+                            .addOnCompleteListener(ageTask -> {
+                                if (!vaultStillOpen(generation)) {
+                                    return;
+                                }
+                                pack.append("\n[MAIORIDADE "
+                                        + "CALCULADA]\n");
+                                if (ageTask.isSuccessful()
+                                        && ageTask.getResult()
+                                                != null
+                                        && ageTask.getResult()
+                                                .exists()) {
+                                    com.google.firebase
+                                            .firestore
+                                            .DocumentSnapshot doc =
+                                            ageTask.getResult();
+                                    pack.append("status: ")
+                                            .append(barDocValue(
+                                                    doc, "status"))
+                                            .append("\nidade "
+                                                    + "registrada: ")
+                                            .append(barDocValue(
+                                                    doc,
+                                                    "ageYears"))
+                                            .append("\n");
+                                } else {
+                                    pack.append("sem registro "
+                                            + "ou leitura "
+                                            + "recusada\n");
+                                }
+                                finishBarSerJupiterExport(
+                                        generation, authority,
+                                        order, member, scope,
+                                        status, pack.toString());
+                            });
+                });
+    }
+
+    private void finishBarSerJupiterExport(int generation,
+            EditText authority, EditText order, EditText member,
+            EditText scope, TextView status, String pack) {
+        if (!vaultStillOpen(generation)) return;
+        String hash = "";
+        try {
+            byte[] digest = java.security.MessageDigest
+                    .getInstance("SHA-256").digest(
+                            pack.getBytes("UTF-8"));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest) {
+                hex.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            hash = hex.toString();
+        } catch (Exception ignored) {
+        }
+        String full = pack + "\nSHA-256 do pacote: " + hash
+                + "\nFim do pacote Bar SerJúpiter.\n";
+        preserveBarSerJupiter(generation, authority, order,
+                member, scope, status,
+                "Pacote exportado para a autoridade. "
+                        + "SHA-256: " + hash
+                        + ". Tamanho: " + full.length()
+                        + " caracteres.");
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_SUBJECT,
+                "Bar SerJúpiter — ordem " + barField(order));
+        share.putExtra(Intent.EXTRA_TEXT, full);
+        try {
+            startActivity(Intent.createChooser(share,
+                    "Entregar pacote à autoridade"));
+        } catch (Exception e) {
+            status.setText("Pacote montado, mas não achei "
+                    + "aplicativo para entregar. SHA-256: "
+                    + hash);
+        }
+    }
+
     // ---- Área Sensível: monitoramento manual (só Marco) ----
     // Leituras limitadas e assíncronas, listas montadas em
     // lotes entre quadros (sem ANR). Só nome público, número,
@@ -20484,29 +20980,56 @@ public class MainActivity extends Activity {
                 "#E8E8E8", 15, false);
         box.addView(adulthood);
         final String[] adulthoodState = {"conferindo"};
+        final boolean[] knownAdult = {false};
+        final boolean[] reportedAccount = {false};
+        Button childSafetyBlock = button(
+                "🛡️ Bloquear adulto agora (proteção de menor)",
+                true);
+        childSafetyBlock.setVisibility(View.GONE);
+        // Maioridade comparada pelo servidor (ageProtection:
+        // data de nascimento/idade registrada, calculada na
+        // Cloud Function). Aqui só status e idade registrada
+        // aparecem — nunca a data completa nem conversa.
         FirebaseBackend.firestore()
-                .collection("access_board_private")
+                .collection("ageProtection")
                 .document(doc.getId()).get()
-                .addOnSuccessListener(priv -> {
+                .addOnSuccessListener(protection -> {
                     if (!vaultStillOpen(generation)) return;
                     String state;
-                    if (priv == null || !priv.exists()) {
-                        state = "sem confirmação registrada";
+                    if (protection == null
+                            || !protection.exists()) {
+                        state = "sem idade registrada "
+                                + "conferida pelo servidor";
                     } else {
-                        Boolean confirmed =
-                                priv.getBoolean("adultConfirmed");
-                        Long age = priv.getLong("age");
-                        if (age != null && age < 18) {
-                            state = "⚠️ sinal de menor de idade "
-                                    + "— revisar já";
-                        } else if (Boolean.TRUE.equals(confirmed)) {
-                            state = "maior de idade confirmado";
+                        String status =
+                                protection.getString("status");
+                        Long age = protection.getLong("ageYears");
+                        String ageText = age == null ? ""
+                                : " • idade registrada: "
+                                        + age + " anos";
+                        if ("minor".equals(status)) {
+                            state = "⚠️ menor de idade"
+                                    + ageText + " — protegido: "
+                                    + "adulto não manda mensagem";
+                        } else if ("adult".equals(status)) {
+                            knownAdult[0] = true;
+                            state = "maior de idade"
+                                    + ageText;
                         } else {
-                            state = "sem confirmação registrada";
+                            state = "idade não confirmada"
+                                    + ageText;
+                        }
+                        if (Boolean.TRUE.equals(protection
+                                .getBoolean("conflict"))) {
+                            state += " • ⚠️ registros "
+                                    + "conflitantes, vale menor";
                         }
                     }
                     adulthoodState[0] = state;
                     adulthood.setText("Maioridade: " + state);
+                    childSafetyBlock.setVisibility(
+                            knownAdult[0] && reportedAccount[0]
+                                    ? View.VISIBLE : View.GONE);
                 })
                 .addOnFailureListener(e -> {
                     if (!vaultStillOpen(generation)) return;
@@ -20533,8 +21056,12 @@ public class MainActivity extends Activity {
                                     + "inspecionar."
                             : "Sem denúncia — não mexer "
                                     + "no perfil.");
+                    reportedAccount[0] = reported;
                     review.setVisibility(reported
                             ? View.VISIBLE : View.GONE);
+                    childSafetyBlock.setVisibility(
+                            reported && knownAdult[0]
+                                    ? View.VISIBLE : View.GONE);
                 })
                 .addOnFailureListener(e -> {
                     if (!vaultStillOpen(generation)) return;
@@ -20574,6 +21101,79 @@ public class MainActivity extends Activity {
                     });
         });
         box.addView(review);
+        // Adulto com denúncia: bloquear na hora. A marca
+        // childSafetyBlocked faz a regra do Firebase recusar
+        // conversa/mensagem dele com menor ou idade
+        // desconhecida; banned corta publicação/live também.
+        childSafetyBlock.setOnClickListener(v -> {
+            if (!vaultStillOpen(generation)) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Bloquear adulto agora?")
+                    .setMessage("Bloquear a conta nº "
+                            + memberNumber + " na hora por "
+                            + "proteção de menor? Mensagem dele "
+                            + "não chega a menor nem a idade "
+                            + "desconhecida, e a conta fica "
+                            + "banida para revisão manual.")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Bloquear agora",
+                            (dialog, which) -> {
+                                long now =
+                                        System.currentTimeMillis();
+                                Map<String, Object> data =
+                                        new HashMap<>();
+                                data.put("memberNumber",
+                                        memberNumber);
+                                data.put("banned", true);
+                                data.put("childSafetyBlocked",
+                                        true);
+                                data.put("childSafetyReason",
+                                        "denuncia_area_sensivel");
+                                data.put("childSafetyAt", now);
+                                data.put("suspensionReason",
+                                        "Proteção de menor: "
+                                                + "denúncia analisada "
+                                                + "pelo Marco");
+                                data.put("updatedAt", now);
+                                FirebaseBackend.firestore()
+                                        .collection("moderation")
+                                        .document(doc.getId())
+                                        .set(data,
+                                                SetOptions.merge())
+                                        .addOnSuccessListener(done -> {
+                                            if (!vaultStillOpen(
+                                                    generation)) {
+                                                return;
+                                            }
+                                            childSafetyBlock
+                                                    .setEnabled(false);
+                                            Toast.makeText(this,
+                                                    "🛡️ Adulto "
+                                                            + "bloqueado "
+                                                            + "agora.",
+                                                    Toast.LENGTH_LONG)
+                                                    .show();
+                                        })
+                                        .addOnFailureListener(e -> {
+                                            if (!vaultStillOpen(
+                                                    generation)) {
+                                                return;
+                                            }
+                                            Toast.makeText(this,
+                                                    "Não consegui "
+                                                            + "bloquear "
+                                                            + "agora. "
+                                                            + "Confira a "
+                                                            + "internet e "
+                                                            + "as regras "
+                                                            + "publicadas.",
+                                                    Toast.LENGTH_LONG)
+                                                    .show();
+                                        });
+                            })
+                    .show();
+        });
+        box.addView(childSafetyBlock);
         return box;
     }
 
