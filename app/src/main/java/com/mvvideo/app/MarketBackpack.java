@@ -58,9 +58,9 @@ final class MarketBackpack {
                                 + "Tente de novo.")));
     }
 
-    /** Sacar 500 diamantes = R$ 190,00 (R$ 0,38 por diamante). */
+    /** Saque: 10 diamantes = R$ 5,00 (R$ 0,50 por diamante), sem teto. */
     static String withdrawValueText(int diamonds) {
-        long cents = diamonds * 38L;
+        long cents = diamonds * 50L;
         return "R$ " + (cents / 100) + ","
                 + String.format(java.util.Locale.US, "%02d", cents % 100);
     }

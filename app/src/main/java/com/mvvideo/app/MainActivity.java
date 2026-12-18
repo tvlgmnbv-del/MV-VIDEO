@@ -12663,7 +12663,7 @@ public class MainActivity extends Activity {
                 + "Diamante só entra depois do pagamento Pix confirmado.",
                 "#666666", 15, false));
         // 0.47.77 (Marco): embaixo do saldo, sacar valores de
-        // diamantes (500 = R$ 190,00), com validação no apoio.
+        // diamantes (10 = R$ 5,00, sem teto), com validação no apoio.
         Button withdrawUnderBalance = button(
                 "Sacar valores de diamantes", true);
         withdrawUnderBalance.setOnClickListener(v ->
@@ -12693,8 +12693,8 @@ public class MainActivity extends Activity {
         content.addView(openShop);
 
         creatorCard("🏦 Sacar valores de diamantes",
-                "Saque dos diamantes recebidos: 500 diamantes = "
-                + "R$ 190,00. Ao pedir, o aviso chega no apoio e o "
+                "Saque dos diamantes recebidos: 10 diamantes = "
+                + "R$ 5,00, e assim sucessivamente, sem teto. Ao pedir, o aviso chega no apoio e o "
                 + "Marco valida antes de pagar via Pix. Nenhum "
                 + "pagamento é feito automaticamente.");
         SharedPreferences prefs = VideoStore.prefs(this);
@@ -12758,7 +12758,7 @@ public class MainActivity extends Activity {
         final EditText pix = input("Sua chave Pix para saque",
                 prefs.getString("creator_pix_key", ""));
         form.addView(pix);
-        form.addView(text("500 diamantes = R$ 190,00. O pedido vai "
+        form.addView(text("10 diamantes = R$ 5,00, sem teto. O pedido vai "
                 + "para o apoio e o Marco valida antes de pagar.",
                 "#555555", 15, false));
         new AlertDialog.Builder(this)
