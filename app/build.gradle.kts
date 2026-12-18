@@ -99,6 +99,8 @@ dependencies {
     // o APK cresce cerca de 2 MB sem minificação — conferir o
     // tamanho real no GitHub Actions antes de lançar na setinha.
     implementation("androidx.media3:media3-exoplayer:1.9.3")
+    // SimpleCache/CacheDataSource: cache de vídeo no aparelho.
+    implementation("androidx.media3:media3-datasource:1.9.3")
     // 0.47.51 (Marco, 11:42) — protocolos de streaming gratuitos
     // do Media3: HLS (.m3u8) e MPEG-DASH (.mpd), mesma versão.
     implementation("androidx.media3:media3-exoplayer-hls:1.9.3")
