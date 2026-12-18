@@ -408,7 +408,24 @@ const GIFT_CATALOG = {
   "Jantar à Luz": {
     "emoji": "🕯️",
     "price": 699
-  }
+  },
+  // Presentes valiosos do Marco (10 diamantes = R$ 5,00).
+  "Pepita de Ouro": { "emoji": "🪙", "price": 100 },
+  "20 Prata": { "emoji": "🥈", "price": 20 },
+  "35 Cobre": { "emoji": "🟠", "price": 34 },
+  "1 kg de Chumbo": { "emoji": "⚫", "price": 60 },
+  "2 Aço": { "emoji": "⚙️", "price": 1 },
+  "Platina": { "emoji": "⚪", "price": 36 },
+  "Níquel": { "emoji": "🪙", "price": 220 },
+  "Água-marinha": { "emoji": "💠", "price": 30 },
+  "Turmalina": { "emoji": "💗", "price": 100 },
+  "Alexandrita": { "emoji": "💜", "price": 560 },
+  "Diamante": { "emoji": "💎", "price": 700 }
+};
+const NICKEL_PRICE = 220; // níquel = R$ 110,00; compra tudo
+const VIP_GIFTS = {
+  "Alexandrita": { tier: "vip", boost: 0 },
+  "Diamante": { tier: "vip_pro", boost: 2 },
 };
 const WITHDRAW_CENTS_PER_DIAMOND = 20; // Negociante: 10 diamantes = R$ 2,00 (R$ 0,20/diamante; 500 = R$ 100,00)
 
@@ -430,27 +447,75 @@ exports.buyBackpackGift = onCall(FAST, async (request) => {
   if (!gift) throw new HttpsError("invalid-argument", "Presente inválido.");
   const quantity = Math.max(1, Math.min(99, Number(request.data?.quantity || 1) | 0));
   const requestId = cleanId(request.data?.requestId) || String(Date.now());
+  const paymentItemId = cleanId(request.data?.paymentItemId);
   const cost = gift.price * quantity;
   const itemRef = db.doc(`backpackItems/${uid}_${requestId}`);
   const walletRef = db.doc(`diamondWallets/${uid}`);
+  const userRef = db.doc(`users/${uid}`);
+  const paymentRef = paymentItemId ? db.doc(`backpackItems/${paymentItemId}`) : null;
   const result = await db.runTransaction(async (tx) => {
-    const existing = await tx.get(itemRef);
-    const walletSnap = await tx.get(walletRef);
+    const reads = [tx.get(itemRef), tx.get(walletRef), tx.get(userRef)];
+    if (paymentRef) reads.push(tx.get(paymentRef));
+    const [existing, walletSnap, userSnap, paymentSnap] = await Promise.all(reads);
     const balance = walletSnap.exists ? (walletSnap.data().balance || 0) : 0;
-    if (existing.exists) return { alreadyBought: true, balance, itemId: itemRef.id };
-    if (balance < cost) throw new HttpsError("failed-precondition", "Diamantes insuficientes: compre mais pelo Pix (10 diamantes = R$ 5,00).");
+    const currentTier = userSnap.exists ? String(userSnap.data().vipTier || "") : "";
+    if (existing.exists) {
+      return { alreadyBought: true, balance, itemId: itemRef.id, vipTier: currentTier };
+    }
     const now = FieldValue.serverTimestamp();
-    tx.set(walletRef, { uid, balance: balance - cost, updatedAt: now }, { merge: true });
+    let paidWithNickel = false;
+    if (paymentRef) {
+      // Níquel compra tudo: consome o item já pago na mesma
+      // transação, sem debitar diamantes de novo. O item
+      // comprado guarda preço de referência do níquel para
+      // não criar diamante sacável acima do que foi pago.
+      if (giftName === "Níquel" || !paymentSnap.exists
+          || paymentSnap.data().ownerUid !== uid
+          || paymentSnap.data().giftName !== "Níquel"
+          || Number(paymentSnap.data().quantity || 0) < quantity) {
+        throw new HttpsError("failed-precondition", "Níquel não encontrado na sua mochila.");
+      }
+      const remainingNickel = Number(paymentSnap.data().quantity || 0) - quantity;
+      tx.set(paymentRef, {
+        quantity: remainingNickel,
+        status: remainingNickel > 0 ? "available" : "used",
+        lastUsedAt: now, updatedAt: now,
+      }, { merge: true });
+      paidWithNickel = true;
+    } else {
+      if (balance < cost) throw new HttpsError("failed-precondition", "Diamantes insuficientes: compre mais pelo Pix (10 diamantes = R$ 5,00).");
+      tx.set(walletRef, { uid, balance: balance - cost, updatedAt: now }, { merge: true });
+    }
     tx.set(itemRef, {
-      ownerUid: uid, giftName, giftEmoji: gift.emoji, price: gift.price,
+      ownerUid: uid, giftName, giftEmoji: gift.emoji,
+      price: paidWithNickel ? NICKEL_PRICE : gift.price,
+      catalogPrice: gift.price, paidWithNickel,
       quantity, status: "available", source: "mercado",
       createdAt: now, updatedAt: now,
     });
+    // Alexandrita = VIP; Diamante = VIP Pro com entrega maior.
+    // Só o servidor grava; nunca rebaixa quem já é VIP Pro.
+    let vipTier = currentTier;
+    const vip = VIP_GIFTS[giftName];
+    if (vip && currentTier !== "vip_pro") {
+      vipTier = vip.tier;
+      tx.set(userRef, {
+        vipTier, vipSince: now, distributionBoost: vip.boost,
+        updatedAt: now,
+      }, { merge: true });
+    }
     tx.set(db.collection(`diamondTransactions/${uid}/items`).doc(),
-      { type: "backpack_purchase", giftName, quantity, amount: cost, balanceAfter: balance - cost, createdAt: now });
-    return { alreadyBought: false, balance: balance - cost, itemId: itemRef.id };
+      { type: "backpack_purchase", giftName, quantity,
+        amount: paidWithNickel ? 0 : cost, paidWithNickel,
+        balanceAfter: paidWithNickel ? balance : balance - cost,
+        createdAt: now });
+    return {
+      alreadyBought: false,
+      balance: paidWithNickel ? balance : balance - cost,
+      itemId: itemRef.id, vipTier, paidWithNickel,
+    };
   });
-  return { ok: true, ...result, cost };
+  return { ok: true, ...result, cost: result.paidWithNickel ? 0 : cost };
 });
 
 // Enviar presente da mochila (amigo/colega ou dono da live): consome 1

@@ -132,19 +132,31 @@ final class GiftShop {
             new Gift("🤫", "Confissão", 199, "presente"),
             new Gift("📸", "Cabina", 199, "presente"),
             new Gift("🕯️", "Jantar à Luz", 699, "presente"),
+            // 0.47.78 (Marco): presentes valiosos, sem aposta.
+            // Valores convertidos a 10 diamantes = R$ 5,00.
+            new Gift("🪙", "Pepita de Ouro", 100, "vip"),
+            new Gift("🥈", "20 Prata", 20, "presente"),
+            new Gift("🟠", "35 Cobre", 34, "presente"),
+            new Gift("⚫", "1 kg de Chumbo", 60, "presente"),
+            new Gift("⚙️", "2 Aço", 1, "presente"),
+            new Gift("⚪", "Platina", 36, "presente"),
+            new Gift("🪙", "Níquel", 220, "vip"),
+            new Gift("💠", "Água-marinha", 30, "presente"),
+            new Gift("💗", "Turmalina", 100, "vip"),
+            new Gift("💜", "Alexandrita", 560, "vip"),
+            new Gift("💎", "Diamante", 700, "vip"),
     };
 
-    /** 1 pepita de ouro = R$ 50,00 = 100 diamantes (10 = R$ 5,00). */
+    /** Valores do Marco: 10 diamantes = R$ 5,00. */
     static final int GOLD_NUGGET_DIAMONDS = 100;
     static final int GOLD_NUGGET_REAIS = 50;
 
     /**
      * 0.47.78 (Marco): nomes valiosos distribuídos por faixa de
-     * preço na Loja. A faixa do ouro fica em torno de 100
-     * diamantes, que é o valor de 1 pepita de ouro (R$ 50,00).
-     * É só nome/valor exibido: sem aposta, sem tabela
-     * financeira, sem ganho e sem saque pelo item. Por trás
-     * continua o débito exato em diamantes (price).
+     * preço na Loja. É só nome/valor de referência exibido: sem
+     * aposta, sem tabela financeira, sem ganho e sem saque pelo
+     * item. Por trás continua o débito exato em diamantes.
+     * Topázio segue sem valor definido pelo Marco.
      */
     static String priceTierName(int price) {
         if (price < 5) return "chumbo";
@@ -162,16 +174,65 @@ final class GiftShop {
         return "diamante";
     }
 
+    private static String tierReference(String tier) {
+        switch (tier) {
+            case "ouro": return "1 pepita = R$ 50,00";
+            case "prata": return "20 prata = R$ 10,00";
+            case "cobre": return "35 cobre = R$ 17,00";
+            case "chumbo": return "1 kg = R$ 30,00";
+            case "aço": return "aço = R$ 0,25";
+            case "platina": return "platina = R$ 18,00";
+            case "níquel": return "níquel = R$ 110,00 • compra tudo";
+            case "urânio": return "urânio = 25 dólares";
+            case "água-marinha": return "1 = R$ 15,00 • função baixa";
+            case "turmalina": return "turmalina = 50";
+            case "alexandrita":
+                return "alexandrita = R$ 280,00 • perfil VIP";
+            case "diamante":
+                return "diamante = 350 • VIP Pro";
+            default: return tier; // topázio: valor ainda não definido
+        }
+    }
+
+    /** Rótulo exato dos presentes valiosos do Marco. */
+    static String priceLabel(Gift gift) {
+        if (gift == null) return "";
+        String exact = null;
+        switch (gift.name) {
+            case "Pepita de Ouro":
+                exact = "1 pepita de ouro = R$ 50,00"; break;
+            case "20 Prata":
+                exact = "20 prata = R$ 10,00"; break;
+            case "35 Cobre":
+                exact = "35 cobre = R$ 17,00"; break;
+            case "1 kg de Chumbo":
+                exact = "1 kg de chumbo = R$ 30,00"; break;
+            case "2 Aço":
+                exact = "aço = R$ 0,25 cada"; break;
+            case "Platina":
+                exact = "platina = R$ 18,00"; break;
+            case "Níquel":
+                exact = "níquel = R$ 110,00 • compra tudo"; break;
+            case "Água-marinha":
+                exact = "1 água-marinha = R$ 15,00 • função baixa";
+                break;
+            case "Turmalina":
+                exact = "turmalina = 50"; break;
+            case "Alexandrita":
+                exact = "alexandrita = R$ 280,00 • perfil VIP";
+                break;
+            case "Diamante":
+                exact = "diamante = 350 • VIP Pro"; break;
+            default: break;
+        }
+        if (exact != null) return exact + " • 💎 " + gift.price;
+        return priceLabel(gift.price);
+    }
+
     /** Rótulo da faixa + custo exato em diamantes. */
     static String priceLabel(int price) {
         String tier = priceTierName(price);
-        if ("ouro".equals(tier)) {
-            String label = price == GOLD_NUGGET_DIAMONDS
-                    ? "1 pepita de ouro = R$ 50,00"
-                    : "ouro (1 pepita = R$ 50,00)";
-            return label + " • 💎 " + price;
-        }
-        return "1 " + tier + " • 💎 " + price;
+        return tierReference(tier) + " • 💎 " + price;
     }
 
     interface SendCallback {
