@@ -675,7 +675,8 @@ service cloud.firestore {
     // próxima live pede fotos novas). Só o admin grava.
     match /liveApprovals/{uid} {
       allow read: if signedIn()
-        && (request.auth.uid == uid || isSupportAdmin());
+        && (request.auth.uid == uid || isSupportAdmin()
+            || isDeveloperMarco());
       allow create, update: if isSupportAdmin()
         && request.resource.data.keys().hasOnly(
             ['liveApproved', 'status', 'uid', 'memberNumber',
@@ -704,7 +705,8 @@ service cloud.firestore {
     // ao concluir menor na verificação. Ninguém apaga.
     match /liveBlocks/{uid} {
       allow read: if signedIn()
-        && (request.auth.uid == uid || isSupportAdmin());
+        && (request.auth.uid == uid || isSupportAdmin()
+            || isDeveloperMarco());
       allow create: if isOwner(uid)
         && request.resource.data.keys().hasOnly(
             ['uid', 'liveBlocked', 'reason', 'createdAt'])
@@ -1523,6 +1525,7 @@ service cloud.firestore {
           && request.resource.data.ownerUid == request.auth.uid
           && request.resource.data.category in
              ['video_secreto', 'informacao', 'mensagem', 'foto',
+              'imagem', 'musica', 'localizacao',
               'video_live_removido', 'relatorio', 'comprovante']
           && validRequiredText(request.resource.data.title, 200)
           && validText(request.resource.data.body, 10000)
@@ -1547,6 +1550,32 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time;
       allow delete: if isDeveloperMarco();
+    }
+
+    // Cadastro do Acesso Privado (maioridade): o dono grava o
+    // próprio registro com esquema fechado (CPF só mascarado
+    // + hash, nunca CPF inteiro nem senha). Leitura do dono e
+    // do Marco nº 1, que na área Sensível do cofre confere só
+    // a maioridade (adultConfirmed/idade) para monitoramento
+    // manual; conversa privada alheia não passa por aqui.
+    match /access_board_private/{uid} {
+      allow read: if isOwner(uid) || isDeveloperMarco();
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(
+            ['uid', 'fullName', 'cpfMasked', 'cpfHash',
+             'whatsapp', 'age', 'adultConfirmed', 'updatedAt'])
+        && request.resource.data.get('uid', '') == uid
+        && validText(request.resource.data.get('fullName', ''), 120)
+        && validText(request.resource.data.get('cpfMasked', ''), 20)
+        && validText(request.resource.data.get('cpfHash', ''), 128)
+        && validText(request.resource.data.get('whatsapp', ''), 30)
+        && (!('age' in request.resource.data)
+            || (request.resource.data.age is int
+                && request.resource.data.age >= 5
+                && request.resource.data.age <= 120))
+        && (!('adultConfirmed' in request.resource.data)
+            || request.resource.data.adultConfirmed is bool);
+      allow delete: if false;
     }
 
     match /{document=**} {

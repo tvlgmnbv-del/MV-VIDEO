@@ -98,6 +98,7 @@ service firebase.storage {
         && request.resource.size < 200 * 1024 * 1024
         && (request.resource.contentType.matches('video/.*')
             || request.resource.contentType.matches('image/.*')
+            || request.resource.contentType.matches('audio/.*')
             || request.resource.contentType == 'application/pdf'
             || request.resource.contentType == 'text/plain')
         && request.resource.metadata.keys()
@@ -105,6 +106,7 @@ service firebase.storage {
         && request.resource.metadata.purpose == 'marco_vault'
         && request.resource.metadata.category in
            ['video_secreto', 'informacao', 'mensagem', 'foto',
+            'imagem', 'musica', 'localizacao',
             'video_live_removido', 'relatorio', 'comprovante'];
     }
 
