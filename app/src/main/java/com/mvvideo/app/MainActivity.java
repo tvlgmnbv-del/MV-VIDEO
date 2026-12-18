@@ -107,9 +107,18 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.cache.CacheWriter;
+import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
+import androidx.media3.datasource.cache.SimpleCache;
+import androidx.media3.database.StandaloneDatabaseProvider;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
 import com.google.firebase.firestore.FieldValue;
 import com.google.firebase.firestore.ListenerRegistration;
@@ -1096,7 +1105,13 @@ public class MainActivity extends Activity {
 
     // Notificação de live de quem a pessoa segue (Marco): confere
     // lives ativas e avisa uma vez por live, no sininho e na tela.
+    private long lastFollowedLivesCheckAt = 0L;
+
     private void checkFollowedLives() {
+        // ANR: no máximo uma conferência a cada 5 minutos.
+        long now = System.currentTimeMillis();
+        if (now - lastFollowedLivesCheckAt < 300_000L) return;
+        lastFollowedLivesCheckAt = now;
         String myUid = AccountSync.currentUid();
         if (myUid.isEmpty()) return;
         RealFollows.listFollowing(myUid, new RealFollows.FollowersCallback() {
@@ -4958,6 +4973,39 @@ public class MainActivity extends Activity {
         return builder.build();
     }
 
+    // SimpleCache único do aparelho (Marco): vídeo já baixado
+    // volta do cache sem baixar de novo; teto de 256 MB com
+    // descarte do menos usado. CacheDataSource ignora erro de
+    // cache e segue direto da rede, para nunca travar por isso.
+    // ANR (Marco): abrir o cache/banco NUNCA na thread principal
+    // ("não está respondendo"). Nasce em segundo plano; enquanto
+    // não está pronto, o vídeo toca direto da rede, sem esperar.
+    private static volatile SimpleCache mediaCache;
+    private static volatile boolean mediaCacheStarting;
+
+    private SimpleCache mediaCache() {
+        SimpleCache ready = mediaCache;
+        if (ready != null) return ready;
+        if (!mediaCacheStarting) {
+            mediaCacheStarting = true;
+            final android.content.Context app =
+                    getApplicationContext();
+            new Thread(() -> {
+                try {
+                    java.io.File dir = new java.io.File(
+                            app.getCacheDir(), "media-cache");
+                    mediaCache = new SimpleCache(dir,
+                            new LeastRecentlyUsedCacheEvictor(
+                                    256L * 1024L * 1024L),
+                            new StandaloneDatabaseProvider(app));
+                } catch (Throwable ignored) {
+                    mediaCacheStarting = false;
+                }
+            }, "vialaxia-cache-init").start();
+        }
+        return null;
+    }
+
     private ExoPlayer buildDirectExoPlayer() {
         // Buffer pensado para clipe curto: começa com pouco (não
         // espera baixar tudo) e guarda alguns segundos à frente
@@ -4980,7 +5028,36 @@ public class MainActivity extends Activity {
                         slow ? 480 : 1080)
                 .setMaxVideoBitrate(slow ? 900_000 : 5_000_000)
                 .setAllowVideoMixedMimeTypeAdaptiveness(true));
-        return new ExoPlayer.Builder(this)
+        // Motor por baixo (Marco): ExoPlayer/Media3 usando o
+        // codec por hardware do chip de cada celular do Brasil
+        // (Snapdragon, Exynos, MediaTek, Unisoc, Tensor), com
+        // troca automática para outro decodificador do aparelho
+        // se o primeiro falhar. MediaPlayer/VideoView continua
+        // como reserva. FFmpeg/LibVLC/GStreamer não entram
+        // empacotados: são motores alternativos que disputariam
+        // com o hardware e pesariam o APK sem ganho de precisão.
+        DefaultRenderersFactory renderers =
+                new DefaultRenderersFactory(this)
+                        .setEnableDecoderFallback(true)
+                        .setExtensionRendererMode(
+                                DefaultRenderersFactory
+                                        .EXTENSION_RENDERER_MODE_ON);
+        ExoPlayer.Builder builder =
+                new ExoPlayer.Builder(this, renderers);
+        SimpleCache cache = mediaCache();
+        if (cache != null) {
+            CacheDataSource.Factory cacheFactory =
+                    new CacheDataSource.Factory()
+                            .setCache(cache)
+                            .setUpstreamDataSourceFactory(
+                                    new DefaultHttpDataSource.Factory())
+                            .setFlags(CacheDataSource
+                                    .FLAG_IGNORE_CACHE_ON_ERROR);
+            builder.setMediaSourceFactory(
+                    new DefaultMediaSourceFactory(this)
+                            .setDataSourceFactory(cacheFactory));
+        }
+        return builder
                 .setLoadControl(loadControl)
                 .setTrackSelector(trackSelector)
                 .build();
@@ -5042,8 +5119,55 @@ public class MainActivity extends Activity {
             player.prepare();
             preloadExoPlayer = player;
             preloadExoUri = next.uri;
+            warmNextVideosCache();
         } catch (Throwable ignored) {
             releasePreloadExo();
+        }
+    }
+
+    // Enquanto um vídeo toca, os 2 seguintes já vão entrando no
+    // SimpleCache (primeiros 3 MB de cada um, em segundo plano),
+    // para deslizar e já estar carregado, sem travar. Rede lenta
+    // ou aparelho fraco: não pré-carrega, para não roubar rede
+    // de quem está na tela.
+    private final java.util.Set<String> cacheWarmedUris =
+            java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<>());
+
+    private void warmNextVideosCache() {
+        if (mediaCache() == null || isSlowNetwork()
+                || isWeakDeviceForPreload()) return;
+        for (int offset = 2; offset <= 3; offset++) {
+            int index = feedIndex + offset;
+            if (index < 0 || index >= feedItems.size()) continue;
+            VideoStore.VideoItem item = feedItems.get(index);
+            if (!isExoDirectVideo(item.uri)
+                    || isBrokenFeedVideo(item)
+                    || shouldHideCached(item)
+                    || !cacheWarmedUris.add(item.uri)) {
+                continue;
+            }
+            final String uri = item.uri;
+            new Thread(() -> {
+                try {
+                    CacheDataSource.Factory factory =
+                            new CacheDataSource.Factory()
+                                    .setCache(mediaCache())
+                                    .setUpstreamDataSourceFactory(
+                                            new DefaultHttpDataSource
+                                                    .Factory())
+                                    .setFlags(CacheDataSource
+                                            .FLAG_IGNORE_CACHE_ON_ERROR);
+                    DataSpec spec = new DataSpec.Builder()
+                            .setUri(uri)
+                            .setLength(3L * 1024L * 1024L)
+                            .build();
+                    new CacheWriter(factory.createDataSource(),
+                            spec, null, null).cache();
+                } catch (Throwable ignored) {
+                    cacheWarmedUris.remove(uri);
+                }
+            }, "vialaxia-cache-warm").start();
         }
     }
 
