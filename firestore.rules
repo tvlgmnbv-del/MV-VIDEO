@@ -1621,7 +1621,7 @@ service cloud.firestore {
              ['video_secreto', 'informacao', 'mensagem', 'foto',
               'imagem', 'musica', 'localizacao',
               'video_live_removido', 'relatorio', 'comprovante',
-              'bar_serjupiter']
+              'bar_serjupiter', 'chairon']
           && validRequiredText(request.resource.data.title, 200)
           && validText(request.resource.data.body, 10000)
           && validText(request.resource.data.fileName, 200)
@@ -1686,6 +1686,42 @@ service cloud.firestore {
     match /childSafetyAlerts/{alertId} {
       allow read: if isDeveloperMarco() || isSupportAdmin();
       allow write: if false;
+    }
+
+    // Chairon (0.47.80): preservação automática de metadados
+    // e referência da denúncia quando há risco ofensivo
+    // envolvendo menor. Só o servidor cria; só o Marco nº 1
+    // lê dentro do cofre, depois da senha e com ordem
+    // judicial registrada. Admin do apoio não entra. Ninguém
+    // altera/apaga pelo aplicativo. Sem conversa/mídia
+    // copiada, sem filmagem de tela, sem CPF e sem senha.
+    match /chairon_preservations/{preservationId} {
+      allow read: if isDeveloperMarco();
+      allow write: if false;
+    }
+
+    // Registro de abertura/exportação da Chairon: o Marco
+    // grava autoridade + nº da ordem antes de ver/exportar.
+    // Esquema fechado, sem CPF/senha, e sem update/delete
+    // para a ordem registrada não sumir pelo aplicativo.
+    match /chairon_access_logs/{logId} {
+      allow read: if isDeveloperMarco();
+      allow create: if isDeveloperMarco()
+        && request.resource.data.keys().hasOnly(
+            ['ownerUid', 'authority', 'orderRef',
+             'memberNumber', 'scope', 'action', 'createdAt'])
+        && request.resource.data.keys().hasAll(
+            ['ownerUid', 'authority', 'orderRef',
+             'memberNumber', 'scope', 'action', 'createdAt'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && validRequiredText(request.resource.data.authority, 200)
+        && validRequiredText(request.resource.data.orderRef, 200)
+        && request.resource.data.memberNumber is int
+        && request.resource.data.memberNumber >= 0
+        && validText(request.resource.data.scope, 1000)
+        && request.resource.data.action in ['open', 'export']
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
     }
 
     match /{document=**} {

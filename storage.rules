@@ -108,7 +108,7 @@ service firebase.storage {
            ['video_secreto', 'informacao', 'mensagem', 'foto',
             'imagem', 'musica', 'localizacao',
             'video_live_removido', 'relatorio', 'comprovante',
-            'bar_serjupiter'];
+            'bar_serjupiter', 'chairon'];
     }
 
     match /{allPaths=**} {
