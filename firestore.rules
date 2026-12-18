@@ -145,7 +145,8 @@ service cloud.firestore {
              'instagram', 'twitter', 'facebook', 'youtube',
              'badge', 'verified', 'followerCount', 'followingCount', 'likeCount',
              'online', 'lastSeenAt', 'createdAt', 'updatedAt',
-             'identification', 'identificationKey', 'memberNumber'])
+             'identification', 'identificationKey', 'memberNumber',
+             'vipTier', 'vipSince', 'distributionBoost'])
           && request.resource.data.get('uid', '') == uid
           && validRequiredText(request.resource.data.get('displayName', ''), 80)
           && (!('searchName' in request.resource.data)
@@ -192,7 +193,10 @@ service cloud.firestore {
         && (!('verified' in request.resource.data) || request.resource.data.verified == false)
         && (!('followerCount' in request.resource.data) || request.resource.data.followerCount == 0)
         && (!('followingCount' in request.resource.data) || request.resource.data.followingCount == 0)
-        && (!('likeCount' in request.resource.data) || request.resource.data.likeCount == 0);
+        && (!('likeCount' in request.resource.data) || request.resource.data.likeCount == 0)
+        && !('vipTier' in request.resource.data)
+        && !('vipSince' in request.resource.data)
+        && !('distributionBoost' in request.resource.data);
       allow update: if isOwner(uid)
         && validPublicProfile()
         && usernameClaimed()
@@ -201,6 +205,9 @@ service cloud.firestore {
         && unchangedOrOmitted('followingCount')
         && unchangedOrOmitted('likeCount')
         && unchangedOrOmitted('createdAt')
+        && unchangedOrOmitted('vipTier')
+        && unchangedOrOmitted('vipSince')
+        && unchangedOrOmitted('distributionBoost')
         // 0.47.35: número único é para sempre. Só nasce na transação
         // que soma 1 no contador (valor novo = contador anterior + 1);
         // depois disso ninguém troca nem apaga para trocar.
@@ -337,7 +344,7 @@ service cloud.firestore {
              'visibility', 'allowDownload', 'allowAudioDownload', 'allowVideoOnlyDownload', 'generatedByAi', 'aiInterference', 'forbidShare', 'forbidComments', 'status', 'coverIcon', 'coverColor',
              'likeCount', 'commentCount', 'viewCount', 'createdAt', 'updatedAt',
              'searchTitle', 'durationSeconds', 'thumbnailUrl', 'embedUrl',
-             'seedBatch', 'randomOrder', 'isShort'])
+             'seedBatch', 'randomOrder', 'isShort', 'distributionBoost'])
           && (!('ownerName' in request.resource.data)
               || validText(request.resource.data.ownerName, 80))
           && (!('ownerUsername' in request.resource.data)
@@ -376,6 +383,10 @@ service cloud.firestore {
                   && request.resource.data.randomOrder >= 0
                   && request.resource.data.randomOrder <= 1))
           && (!('isShort' in request.resource.data) || request.resource.data.isShort is bool)
+          && (!('distributionBoost' in request.resource.data)
+              || (request.resource.data.distributionBoost == 2
+                  && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                  && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('vipTier', '') == 'vip_pro'))
           && (!('coverIcon' in request.resource.data) || validText(request.resource.data.coverIcon, 8))
           && (!('coverColor' in request.resource.data) || request.resource.data.coverColor is int)
           && validText(request.resource.data.storagePath, 500)
@@ -911,7 +922,7 @@ service cloud.firestore {
         && request.auth.uid == hostUid
         && request.resource.data.keys().hasOnly(
             ['uid', 'username', 'name', 'active', 'startedAt',
-             'updatedAt', 'desejoMeta'])
+             'updatedAt', 'desejoMeta', 'distributionBoost'])
         && request.resource.data.get('uid', '') == hostUid
         && (!('username' in request.resource.data)
             || validText(request.resource.data.username, 30))
@@ -922,7 +933,11 @@ service cloud.firestore {
         && (!('desejoMeta' in request.resource.data)
             || (request.resource.data.desejoMeta is int
                 && request.resource.data.desejoMeta >= 1
-                && request.resource.data.desejoMeta <= 1000000));
+                && request.resource.data.desejoMeta <= 1000000))
+        && (!('distributionBoost' in request.resource.data)
+            || (request.resource.data.distributionBoost == 2
+                && exists(/databases/$(database)/documents/users/$(hostUid))
+                && get(/databases/$(database)/documents/users/$(hostUid)).data.get('vipTier', '') == 'vip_pro'));
       allow delete: if false;
 
       match /viewers/{viewerUid} {
