@@ -18,6 +18,12 @@ public class PlayerDiscView extends View {
     private final Paint ringTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint centerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint centerSmallPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    // 0.47.78 (ANR): paints/path reaproveitados; onDraw roda
+    // 25x/s e não pode alocar objetos a cada quadro.
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint groovePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hubPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path circlePath = new Path();
     private float angle = 0f;
     private boolean spinning = false;
     private final Runnable tick = new Runnable() {
@@ -41,6 +47,14 @@ public class PlayerDiscView extends View {
         centerPaint.setTextAlign(Paint.Align.CENTER);
         centerSmallPaint.setColor(Color.parseColor("#35E07A"));
         centerSmallPaint.setTextAlign(Paint.Align.CENTER);
+        glowPaint.setStyle(Paint.Style.STROKE);
+        glowPaint.setColor(Color.parseColor("#00E676"));
+        glowPaint.setStrokeWidth(5f);
+        glowPaint.setShadowLayer(28f, 0, 0, Color.parseColor("#00E676"));
+        groovePaint.setStyle(Paint.Style.STROKE);
+        groovePaint.setColor(Color.parseColor("#0A5C2E"));
+        groovePaint.setStrokeWidth(3f);
+        hubPaint.setColor(Color.parseColor("#08331F"));
     }
 
     public void setSpinning(boolean value) {
@@ -64,40 +78,29 @@ public class PlayerDiscView extends View {
         float cy = getHeight() / 2f;
         float radius = size / 2f - 6f;
         // Halo verde brilhante ao redor do disco.
-        Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
-        glow.setStyle(Paint.Style.STROKE);
-        glow.setColor(Color.parseColor("#00E676"));
-        glow.setStrokeWidth(5f);
-        glow.setShadowLayer(28f, 0, 0, Color.parseColor("#00E676"));
         canvas.drawCircle(cx, cy, radius, discPaint);
-        canvas.drawCircle(cx, cy, radius - 3f, glow);
-        canvas.drawCircle(cx, cy, radius * 0.58f, glow);
+        canvas.drawCircle(cx, cy, radius - 3f, glowPaint);
+        canvas.drawCircle(cx, cy, radius * 0.58f, glowPaint);
         // Brilho do disco verde.
         shinePaint.setAlpha(90);
         canvas.drawCircle(cx - radius * 0.35f, cy - radius * 0.4f,
                 radius * 0.55f, shinePaint);
         shinePaint.setAlpha(255);
-        Paint groove = new Paint(Paint.ANTI_ALIAS_FLAG);
-        groove.setStyle(Paint.Style.STROKE);
-        groove.setColor(Color.parseColor("#0A5C2E"));
-        groove.setStrokeWidth(3f);
         for (float r = radius * 0.62f; r < radius * 0.95f; r += radius * 0.09f) {
-            canvas.drawCircle(cx, cy, r, groove);
+            canvas.drawCircle(cx, cy, r, groovePaint);
         }
         // Nome ao redor, girando junto com o disco.
         ringTextPaint.setTextSize(size * 0.062f);
-        Path circle = new Path();
         float textRadius = radius * 0.82f;
-        circle.addCircle(cx, cy, textRadius, Path.Direction.CW);
+        circlePath.reset();
+        circlePath.addCircle(cx, cy, textRadius, Path.Direction.CW);
         canvas.save();
         canvas.rotate(angle, cx, cy);
         canvas.drawTextOnPath("Vanessa Vieira  ★  Vanessa Vieira  ★  Vanessa Vieira  ★  Vanessa Vieira  ★  ",
-                circle, 0, 0, ringTextPaint);
+                circlePath, 0, 0, ringTextPaint);
         canvas.restore();
         // Centro parado.
-        Paint hub = new Paint(Paint.ANTI_ALIAS_FLAG);
-        hub.setColor(Color.parseColor("#08331F"));
-        canvas.drawCircle(cx, cy, radius * 0.52f, hub);
+        canvas.drawCircle(cx, cy, radius * 0.52f, hubPaint);
         centerPaint.setTextSize(size * 0.105f);
         centerSmallPaint.setTextSize(size * 0.07f);
         centerPaint.setTextSize(size * 0.11f);

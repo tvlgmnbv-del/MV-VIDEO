@@ -586,6 +586,15 @@ public class MainActivity extends Activity {
     private boolean profileFeedMode = false;
     private boolean mainFeedQueue = true;
     private boolean feedCatalogLoaded = false;
+    // 0.47.78: tela de carregamento da abertura (bolinha + %).
+    private View entryLoadingOverlay;
+    private ProgressBar entryLoadingRing;
+    private TextView entryLoadingPercent;
+    private TextView entryLoadingStage;
+    private TextView entryLoadingCount;
+    private int entryLoadingShown = 0;
+    private long entryLoadingStartedAt = 0L;
+    private boolean entryLoadingDone = false;
     private String lastRecordedFeedVideoId = "";
     private static final java.util.concurrent.ExecutorService
             SEEN_SAVE_EXECUTOR =
@@ -713,6 +722,10 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private Runnable gameTicker;
+    // 0.47.78: animação leve do Negociante sobre a foto do perfil.
+    private View negocianteView;
+    private Runnable negocianteTicker;
+    private long negocianteStartedAt;
     private int gameScore;
     private int gameSeconds;
     private boolean gameRunning;
@@ -813,9 +826,10 @@ public class MainActivity extends Activity {
         // (design do Marco para chamar a atenção da população).
         startEntryVibration();
         setContentView(R.layout.activity_main);
+        showEntryLoading();
         // Sem abertura (pedido do Marco): clicou no aplicativo,
         // entrou e já começa a mostrar os vídeos direto.
-        ChristmasBorderLightsView.install(this);
+        // 0.47.78 (Marco): trenó/carrinho de Papai Noel removido.
         applySafeAreasAndResponsiveLayout();
         feedContainer = findViewById(R.id.feed_container);
         contentScroll = findViewById(R.id.content_scroll);
@@ -901,6 +915,7 @@ public class MainActivity extends Activity {
         // NÃO pode rodar na tela principal. A tela abre na hora e
         // o catálogo chega por trás, sem travar toque nem swipe.
         if (!notificationPermissionGranted()) {
+            finishEntryLoading();
             showNotificationGate();
             return;
         }
@@ -910,6 +925,9 @@ public class MainActivity extends Activity {
         // o suporte, não só a lista de conversas.
         if (!handleOpenSectionIntent(getIntent())) {
             show("home");
+        } else {
+            // Abriu conversa/suporte pela notificação: sem espera.
+            finishEntryLoading();
         }
         // 0.47.48 (ANR): criar WebView é pesado; aquece depois
         // que a primeira tela já apareceu, nunca na abertura.
@@ -1225,6 +1243,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (negocianteView != null && negocianteView.isAttachedToWindow()) {
+            startNegocianteAnimation(negocianteView);
+        }
         // 0.47.57: serviço de aviso (Som 2, dois toques) religado
         // a cada volta ao aplicativo — cobre identidade criada
         // depois da abertura e serviço parado pelo sistema.
@@ -1271,7 +1292,18 @@ public class MainActivity extends Activity {
                 resumeCurrentPlayback();
             }
         } else if (feedContainer != null && !"game".equals(section)) {
-            show(section);
+            // 0.47.78 (ANR perfil, foto do Marco): voltar ao app
+            // com o perfil ja montado nao remonta a tela inteira
+            // (cabecalho + grade de 60 celulas + miniaturas).
+            // A tela continua viva atras; so remonta se vazia.
+            boolean profileAlreadyBuilt =
+                    ("profile".equals(section)
+                            || "creator".equals(section)
+                            || "remote_profile".equals(section)
+                            || "official_profile".equals(section))
+                            && content != null
+                            && content.getChildCount() > 0;
+            if (!profileAlreadyBuilt) show(section);
         }
         long resumeNow = System.currentTimeMillis();
         if (resumeNow - lastResumeWorkAt < 30_000L) {
@@ -1307,6 +1339,186 @@ public class MainActivity extends Activity {
     // principal (era a causa do ANR na abertura). Quando chega, se
     // o feed ainda está vazio, mostra o primeiro vídeo na hora.
     private boolean feedCacheLoading;
+
+
+    // 0.47.78 (Marco): clicou no ícone, aparece a bolinha
+    // carregando até 100% antes da tela de vídeos. A porcentagem
+    // reflete etapas reais: catálogo, fila do feed, primeiro
+    // vídeo preparado e janela de 3 aquecendo. Teto de 10 s:
+    // rede falhou, entra mesmo assim com o que tiver. Só lê
+    // bandeiras já existentes, em ciclos curtos na tela
+    // principal — nada pesado, sem ANR.
+    private void showEntryLoading() {
+        try {
+            View root = findViewById(R.id.root_layout);
+            if (!(root instanceof FrameLayout)) return;
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER);
+            box.setBackgroundColor(Color.BLACK);
+            box.setClickable(true);
+            TextView title = new TextView(this);
+            title.setText("ViaLáxia");
+            title.setTextColor(Color.parseColor("#FFD700"));
+            title.setTextSize(30);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setGravity(Gravity.CENTER);
+            box.addView(title);
+            FrameLayout ringBox = new FrameLayout(this);
+            entryLoadingRing = new ProgressBar(this, null,
+                    android.R.attr.progressBarStyleHorizontal);
+            // Anel: usa o drawable circular do sistema via
+            // ProgressBar indeterminado atrás do número; o
+            // progresso real aparece no % e na barrinha.
+            entryLoadingRing.setMax(100);
+            entryLoadingRing.setProgress(0);
+            FrameLayout.LayoutParams ringParams =
+                    new FrameLayout.LayoutParams(dp(150), dp(12));
+            ringParams.gravity = Gravity.CENTER;
+            ringBox.addView(entryLoadingRing, ringParams);
+            ProgressBar spinner = new ProgressBar(this);
+            spinner.setIndeterminate(true);
+            FrameLayout.LayoutParams spinParams =
+                    new FrameLayout.LayoutParams(dp(140), dp(140));
+            spinParams.gravity = Gravity.CENTER;
+            ringBox.addView(spinner, spinParams);
+            entryLoadingPercent = new TextView(this);
+            entryLoadingPercent.setText("0%");
+            entryLoadingPercent.setTextColor(Color.WHITE);
+            entryLoadingPercent.setTextSize(34);
+            entryLoadingPercent.setTypeface(Typeface.DEFAULT_BOLD);
+            entryLoadingPercent.setGravity(Gravity.CENTER);
+            FrameLayout.LayoutParams pctParams =
+                    new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT);
+            pctParams.gravity = Gravity.CENTER;
+            ringBox.addView(entryLoadingPercent, pctParams);
+            LinearLayout.LayoutParams ringBoxParams =
+                    new LinearLayout.LayoutParams(dp(180), dp(180));
+            ringBoxParams.topMargin = dp(24);
+            box.addView(ringBox, ringBoxParams);
+            TextView loadingWord = new TextView(this);
+            loadingWord.setText("Carregando");
+            loadingWord.setTextColor(Color.WHITE);
+            loadingWord.setTextSize(22);
+            loadingWord.setTypeface(Typeface.DEFAULT_BOLD);
+            loadingWord.setGravity(Gravity.CENTER);
+            box.addView(loadingWord);
+            entryLoadingCount = new TextView(this);
+            entryLoadingCount.setText("1");
+            entryLoadingCount.setTextColor(Color.parseColor("#FFD700"));
+            entryLoadingCount.setTextSize(28);
+            entryLoadingCount.setTypeface(Typeface.DEFAULT_BOLD);
+            entryLoadingCount.setGravity(Gravity.CENTER);
+            box.addView(entryLoadingCount);
+            entryLoadingStage = new TextView(this);
+            entryLoadingStage.setText("Carregando os vídeos…");
+            entryLoadingStage.setTextColor(Color.parseColor("#CFCFD8"));
+            entryLoadingStage.setTextSize(16);
+            entryLoadingStage.setGravity(Gravity.CENTER);
+            box.addView(entryLoadingStage);
+            entryLoadingOverlay = box;
+            ((FrameLayout) root).addView(box,
+                    new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT));
+            entryLoadingStartedAt = System.currentTimeMillis();
+            handler.postDelayed(this::tickEntryLoading, 150);
+        } catch (Throwable ignored) {
+            entryLoadingDone = true;
+        }
+    }
+
+    private void tickEntryLoading() {
+        if (entryLoadingDone || entryLoadingOverlay == null) return;
+        long waited = System.currentTimeMillis()
+                - entryLoadingStartedAt;
+        int target = 10;
+        String stage = "Carregando os vídeos…";
+        if (feedCatalogLoaded || !remoteVideos.isEmpty()) {
+            target = 45;
+            stage = "Catálogo carregado…";
+        }
+        if (!feedItems.isEmpty()) {
+            target = 70;
+            stage = "Preparando o primeiro vídeo…";
+        }
+        if (currentExoRendered || currentYoutubeWebView != null
+                || currentVideoView != null) {
+            target = 88;
+            stage = "Carregando os próximos vídeos…";
+        }
+        // Durante a bolinha, aquece a janela dos próximos
+        // vídeos no cache o máximo possível (um por vez, em
+        // segundo plano; a própria função tem as travas).
+        if (!feedItems.isEmpty()) warmNextVideosCache();
+        boolean windowWarm = preloadExoPlayer != null
+                || cacheWarmRunning || !cacheWarmedUris.isEmpty()
+                || feedItems.size() < 4
+                || isSlowNetwork() || isWeakDeviceForPreload();
+        if (target >= 88 && windowWarm) target = 100;
+        if (waited >= 10000) target = 100;
+        // Contagem 1, 2, 3 ... até 100, sem pular número e
+        // sem voltar; 100 só no fim real ou no teto de 10 s.
+        // Ao chegar em 100, conclui e libera a tela de vídeos.
+        entryLoadingShown = Math.min(target,
+                Math.max(1, entryLoadingShown + 1));
+        if (target == 100 && waited >= 10000) {
+            entryLoadingShown = 100;
+        }
+        if (entryLoadingRing != null) {
+            entryLoadingRing.setProgress(entryLoadingShown);
+        }
+        // Animação pedida pelo Marco: cada número da contagem
+        // com uma cor diferente (paleta viva, legível no fundo
+        // escuro), mudando a cada número de 1 até 100.
+        int[] countColors = {
+                0xFFFFD700, 0xFFFF5252, 0xFF40C4FF, 0xFF69F0AE,
+                0xFFFF40FF, 0xFFFFAB40, 0xFF7C4DFF, 0xFF00E5FF,
+                0xFFFF6E40, 0xFFB2FF59, 0xFFFF4081, 0xFF18FFFF
+        };
+        int countColor = countColors[
+                (entryLoadingShown - 1) % countColors.length];
+        if (entryLoadingPercent != null) {
+            entryLoadingPercent.setText(entryLoadingShown + "%");
+            entryLoadingPercent.setTextColor(countColor);
+        }
+        if (entryLoadingCount != null) {
+            entryLoadingCount.setText(
+                    String.valueOf(entryLoadingShown));
+            entryLoadingCount.setTextColor(countColor);
+        }
+        if (entryLoadingStage != null) {
+            entryLoadingStage.setText(entryLoadingShown >= 100
+                    ? "Pronto!" : stage);
+        }
+        if (entryLoadingShown >= 100) {
+            finishEntryLoading();
+            return;
+        }
+        handler.postDelayed(this::tickEntryLoading, 40);
+    }
+
+    private void finishEntryLoading() {
+        entryLoadingDone = true;
+        // Contagem 1-100 só aquece a janela da frente. A fila
+        // longa de cache começa depois que a tela de vídeos é
+        // liberada, em segundo plano, sem segurar a entrada.
+        handler.postDelayed(this::warmNextVideosCache, 500L);
+        View overlay = entryLoadingOverlay;
+        entryLoadingOverlay = null;
+        if (overlay == null) return;
+        handler.postDelayed(() -> {
+            try {
+                if (overlay.getParent() instanceof FrameLayout) {
+                    ((FrameLayout) overlay.getParent())
+                            .removeView(overlay);
+                }
+            } catch (Throwable ignored) {
+            }
+        }, 250);
+    }
 
     private void loadFeedCacheInBackground() {
         if (feedCacheLoading) return;
@@ -1482,6 +1694,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopNegocianteAnimation();
         // 0.47.57 (anti-travamento): câmera/microfone do suporte e
         // do bate-papo desligam também no fechamento direto.
         closeSupportPhotoCapture();
@@ -1531,6 +1744,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        stopNegocianteAnimation();
         super.onPause();
         // 0.47.57: minimizou/saiu — câmera e microfone do suporte
         // desligam, e o aviso de mensagem volta a apitar (a tela
@@ -1699,6 +1913,9 @@ public class MainActivity extends Activity {
                         remoteVideosFetchedAt = 0;
                         refreshRemoteVideos();
                         RemoteVideos.registerPendingLocal(MainActivity.this);
+                        handler.postDelayed(
+                                MainActivity.this::warmNextVideosCache,
+                                1000L);
                     });
                 }
             };
@@ -2130,9 +2347,11 @@ public class MainActivity extends Activity {
     private void startUnreadListener() {
         if (!AccountSync.isSignedIn()) return;
         String myUid = AccountSync.currentUid();
+        // 0.47.78 (ANR): já ouvindo esta conta, o ciclo de
+        // 45 s não relê preferências nem redesenha a barra.
+        if (myUid.equals(unreadListenerUid) && unreadListener != null) return;
         notifUnreadCount = VideoStore.prefs(this).getInt("notif_unread_count", 0);
         updateNav();
-        if (myUid.equals(unreadListenerUid) && unreadListener != null) return;
         if (unreadListener != null) unreadListener.remove();
         unreadListenerUid = myUid;
         unreadListener = RealMessages.listenConversations(
@@ -3473,8 +3692,43 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
+    // 0.47.78 (ANR): catálogo filtrado guardado por 60 s.
+    // Antes cada página/deslize relia os vídeos locais das
+    // preferências e filtrava/embaralhava milhares de itens
+    // na thread principal. Vistos/sessão continuam fora do
+    // cache (addFeedPage), então nada repete por causa disto.
+    private List<VideoStore.VideoItem> feedCatalogCache;
+    private String feedCatalogCacheKey = "";
+    private long feedCatalogCacheAt = 0L;
+
+    private List<VideoStore.VideoItem> filteredFeedCatalog() {
+        String localRaw = VideoStore.prefs(this)
+                .getString("videos", "[]");
+        String key = AccountSync.currentUid() + "|"
+                + System.identityHashCode(remoteVideos) + "|"
+                + remoteVideos.size() + "|"
+                + (localRaw == null ? 0 : localRaw.length()) + "|"
+                + searchQuery + "|" + categoryFilter + "|" + feedTab;
+        long now = System.currentTimeMillis();
+        if (feedCatalogCache != null
+                && key.equals(feedCatalogCacheKey)
+                && now - feedCatalogCacheAt < 60_000L) {
+            return new ArrayList<>(feedCatalogCache);
+        }
+        List<VideoStore.VideoItem> catalog = buildCatalogForFeed();
+        if (searchQuery.isEmpty()) {
+            Collections.shuffle(catalog, new Random());
+        }
+        List<VideoStore.VideoItem> filtered =
+                filterFeedItems(catalog, false);
+        feedCatalogCache = filtered;
+        feedCatalogCacheKey = key;
+        feedCatalogCacheAt = now;
+        return new ArrayList<>(filtered);
+    }
+
     private List<VideoStore.VideoItem> buildAllFeedItems() {
-        return filterFeedItems(buildCatalogForFeed(), true);
+        return interleaveFeedByAuthor(filteredFeedCatalog());
     }
 
     private List<VideoStore.VideoItem> buildFeedItems() {
@@ -3654,15 +3908,10 @@ public class MainActivity extends Activity {
                 }
             }
         } else {
-            // Aleatório de verdade: embaralha o catálogo tocável
-            // inteiro e intercala por autor uma vez só (antes eram
-            // duas passadas pesadas na thread da tela).
-            List<VideoStore.VideoItem> catalog =
-                    buildCatalogForFeed();
-            if (searchQuery.isEmpty()) {
-                Collections.shuffle(catalog, new Random());
-            }
-            filtered = filterFeedItems(catalog, false);
+            // Catálogo filtrado em cache (60 s): deslizar para
+            // a próxima página não reconstrói milhares de itens
+            // na thread principal.
+            filtered = filteredFeedCatalog();
         }
         feedTotal = filtered.size();
         boolean mainFeed = !showingSearchResults
@@ -4101,6 +4350,45 @@ public class MainActivity extends Activity {
             // Wi-Fi fraco/desconhecido tratado como lento:
             // começa leve e sobe, em vez de pedir 1080p e travar.
             return kbps > 0 && kbps < 5000;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    // Fila longa de cache (até 300 vídeos): só Wi-Fi/Ethernet
+    // sem medição e com banda boa. Dados móveis, Wi-Fi medido
+    // (hotspot) ou rede fraca não entram, para não gastar o
+    // plano nem roubar rede do vídeo que está na tela.
+    private boolean isGoodUnmeteredNetworkForCacheQueue() {
+        try {
+            ConnectivityManager manager = (ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            if (manager == null
+                    || manager.isActiveNetworkMetered()) {
+                return false;
+            }
+            android.net.Network network = manager.getActiveNetwork();
+            if (network == null) return false;
+            android.net.NetworkCapabilities caps =
+                    manager.getNetworkCapabilities(network);
+            if (caps == null
+                    || !(caps.hasTransport(
+                            android.net.NetworkCapabilities
+                                    .TRANSPORT_WIFI)
+                            || caps.hasTransport(
+                                    android.net.NetworkCapabilities
+                                            .TRANSPORT_ETHERNET))
+                    || !caps.hasCapability(
+                            android.net.NetworkCapabilities
+                                    .NET_CAPABILITY_NOT_METERED)
+                    || !caps.hasCapability(
+                            android.net.NetworkCapabilities
+                                    .NET_CAPABILITY_INTERNET)) {
+                return false;
+            }
+            int kbps = caps.getLinkDownstreamBandwidthKbps();
+            return (kbps == 0 || kbps >= 10000)
+                    && !isSlowNetwork();
         } catch (Exception ignored) {
             return false;
         }
@@ -4974,7 +5262,7 @@ public class MainActivity extends Activity {
     }
 
     // SimpleCache único do aparelho (Marco): vídeo já baixado
-    // volta do cache sem baixar de novo; teto de 256 MB com
+    // volta do cache sem baixar de novo; teto de 512 MB com
     // descarte do menos usado. CacheDataSource ignora erro de
     // cache e segue direto da rede, para nunca travar por isso.
     // ANR (Marco): abrir o cache/banco NUNCA na thread principal
@@ -4996,7 +5284,7 @@ public class MainActivity extends Activity {
                             app.getCacheDir(), "media-cache");
                     mediaCache = new SimpleCache(dir,
                             new LeastRecentlyUsedCacheEvictor(
-                                    256L * 1024L * 1024L),
+                                    512L * 1024L * 1024L),
                             new StandaloneDatabaseProvider(app));
                 } catch (Throwable ignored) {
                     mediaCacheStarting = false;
@@ -5096,6 +5384,11 @@ public class MainActivity extends Activity {
     // quem está na tela. Qualquer falha aqui é silenciosa: o
     // próximo simplesmente carrega na hora, como hoje.
     private void preloadNextDirectVideo() {
+        // Janela de 3 (Marco): próximo pronto no player e os
+        // dois seguintes aquecendo no cache, um download por
+        // vez. O aquecimento roda mesmo se o próximo for
+        // YouTube ou já estiver pré-carregado.
+        warmNextVideosCache();
         try {
             if (preloadExoPlayer != null
                     || isSlowNetwork()
@@ -5125,50 +5418,237 @@ public class MainActivity extends Activity {
         }
     }
 
-    // Enquanto um vídeo toca, os 2 seguintes já vão entrando no
-    // SimpleCache (primeiros 3 MB de cada um, em segundo plano),
-    // para deslizar e já estar carregado, sem travar. Rede lenta
-    // ou aparelho fraco: não pré-carrega, para não roubar rede
-    // de quem está na tela.
+    // Cache da fileira (Marco, 0.47.78): durante a contagem
+    // 1-100, só a janela da frente (2 seguintes completos, um
+    // por vez). Depois que a tela de vídeos é liberada, uma
+    // fila de até 300 vídeos diretos da fileira do usuário,
+    // sem repetir id/URL, baixa por inteiro em segundo plano,
+    // um por vez, começando pelos mais próximos e avançando.
+    // A fila longa só anda em Wi-Fi/Ethernet sem medição e
+    // rede boa, e nunca em aparelho fraco. Nunca bloqueia a
+    // entrada nem a thread principal: a varredura é limitada
+    // e o download roda em thread própria.
+    //
+    // Limites reais: teto de segurança de 30 MB por vídeo
+    // (arquivo maior guarda os primeiros 30 MB e o restante
+    // segue da rede) e cache total de 512 MB com descarte do
+    // menos usado — 300 vídeos só ficam todos guardados se
+    // couberem nesses 512 MB; senão os mais antigos saem e a
+    // fila continua rolando à frente do usuário. YouTube
+    // incorporado não pode ser baixado e HLS/DASH não baixa
+    // por inteiro com CacheWriter, então não entram na fila.
+    private static final int CACHE_QUEUE_TARGET = 300;
+    private static final int CACHE_QUEUE_SCAN_AHEAD = 900;
+    private static final long CACHE_QUEUE_MAX_BYTES_PER_VIDEO =
+            30L * 1024L * 1024L;
+    private static final long CACHE_WARM_RETRY_MS =
+            10L * 60L * 1000L;
+
     private final java.util.Set<String> cacheWarmedUris =
             java.util.Collections.synchronizedSet(
-                    new java.util.HashSet<>());
+                    new java.util.LinkedHashSet<>());
+    private final java.util.Map<String, Long> cacheWarmFailedAt =
+            java.util.Collections.synchronizedMap(
+                    new java.util.HashMap<>());
+
+    private volatile boolean cacheWarmRunning;
+    private long cacheQueueLastExpandAt = 0L;
+    private int cacheQueueExhaustedFeedSize = -1;
+
+    private boolean isCompleteCacheCandidate(
+            VideoStore.VideoItem item) {
+        if (item == null || !isDirectHttpVideo(item.uri)
+                || isBrokenFeedVideo(item)
+                || shouldHideCached(item)) {
+            return false;
+        }
+        String clean = item.uri.toLowerCase(Locale.ROOT);
+        int q = clean.indexOf('?');
+        if (q >= 0) clean = clean.substring(0, q);
+        int hash = clean.indexOf('#');
+        if (hash >= 0) clean = clean.substring(0, hash);
+        // Só arquivo progressivo baixa por inteiro aqui.
+        return clean.endsWith(".mp4") || clean.endsWith(".m4v");
+    }
+
+    private boolean cacheWarmRecentlyFailed(String uri) {
+        Long failedAt = cacheWarmFailedAt.get(uri);
+        return failedAt != null
+                && System.currentTimeMillis() - failedAt
+                        < CACHE_WARM_RETRY_MS;
+    }
 
     private void warmNextVideosCache() {
-        if (mediaCache() == null || isSlowNetwork()
+        if (cacheWarmRunning || mediaCache() == null
                 || isWeakDeviceForPreload()) return;
-        for (int offset = 2; offset <= 3; offset++) {
-            int index = feedIndex + offset;
-            if (index < 0 || index >= feedItems.size()) continue;
+        // Memória da sessão sob controle: o conjunto só evita
+        // baixar de novo o que já foi aquecido nesta abertura.
+        synchronized (cacheWarmedUris) {
+            while (cacheWarmedUris.size() > 900) {
+                cacheWarmedUris.remove(
+                        cacheWarmedUris.iterator().next());
+            }
+        }
+
+        // 1) Janela da frente primeiro: os 2 seguintes, mesmo
+        // durante a contagem 1-100 e em rede móvel boa.
+        if (!isSlowNetwork()) {
+            for (int offset = 2; offset <= 3; offset++) {
+                int index = feedIndex + offset;
+                if (index < 0 || index >= feedItems.size()) {
+                    continue;
+                }
+                VideoStore.VideoItem item = feedItems.get(index);
+                if (isCompleteCacheCandidate(item)
+                        && !cacheWarmedUris.contains(item.uri)
+                        && !cacheWarmRecentlyFailed(item.uri)) {
+                    startCacheWarm(item.uri, false);
+                    return;
+                }
+            }
+        }
+
+        // 2) Fila longa de até 300: só depois da contagem, só
+        // na tela principal e só em Wi-Fi/rede boa sem medição.
+        if (!entryLoadingDone || !"home".equals(section)
+                || profileFeedMode || showingSearchResults
+                || !isGoodUnmeteredNetworkForCacheQueue()) {
+            return;
+        }
+        java.util.Set<String> seenIds = new java.util.HashSet<>();
+        java.util.Set<String> seenUris = new java.util.HashSet<>();
+        int eligibleAhead = 0;
+        String candidateUri = null;
+        int scanEnd = Math.min(feedItems.size(),
+                feedIndex + 1 + CACHE_QUEUE_SCAN_AHEAD);
+        for (int index = feedIndex + 1; index < scanEnd
+                && eligibleAhead < CACHE_QUEUE_TARGET; index++) {
             VideoStore.VideoItem item = feedItems.get(index);
-            if (!isExoDirectVideo(item.uri)
-                    || isBrokenFeedVideo(item)
-                    || shouldHideCached(item)
-                    || !cacheWarmedUris.add(item.uri)) {
+            if (!isCompleteCacheCandidate(item)) continue;
+            String id = item.id == null ? "" : item.id;
+            if ((!id.isEmpty() && !seenIds.add(id))
+                    || !seenUris.add(item.uri)) {
                 continue;
             }
-            final String uri = item.uri;
-            new Thread(() -> {
+            eligibleAhead++;
+            if (candidateUri == null
+                    && !cacheWarmedUris.contains(item.uri)
+                    && !cacheWarmRecentlyFailed(item.uri)) {
+                candidateUri = item.uri;
+            }
+        }
+
+        // Fileira ainda curta: traz uma página por vez (com
+        // freio), sem montar 300 itens de uma vez na thread
+        // principal. Para de expandir se já há 900 itens à
+        // frente para procurar ou se o catálogo esgotou neste
+        // tamanho de fila; volta quando o usuário avançar.
+        if (eligibleAhead < CACHE_QUEUE_TARGET
+                && feedItems.size() - feedIndex
+                        <= CACHE_QUEUE_SCAN_AHEAD) {
+            long now = System.currentTimeMillis();
+            boolean exhaustedHere = feedCatalogLoaded
+                    && cacheQueueExhaustedFeedSize
+                            == feedItems.size();
+            if (!exhaustedHere
+                    && now - cacheQueueLastExpandAt >= 2000L) {
+                cacheQueueLastExpandAt = now;
+                int before = feedItems.size();
+                int added = 0;
                 try {
-                    CacheDataSource.Factory factory =
-                            new CacheDataSource.Factory()
-                                    .setCache(mediaCache())
-                                    .setUpstreamDataSourceFactory(
-                                            new DefaultHttpDataSource
-                                                    .Factory())
-                                    .setFlags(CacheDataSource
-                                            .FLAG_IGNORE_CACHE_ON_ERROR);
-                    DataSpec spec = new DataSpec.Builder()
-                            .setUri(uri)
-                            .setLength(3L * 1024L * 1024L)
-                            .build();
-                    new CacheWriter(factory.createDataSource(),
-                            spec, null, null).cache();
+                    added = loadNextFeedPage();
                 } catch (Throwable ignored) {
+                }
+                if (added <= 0 || feedItems.size() == before) {
+                    if (feedCatalogLoaded) {
+                        cacheQueueExhaustedFeedSize = before;
+                    }
+                } else if (candidateUri == null) {
+                    handler.postDelayed(
+                            this::warmNextVideosCache, 500L);
+                }
+            }
+        }
+
+        if (candidateUri != null) {
+            startCacheWarm(candidateUri, true);
+        }
+    }
+
+    private void startCacheWarm(String uri, boolean bulkQueue) {
+        if (uri == null || cacheWarmRunning
+                || !cacheWarmedUris.add(uri)) {
+            return;
+        }
+        cacheWarmRunning = true;
+        new Thread(() -> {
+            final boolean[] networkCancelled = {false};
+            try {
+                CacheDataSource.Factory factory =
+                        new CacheDataSource.Factory()
+                                .setCache(mediaCache())
+                                .setUpstreamDataSourceFactory(
+                                        new DefaultHttpDataSource
+                                                .Factory())
+                                .setFlags(CacheDataSource
+                                        .FLAG_IGNORE_CACHE_ON_ERROR);
+                DataSpec spec = new DataSpec.Builder()
+                        .setUri(uri)
+                        .setLength(
+                                CACHE_QUEUE_MAX_BYTES_PER_VIDEO)
+                        .build();
+                final CacheWriter[] writerRef = new CacheWriter[1];
+                final long[] lastNetworkCheck = {0L};
+                CacheWriter writer = new CacheWriter(
+                        factory.createDataSource(), spec, null,
+                        (requestLength, bytesCached,
+                                newBytesCached) -> {
+                            // Se a fila longa cair para dados
+                            // móveis/rede fraca no meio, cancela
+                            // este download; o pedaço já guardado
+                            // fica no cache e continua depois.
+                            if (!bulkQueue
+                                    || networkCancelled[0]) {
+                                return;
+                            }
+                            long now =
+                                    System.currentTimeMillis();
+                            if (now - lastNetworkCheck[0]
+                                    < 2000L) {
+                                return;
+                            }
+                            lastNetworkCheck[0] = now;
+                            if (!isGoodUnmeteredNetworkForCacheQueue()
+                                    && writerRef[0] != null) {
+                                networkCancelled[0] = true;
+                                writerRef[0].cancel();
+                            }
+                        });
+                writerRef[0] = writer;
+                writer.cache();
+                if (!networkCancelled[0]) {
+                    cacheWarmFailedAt.remove(uri);
+                }
+            } catch (Throwable ignored) {
+                cacheWarmedUris.remove(uri);
+                if (!networkCancelled[0]) {
+                    // Falha de rede/servidor: espera 10 min
+                    // antes de tentar o mesmo vídeo de novo,
+                    // para a fila não martelar endereço quebrado.
+                    cacheWarmFailedAt.put(uri,
+                            System.currentTimeMillis());
+                }
+            } finally {
+                if (networkCancelled[0]) {
                     cacheWarmedUris.remove(uri);
                 }
-            }, "vialaxia-cache-warm").start();
-        }
+                cacheWarmRunning = false;
+                // Encadeia: terminou um, aquece o seguinte da
+                // janela/fila (sempre um por vez).
+                handler.postDelayed(
+                        this::warmNextVideosCache, 300L);
+            }
+        }, "vialaxia-cache-warm").start();
     }
 
     // Devolve false se não conseguiu nem criar o player: quem
@@ -9514,11 +9994,17 @@ public class MainActivity extends Activity {
 
     private void scheduleProfileRefresh() {
         if (profileRefreshScheduled) return;
-        // 0.47.65 (ANR perfil): snapshots espacados nao podem
-        // reconstruir a grade inteira em cascata.
-        if (System.currentTimeMillis() - lastProfileRefreshAt < 5_000L) return;
         if (!"profile".equals(section)
                 && !"creator".equals(section)) return;
+        // 0.47.78 (ANR perfil, foto do Marco): os snapshots
+        // iniciais dos ouvintes de curtidas (ate 30), contagens
+        // e videos proprios chegam logo apos abrir o perfil e
+        // remontavam cabecalho + grade inteira em cascata.
+        // Agora no maximo um redesenho automatico a cada 20 s,
+        // juntando tudo num so (sem descartar o aviso).
+        long elapsed = System.currentTimeMillis()
+                - lastProfileRefreshAt;
+        long delay = Math.max(800L, 20_000L - elapsed);
         profileRefreshScheduled = true;
         handler.postDelayed(() -> {
             profileRefreshScheduled = false;
@@ -9530,10 +10016,11 @@ public class MainActivity extends Activity {
                 content.removeAllViews();
                 showCreatorStats();
             }
-        }, 800L);
+        }, delay);
     }
 
     private void showProfile() {
+        lastProfileRefreshAt = System.currentTimeMillis();
         if (!localProfileReady()) {
             showCompleteProfile();
             return;
@@ -9582,29 +10069,31 @@ public class MainActivity extends Activity {
             }
         }
         int published = 0;
-        int likes = 0;
         for (VideoStore.VideoItem video : mine) {
             if (!video.draft && !VideoStore.isPrivate(this, video.id)) published++;
-            likes += video.baseLikes + (VideoStore.isLiked(this, video.id) ? 1 : 0);
-        }
-        // 0.47.58 (ANR): contar seguindo NÃO reconstrói o feed
-        // inteiro (ordenar/moderar milhares) na tela principal;
-        // só donos únicos já em memória, uma consulta por dono.
-        int following = 0;
-        java.util.Set<String> seenOwners = new java.util.HashSet<>();
-        for (VideoStore.VideoItem video : remoteVideos) {
-            if (!video.own && video.ownerName != null
-                    && seenOwners.add(video.ownerName)
-                    && VideoStore.isFollowing(this, video.ownerName)) {
-                following++;
-            }
         }
         String myUid = AccountSync.currentUid();
         int followers = realFollowerCount >= 0 && myUid.equals(realCountsUid)
                 ? (int) Math.min(Integer.MAX_VALUE, realFollowerCount)
                 : prefs.getInt("profile_followers", 0);
+        int following;
         if (realFollowingCount >= 0 && myUid.equals(realCountsUid)) {
             following = (int) Math.min(Integer.MAX_VALUE, realFollowingCount);
+        } else {
+            // 0.47.78 (ANR perfil): so varre os milhares de
+            // videos remotos para contar seguindo quando a
+            // contagem real ainda nao chegou; com ela em maos,
+            // a varredura era trabalho jogado fora a cada
+            // abertura/redesenho do perfil.
+            following = 0;
+            java.util.Set<String> seenOwners = new java.util.HashSet<>();
+            for (VideoStore.VideoItem video : remoteVideos) {
+                if (!video.own && video.ownerName != null
+                        && seenOwners.add(video.ownerName)
+                        && VideoStore.isFollowing(this, video.ownerName)) {
+                    following++;
+                }
+            }
         }
         if (AccountSync.isSignedIn() && !myUid.equals(realCountsUid)) {
             realCountsUid = myUid;
@@ -9619,7 +10108,7 @@ public class MainActivity extends Activity {
                 @Override public void onError(String message) {}
             });
         }
-        likes = receivedLikesCount(mine);
+        int likes = receivedLikesCount(mine);
         int badgeLevel = ProfileStore.badgeLevelFor(published, likes, followers);
         String badge = ProfileStore.badgeNameForLevel(badgeLevel);
 
@@ -9686,6 +10175,30 @@ public class MainActivity extends Activity {
                             Gravity.BOTTOM | Gravity.START));
             dot.bringToFront();
         }
+        // 0.47.78 (Marco): Negociante fofinho em cima da foto
+        // do perfil. Tocar nele abre as opções de vender
+        // diamantes/saque (10 = R$ 2,00; 500 = R$ 100,00).
+        ImageView negociante = new ImageView(this);
+        negociante.setImageResource(R.drawable.negociante);
+        negociante.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        negociante.setClipToOutline(true);
+        negociante.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        negociante.setContentDescription(
+                "Negociante — vender diamantes");
+        negociante.setElevation(dp(10));
+        final String negocianteUid = myUid;
+        negociante.setOnClickListener(
+                v -> showWithdrawDialog(negocianteUid));
+        FrameLayout.LayoutParams negocianteParams =
+                new FrameLayout.LayoutParams(
+                        dp(54), dp(54), Gravity.TOP | Gravity.END);
+        photoFrame.addView(negociante, negocianteParams);
+        negociante.bringToFront();
+        negociante.post(() -> startNegocianteAnimation(negociante));
         photoFrame.setOnClickListener(v -> chooseProfilePhoto());
         header.addView(photoFrame);
 
@@ -9746,6 +10259,30 @@ public class MainActivity extends Activity {
         backpackSquare.setOnClickListener(
                 v -> showGiftShop(shopUid, "mochila"));
         shopBackpack.addView(backpackSquare);
+        // 0.47.78 (Marco): abaixo da Mochila, quantos diamantes
+        // a pessoa tem = valor em reais (10 = R$ 5,00).
+        // Ex.: 💎 40 = R$ 20,00. Saldo real (balance), leitura
+        // assíncrona: não trava a abertura do perfil.
+        TextView diamondValue = text("💎 … = R$ …",
+                "#FFD700", 18, true);
+        diamondValue.setGravity(Gravity.CENTER);
+        diamondValue.setPadding(0, dp(8), 0, 0);
+        shopBackpack.addView(diamondValue);
+        DiamondStore.fetchBalance(new DiamondStore.WalletCallback() {
+            @Override public void onResult(long balance, long received) {
+                if (diamondValue.getParent() == null) return;
+                long cents = Math.max(0L, balance) * 50L;
+                diamondValue.setText("💎 " + balance + " = R$ "
+                        + (cents / 100) + ","
+                        + String.format(Locale.US, "%02d",
+                                cents % 100));
+            }
+            @Override public void onError(String message) {
+                if (diamondValue.getParent() != null) {
+                    diamondValue.setText("💎 … = R$ …");
+                }
+            }
+        });
         content.addView(shopBackpack);
 
         // Estatísticas em 3 colunas, com os números reais do usuário.
@@ -10610,30 +11147,55 @@ public class MainActivity extends Activity {
 
     private void addProfileGrid(List<VideoStore.VideoItem> videos) {
         // 0.47.61 (ANR): teto de 60 celulas por abertura de grade.
+        // 0.47.78 (ANR perfil, foto do Marco): montar as 60
+        // celulas de uma vez, dentro de um ScrollView sem
+        // reciclagem, media/desenhava tudo num quadro so e
+        // enfileirava 60 miniaturas. Agora as 12 primeiras
+        // entram na hora e o resto em lotes de 12 entre
+        // quadros; se a pessoa sair da tela, os lotes param.
         int shownCount = Math.min(videos.size(), 60);
-        LinearLayout row = null;
-        for (int i = 0; i < shownCount; i++) {
-            if (i % 3 == 0) {
-                row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setPadding(0, dp(3), 0, dp(3));
-                content.addView(row);
-            }
-            row.addView(profileGridItem(videos, i));
-        }
-        int remainder = shownCount % 3;
-        if (row != null && remainder != 0) {
-            for (int i = remainder; i < 3; i++) {
-                View spacer = new View(this);
-                spacer.setLayoutParams(new LinearLayout.LayoutParams(0, dp(190), 1));
-                row.addView(spacer);
-            }
-        }
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        content.addView(grid);
+        addProfileGridBatch(videos, 0, shownCount, grid);
         if (videos.size() > shownCount) {
             addText("Mostrando os " + shownCount + " vídeos mais "
                     + "recentes de " + videos.size() + ".",
                     "#CFCFD8", 14);
         }
+    }
+
+    private void addProfileGridBatch(List<VideoStore.VideoItem> videos,
+                                     int from, int shownCount,
+                                     LinearLayout grid) {
+        int to = Math.min(shownCount, from + 12);
+        LinearLayout row = null;
+        for (int i = from; i < to; i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, dp(3), 0, dp(3));
+                grid.addView(row);
+            }
+            row.addView(profileGridItem(videos, i));
+        }
+        if (to >= shownCount) {
+            int remainder = shownCount % 3;
+            if (row != null && remainder != 0) {
+                for (int i = remainder; i < 3; i++) {
+                    View spacer = new View(this);
+                    spacer.setLayoutParams(
+                            new LinearLayout.LayoutParams(0, dp(190), 1));
+                    row.addView(spacer);
+                }
+            }
+            return;
+        }
+        final int next = to;
+        handler.postDelayed(() -> {
+            if (grid.getParent() == null) return;
+            addProfileGridBatch(videos, next, shownCount, grid);
+        }, 60L);
     }
 
     private FrameLayout profileGridItem(List<VideoStore.VideoItem> videos, int index) {
@@ -10657,18 +11219,35 @@ public class MainActivity extends Activity {
             }
         }
         if (!gridThumb.isEmpty()) {
+            // 0.47.78 (ANR perfil): a grade do perfil baixava e
+            // decodificava a miniatura de novo a cada redesenho,
+            // sem usar o cache que a grade oficial ja usava.
             final String thumbUrl = gridThumb;
-            THUMB_EXECUTOR.execute(() -> {
-                if (image.getParent() == null) return;
-                Bitmap bitmap = downloadBitmap(thumbUrl);
-                if (bitmap != null) {
+            image.setTag(thumbUrl);
+            Bitmap cachedThumb;
+            synchronized (thumbCache) {
+                cachedThumb = thumbCache.get(thumbUrl);
+            }
+            if (cachedThumb != null) {
+                setSharpBitmap(image, cachedThumb);
+            } else {
+                THUMB_EXECUTOR.execute(() -> {
+                    if (image.getParent() == null
+                            || !thumbUrl.equals(image.getTag())) return;
+                    Bitmap bitmap = downloadBitmap(thumbUrl);
+                    if (bitmap == null) return;
+                    synchronized (thumbCache) {
+                        thumbCache.put(thumbUrl, bitmap);
+                        trimThumbCacheLocked();
+                    }
                     runOnUiThread(() -> {
-                        if (image.getParent() != null) {
+                        if (image.getParent() != null
+                                && thumbUrl.equals(image.getTag())) {
                             setSharpBitmap(image, bitmap);
                         }
                     });
-                }
-            });
+                });
+            }
         } else if (video.uri != null && !video.uri.isEmpty()) {
             loadThumbnail(image, Uri.parse(video.uri));
         }
@@ -12812,7 +13391,7 @@ public class MainActivity extends Activity {
                 + "Diamante só entra depois do pagamento Pix confirmado.",
                 "#666666", 15, false));
         // 0.47.77 (Marco): embaixo do saldo, sacar valores de
-        // diamantes (10 = R$ 5,00, sem teto), com validação no apoio.
+        // diamantes pelo Negociante (10 = R$ 2,00; 500 = R$ 100,00), com validação no apoio.
         Button withdrawUnderBalance = button(
                 "Sacar valores de diamantes", true);
         withdrawUnderBalance.setOnClickListener(v ->
@@ -12842,10 +13421,11 @@ public class MainActivity extends Activity {
         content.addView(openShop);
 
         creatorCard("🏦 Sacar valores de diamantes",
-                "Saque dos diamantes recebidos: 10 diamantes = "
-                + "R$ 5,00, e assim sucessivamente, sem teto. Ao pedir, o aviso chega no apoio e o "
-                + "Marco valida antes de pagar via Pix. Nenhum "
-                + "pagamento é feito automaticamente.");
+                Negocie com o Negociante: 10 diamantes = R$ 2,00 "
+                + "(500 = R$ 100,00). Ao pedir, o aviso chega no apoio com "
+                + "sua chave Pix e o Marco verifica antes de pagar. "
+                + "Em até um dia útil o dinheiro será creditado em "
+                + "sua conta. Nenhum pagamento é automático.");
         SharedPreferences prefs = VideoStore.prefs(this);
         EditText pix = input("Sua chave Pix para saque (privada)",
                 prefs.getString("creator_pix_key", ""));
@@ -12895,6 +13475,97 @@ public class MainActivity extends Activity {
     // preço em diamantes, saldo embaixo, enviar debitando da
     // carteira e creditando quem recebe, aviso animado do presente.
     // 0.47.77 — Saque pelo botão embaixo do saldo.
+
+    /**
+     * 0.47.78 (Marco): Negociante caminhando sobre a foto do
+     * perfil, de uma ponta à outra, com balanço de caminhada.
+     * Nas pontas ele pausa e sacode/olha o diamante (rotação e
+     * escala curtas), depois volta a caminhar. Um tique leve a
+     * cada 50 ms só neste bonequinho; para sozinho ao sair do
+     * perfil (view desanexada), no onPause e no onDestroy.
+     */
+    private void startNegocianteAnimation(View view) {
+        if (view == null) return;
+        stopNegocianteAnimation();
+        negocianteView = view;
+        negocianteStartedAt = System.currentTimeMillis();
+        negocianteTicker = new Runnable() {
+            @Override public void run() {
+                if (negocianteView != view
+                        || !view.isAttachedToWindow()) {
+                    if (negocianteView == view) {
+                        negocianteView = null;
+                        negocianteTicker = null;
+                    }
+                    return;
+                }
+                long elapsed = (System.currentTimeMillis()
+                        - negocianteStartedAt) % 6600L;
+                float travel = dp(64); // largura da foto menos o boneco
+                float x;
+                float bob = 0f;
+                float rotation = 0f;
+                float scale = 1f;
+                if (elapsed < 2400L) {
+                    // Caminhando para a outra ponta.
+                    float t = elapsed / 2400f;
+                    float eased = t * t * (3f - 2f * t);
+                    x = -travel * eased;
+                    bob = (float) Math.abs(Math.sin(elapsed / 150.0))
+                            * dp(2);
+                    rotation = (float) Math.sin(elapsed / 150.0) * 4f;
+                    view.setScaleX(-1f);
+                } else if (elapsed < 3300L) {
+                    // Pausa na ponta: sacode/olha o diamante.
+                    long p = elapsed - 2400L;
+                    x = -travel;
+                    rotation = (float) Math.sin(p / 70.0) * 10f;
+                    scale = 1f + (float) Math.abs(Math.sin(p / 140.0))
+                            * 0.08f;
+                    view.setScaleX(scale);
+                } else if (elapsed < 5700L) {
+                    // Volta caminhando para a ponta inicial.
+                    long p = elapsed - 3300L;
+                    float t = p / 2400f;
+                    float eased = t * t * (3f - 2f * t);
+                    x = -travel * (1f - eased);
+                    bob = (float) Math.abs(Math.sin(p / 150.0))
+                            * dp(2);
+                    rotation = (float) Math.sin(p / 150.0) * 4f;
+                    view.setScaleX(1f);
+                } else {
+                    // Pausa na ponta inicial: sacode o diamante.
+                    long p = elapsed - 5700L;
+                    x = 0f;
+                    rotation = (float) Math.sin(p / 70.0) * 10f;
+                    scale = 1f + (float) Math.abs(Math.sin(p / 140.0))
+                            * 0.08f;
+                    view.setScaleX(scale);
+                }
+                view.setTranslationX(x);
+                view.setTranslationY(-bob);
+                view.setRotation(rotation);
+                view.setScaleY(scale);
+                handler.postDelayed(this, 50L);
+            }
+        };
+        handler.post(negocianteTicker);
+    }
+
+    private void stopNegocianteAnimation() {
+        if (negocianteTicker != null) {
+            handler.removeCallbacks(negocianteTicker);
+            negocianteTicker = null;
+        }
+        if (negocianteView != null) {
+            negocianteView.setTranslationX(0f);
+            negocianteView.setTranslationY(0f);
+            negocianteView.setRotation(0f);
+            negocianteView.setScaleX(1f);
+            negocianteView.setScaleY(1f);
+        }
+    }
+
     private void showWithdrawDialog(final String myUid) {
         SharedPreferences prefs = VideoStore.prefs(this);
         LinearLayout form = new LinearLayout(this);
@@ -12907,11 +13578,14 @@ public class MainActivity extends Activity {
         final EditText pix = input("Sua chave Pix para saque",
                 prefs.getString("creator_pix_key", ""));
         form.addView(pix);
-        form.addView(text("10 diamantes = R$ 5,00, sem teto. O pedido vai "
-                + "para o apoio e o Marco valida antes de pagar.",
+        form.addView(text("Negociante: 10 diamantes = R$ 2,00 "
+                + "(500 = R$ 100,00). O pedido vai "
+                + "para o apoio com sua chave Pix para o Marco "
+                + "verificar. Em até um dia útil o dinheiro será "
+                + "creditado em sua conta.",
                 "#555555", 15, false));
         new AlertDialog.Builder(this)
-                .setTitle("Sacar valores de diamantes")
+                .setTitle("Negociante — vender diamantes")
                 .setView(form)
                 .setPositiveButton("Pedir saque", (d, w) -> {
                     int diamonds;
@@ -12942,8 +13616,9 @@ public class MainActivity extends Activity {
                 .setMessage("Sacar " + diamonds + " diamantes recebidos = "
                         + MarketBackpack.withdrawValueText(diamonds)
                         + "?\n\nOs diamantes ficam reservados e o "
-                        + "pedido chega no apoio para o Marco validar "
-                        + "antes de pagar.")
+                        + "pedido chega no apoio com sua chave Pix "
+                        + "para o Marco verificar. Em até um dia útil "
+                        + "o dinheiro será creditado em sua conta.")
                 .setPositiveButton("Confirmar", (d, w) ->
                         MarketBackpack.requestWithdraw(diamonds, pixKey,
                                 new MarketBackpack.Callback() {
@@ -12964,6 +13639,7 @@ public class MainActivity extends Activity {
 
     private GiftShop.Gift giftSelected;
     private int giftQuantity = 1;
+
 
     private void showGiftShop(final String myUid, final String tab) {
         content.removeAllViews();
@@ -13268,32 +13944,61 @@ public class MainActivity extends Activity {
             }
             final GiftShop.Gift gift = giftSelected;
             final int quantity = giftQuantity;
-            new AlertDialog.Builder(this)
-                    .setTitle("Comprar para a mochila")
-                    .setMessage(gift.emoji + " " + gift.name + " x"
-                            + quantity + " por 💎 "
-                            + (gift.price * quantity)
-                            + "?\n\nO presente vai para a sua mochila "
-                            + "e você envia quando quiser, sem pagar "
-                            + "de novo.")
-                    .setPositiveButton("Comprar", (d, w) -> {
-                        buy.setEnabled(false);
-                        MarketBackpack.buy(gift, quantity,
-                                new MarketBackpack.Callback() {
-                            @Override public void onSuccess(String message) {
-                                buy.setEnabled(true);
-                                announce.setText(message);
-                                Toast.makeText(MainActivity.this, message,
-                                        Toast.LENGTH_LONG).show();
-                            }
-                            @Override public void onError(String message) {
-                                buy.setEnabled(true);
-                                announce.setText(message);
-                            }
-                        });
-                    })
-                    .setNegativeButton("Cancelar", null)
-                    .show();
+            final long cost = (long) gift.price * quantity;
+            // 0.47.78: confere o saldo real antes de comprar e
+            // mostra custo/saldo/restante (ex.: 40 - 20 = 20).
+            // Saldo insuficiente só é dito com número na tela.
+            buy.setEnabled(false);
+            announce.setText("Conferindo seu saldo...");
+            DiamondStore.fetchBalance(new DiamondStore.WalletCallback() {
+                @Override public void onResult(long balance,
+                                               long received) {
+                    buy.setEnabled(true);
+                    if (balance < cost) {
+                        announce.setText("Saldo insuficiente: "
+                                + gift.name + " custa 💎 " + cost
+                                + " e seu saldo é 💎 " + balance + ".");
+                        return;
+                    }
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Comprar para a mochila")
+                            .setMessage(gift.emoji + " " + gift.name
+                                    + " x" + quantity
+                                    + "\n\nCusto: 💎 " + cost
+                                    + "\nSeu saldo: 💎 " + balance
+                                    + "\nVai restar: 💎 "
+                                    + (balance - cost)
+                                    + "\n\nO presente vai para a sua "
+                                    + "mochila e você envia quando "
+                                    + "quiser, sem pagar de novo.")
+                            .setPositiveButton("Comprar", (d, w) -> {
+                                buy.setEnabled(false);
+                                MarketBackpack.buy(gift, quantity,
+                                        new MarketBackpack.Callback() {
+                                    @Override public void onSuccess(
+                                            String message) {
+                                        buy.setEnabled(true);
+                                        announce.setText(message);
+                                        Toast.makeText(
+                                                MainActivity.this,
+                                                message,
+                                                Toast.LENGTH_LONG).show();
+                                    }
+                                    @Override public void onError(
+                                            String message) {
+                                        buy.setEnabled(true);
+                                        announce.setText(message);
+                                    }
+                                });
+                            })
+                            .setNegativeButton("Cancelar", null)
+                            .show();
+                }
+                @Override public void onError(String message) {
+                    buy.setEnabled(true);
+                    announce.setText(message);
+                }
+            });
         });
         bottom.addView(buy);
         panel.addView(bottom);
@@ -14631,13 +15336,16 @@ public class MainActivity extends Activity {
     // versão mais nova) pelo compartilhamento do Android —
     // WhatsApp e demais aplicativos aparecem na lista.
     private void shareAppLink() {
+        // 0.47.78: compartilhar genérico do aplicativo. Link de
+        // convite uso único só é gerado no Apoio, pelo Marco.
+        String link = "https://tvlgmnbv-del.github.io/MV-VIDEO/";
         Intent intent = new Intent(Intent.ACTION_SEND);
         intent.setType("text/plain");
         intent.putExtra(Intent.EXTRA_SUBJECT, "Via Láxia");
         intent.putExtra(Intent.EXTRA_TEXT,
-                "Baixe o Via Láxia, o aplicativo de vídeos curtos: "
-                + "https://github.com/tvlgmnbv-del/MV-VIDEO/releases/"
-                + "download/via-laxia-latest/via-laxia.apk");
+                "Vem para o Via Láxia comigo! Toque no link, baixe e "
+                + "instale o aplicativo e abra para montar seu perfil: "
+                + link);
         try { startActivity(Intent.createChooser(intent,
                 "Compartilhar link do aplicativo")); }
         catch (Exception e) { Toast.makeText(this,

@@ -413,6 +413,30 @@ public final class Rest {
         } catch (Throwable t) { return null; }
     }
 
+    /** Link de convite uso único: gerar novo invalida o anterior
+     *  no servidor. Só admin do Apoio consegue gerar. */
+    public static String generateInviteLink(Context c) throws Exception {
+        ensureAnonymous(c);
+        String token = ApoioApp.prefs(c).getString("id_token", "");
+        String url = "https://southamerica-east1-"
+            + BuildConfig.FIREBASE_PROJECT_ID
+            + ".cloudfunctions.net/inviteLink";
+        try {
+            String json = http("POST", url,
+                "{\"action\":\"generate\"}", token, "application/json");
+            return new JSONObject(json).optString("link", "");
+        } catch (HttpError e) {
+            if (e.code == 401) {
+                refresh(c);
+                token = ApoioApp.prefs(c).getString("id_token", "");
+                String json = http("POST", url,
+                    "{\"action\":\"generate\"}", token, "application/json");
+                return new JSONObject(json).optString("link", "");
+            }
+            throw e;
+        }
+    }
+
     public static String friendly(Throwable t) {
         String m = t == null ? "" : String.valueOf(t.getMessage());
         if (t instanceof HttpError) {

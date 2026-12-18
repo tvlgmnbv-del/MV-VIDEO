@@ -185,25 +185,36 @@ final class RemoteVideos {
     }
 
     /** Registra de novo e libera os vídeos próprios que já passaram de 1 minuto. */
+    private static volatile long lastPendingLocalCheckAt = 0L;
+
     static void registerPendingLocal(Context context) {
-        if (!AccountSync.isSignedIn()) return;
-        releaseDueRemote(null);
-        for (VideoStore.VideoItem item : VideoStore.loadForAccount(context, AccountSync.currentUid(), false)) {
-            if (!item.own || item.draft) continue;
-            if (!"pending_review".equals(item.status)) continue;
-            if ("synced".equals(item.syncState)) {
-                // Ja registrado: so tenta liberar, sem set() novo
-                // renovando createdAt e sem retriever/commit.
-                releaseIfDue(context, item);
-                continue;
-            }
-            registerPublished(context, item, new RegisterCallback() {
-                @Override public void onRegistered(String message) {
-                    releaseIfDue(context, item);
+        if (!AccountSync.isSignedIn() || context == null) return;
+        // 0.47.78 (ANR): o ciclo de 45 s chamava isto sem parar;
+        // reler/parsear os vídeos locais e consultar pendentes
+        // na tela principal disputava com o vídeo. No máximo a
+        // cada 2 min e leitura local fora da thread principal.
+        long now = System.currentTimeMillis();
+        if (now - lastPendingLocalCheckAt < 120_000L) return;
+        lastPendingLocalCheckAt = now;
+        Context appContext = context.getApplicationContext();
+        String uid = AccountSync.currentUid();
+        REGISTER_EXECUTOR.execute(() -> {
+            releaseDueRemote(null);
+            for (VideoStore.VideoItem item : VideoStore.loadForAccount(appContext, uid, false)) {
+                if (!item.own || item.draft) continue;
+                if (!"pending_review".equals(item.status)) continue;
+                if ("synced".equals(item.syncState)) {
+                    releaseIfDue(appContext, item);
+                    continue;
                 }
-                @Override public void onPending(String message) {}
-            });
-        }
+                registerPublished(appContext, item, new RegisterCallback() {
+                    @Override public void onRegistered(String message) {
+                        releaseIfDue(appContext, item);
+                    }
+                    @Override public void onPending(String message) {}
+                });
+            }
+        });
     }
 
     /**

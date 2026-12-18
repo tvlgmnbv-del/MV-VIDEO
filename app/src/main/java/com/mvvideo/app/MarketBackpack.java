@@ -1,6 +1,7 @@
 package com.mvvideo.app;
 
 import com.google.firebase.functions.FirebaseFunctions;
+import com.google.firebase.functions.FirebaseFunctionsException;
 import com.google.firebase.functions.HttpsCallableResult;
 
 import java.util.HashMap;
@@ -32,13 +33,22 @@ final class MarketBackpack {
         data.put("quantity", Math.max(1, quantity));
         data.put("requestId", UUID.randomUUID().toString());
         functions().getHttpsCallable("buyBackpackGift").call(data)
-                .addOnSuccessListener(result -> callback.onSuccess(
-                        gift.emoji + " " + gift.name + " x"
-                                + Math.max(1, quantity)
-                                + " guardado na sua mochila 🎒"))
+                .addOnSuccessListener(result -> {
+                    String remaining = "";
+                    Object balance = resultData(result).get("balance");
+                    if (balance instanceof Number) {
+                        remaining = " Saldo restante: 💎 "
+                                + ((Number) balance).longValue() + ".";
+                    }
+                    callback.onSuccess(
+                            gift.emoji + " " + gift.name + " x"
+                                    + Math.max(1, quantity)
+                                    + " guardado na sua mochila 🎒"
+                                    + remaining);
+                })
                 .addOnFailureListener(e -> callback.onError(message(e,
-                        "Não consegui comprar agora. Confira seu saldo "
-                                + "e tente de novo.")));
+                        "Não consegui comprar agora. Seu saldo não "
+                                + "foi mexido. Tente de novo.")));
     }
 
     static void sendFromBackpack(String itemId, String toUid,
@@ -58,9 +68,9 @@ final class MarketBackpack {
                                 + "Tente de novo.")));
     }
 
-    /** Saque: 10 diamantes = R$ 5,00 (R$ 0,50 por diamante), sem teto. */
+    /** Negociante: 10 diamantes = R$ 2,00 (R$ 0,20 por diamante; 500 = R$ 100,00). */
     static String withdrawValueText(int diamonds) {
-        long cents = diamonds * 50L;
+        long cents = diamonds * 20L;
         return "R$ " + (cents / 100) + ","
                 + String.format(java.util.Locale.US, "%02d", cents % 100);
     }
@@ -75,17 +85,56 @@ final class MarketBackpack {
                 .addOnSuccessListener(result -> callback.onSuccess(
                         "Pedido de saque de " + diamonds + " diamantes ("
                                 + withdrawValueText(diamonds)
-                                + ") confirmado. Daqui a mais ou menos "
-                                + "uma hora será creditado em sua conta, "
-                                + "ou até menos: é só o tempo de receber "
-                                + "a resposta do apoio."))
+                                + ") confirmado. Em até um dia útil "
+                                + "o dinheiro será creditado em sua "
+                                + "conta, depois da verificação do "
+                                + "apoio."))
                 .addOnFailureListener(e -> callback.onError(message(e,
-                        "Não consegui pedir o saque agora. Confira os "
-                                + "diamantes recebidos e tente de novo.")));
+                        "Não consegui pedir o saque agora. Seus "
+                                + "diamantes não foram mexidos. "
+                                + "Tente de novo.")));
     }
 
+    private static Map<String, Object> resultData(
+            HttpsCallableResult result) {
+        Object data = result == null ? null : result.getData();
+        if (data instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> map = (Map<String, Object>) data;
+            return map;
+        }
+        return new HashMap<>();
+    }
+
+    /**
+     * 0.47.78: erro de saldo só quando o servidor diz que é saldo.
+     * Função ainda não publicada/indisponível (NOT_FOUND,
+     * UNIMPLEMENTED, UNAVAILABLE, INTERNAL) é erro do serviço da
+     * loja — nunca mandar conferir saldo de quem tem saldo.
+     */
     private static String message(Exception e, String fallback) {
         String m = e == null ? "" : String.valueOf(e.getMessage());
+        if (e instanceof FirebaseFunctionsException) {
+            FirebaseFunctionsException.Code code =
+                    ((FirebaseFunctionsException) e).getCode();
+            if (code == FirebaseFunctionsException.Code.NOT_FOUND
+                    || code == FirebaseFunctionsException.Code.UNIMPLEMENTED
+                    || code == FirebaseFunctionsException.Code.UNAVAILABLE
+                    || code == FirebaseFunctionsException.Code.INTERNAL) {
+                return "O serviço da loja está indisponível no "
+                        + "momento. Seu saldo não foi mexido. "
+                        + "Tente de novo mais tarde.";
+            }
+            if (code == FirebaseFunctionsException.Code.UNAUTHENTICATED
+                    || code == FirebaseFunctionsException.Code.PERMISSION_DENIED) {
+                return "Entre na sua conta de novo para continuar. "
+                        + "Seu saldo não foi mexido.";
+            }
+            if (code == FirebaseFunctionsException.Code.FAILED_PRECONDITION
+                    && !m.isEmpty() && !"null".equals(m)) {
+                return m;
+            }
+        }
         if (m.contains("insuficiente") || m.contains("mínimo")
                 || m.contains("chave Pix") || m.contains("mochila")
                 || m.contains("si mesmo")) {
