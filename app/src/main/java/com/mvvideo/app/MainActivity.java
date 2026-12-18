@@ -1105,7 +1105,13 @@ public class MainActivity extends Activity {
 
     // Notificação de live de quem a pessoa segue (Marco): confere
     // lives ativas e avisa uma vez por live, no sininho e na tela.
+    private long lastFollowedLivesCheckAt = 0L;
+
     private void checkFollowedLives() {
+        // ANR: no máximo uma conferência a cada 5 minutos.
+        long now = System.currentTimeMillis();
+        if (now - lastFollowedLivesCheckAt < 300_000L) return;
+        lastFollowedLivesCheckAt = now;
         String myUid = AccountSync.currentUid();
         if (myUid.isEmpty()) return;
         RealFollows.listFollowing(myUid, new RealFollows.FollowersCallback() {
@@ -4971,18 +4977,33 @@ public class MainActivity extends Activity {
     // volta do cache sem baixar de novo; teto de 256 MB com
     // descarte do menos usado. CacheDataSource ignora erro de
     // cache e segue direto da rede, para nunca travar por isso.
-    private static SimpleCache mediaCache;
+    // ANR (Marco): abrir o cache/banco NUNCA na thread principal
+    // ("não está respondendo"). Nasce em segundo plano; enquanto
+    // não está pronto, o vídeo toca direto da rede, sem esperar.
+    private static volatile SimpleCache mediaCache;
+    private static volatile boolean mediaCacheStarting;
 
-    private synchronized SimpleCache mediaCache() {
-        if (mediaCache == null) {
-            java.io.File dir = new java.io.File(
-                    getCacheDir(), "media-cache");
-            mediaCache = new SimpleCache(dir,
-                    new LeastRecentlyUsedCacheEvictor(
-                            256L * 1024L * 1024L),
-                    new StandaloneDatabaseProvider(this));
+    private SimpleCache mediaCache() {
+        SimpleCache ready = mediaCache;
+        if (ready != null) return ready;
+        if (!mediaCacheStarting) {
+            mediaCacheStarting = true;
+            final android.content.Context app =
+                    getApplicationContext();
+            new Thread(() -> {
+                try {
+                    java.io.File dir = new java.io.File(
+                            app.getCacheDir(), "media-cache");
+                    mediaCache = new SimpleCache(dir,
+                            new LeastRecentlyUsedCacheEvictor(
+                                    256L * 1024L * 1024L),
+                            new StandaloneDatabaseProvider(app));
+                } catch (Throwable ignored) {
+                    mediaCacheStarting = false;
+                }
+            }, "vialaxia-cache-init").start();
         }
-        return mediaCache;
+        return null;
     }
 
     private ExoPlayer buildDirectExoPlayer() {
@@ -5021,17 +5042,22 @@ public class MainActivity extends Activity {
                         .setExtensionRendererMode(
                                 DefaultRenderersFactory
                                         .EXTENSION_RENDERER_MODE_ON);
-        CacheDataSource.Factory cacheFactory =
-                new CacheDataSource.Factory()
-                        .setCache(mediaCache())
-                        .setUpstreamDataSourceFactory(
-                                new DefaultHttpDataSource.Factory())
-                        .setFlags(CacheDataSource
-                                .FLAG_IGNORE_CACHE_ON_ERROR);
-        return new ExoPlayer.Builder(this, renderers)
-                .setMediaSourceFactory(
-                        new DefaultMediaSourceFactory(this)
-                                .setDataSourceFactory(cacheFactory))
+        ExoPlayer.Builder builder =
+                new ExoPlayer.Builder(this, renderers);
+        SimpleCache cache = mediaCache();
+        if (cache != null) {
+            CacheDataSource.Factory cacheFactory =
+                    new CacheDataSource.Factory()
+                            .setCache(cache)
+                            .setUpstreamDataSourceFactory(
+                                    new DefaultHttpDataSource.Factory())
+                            .setFlags(CacheDataSource
+                                    .FLAG_IGNORE_CACHE_ON_ERROR);
+            builder.setMediaSourceFactory(
+                    new DefaultMediaSourceFactory(this)
+                            .setDataSourceFactory(cacheFactory));
+        }
+        return builder
                 .setLoadControl(loadControl)
                 .setTrackSelector(trackSelector)
                 .build();
@@ -5109,7 +5135,8 @@ public class MainActivity extends Activity {
                     new java.util.HashSet<>());
 
     private void warmNextVideosCache() {
-        if (isSlowNetwork() || isWeakDeviceForPreload()) return;
+        if (mediaCache() == null || isSlowNetwork()
+                || isWeakDeviceForPreload()) return;
         for (int offset = 2; offset <= 3; offset++) {
             int index = feedIndex + offset;
             if (index < 0 || index >= feedItems.size()) continue;
