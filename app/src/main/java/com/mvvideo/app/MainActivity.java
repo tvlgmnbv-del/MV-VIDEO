@@ -2771,8 +2771,10 @@ public class MainActivity extends Activity {
                                 sortedLabels.add(labels.get(i));
                                 sortedHosts.add(hosts.get(i));
                             }
-                            labels = sortedLabels;
-                            hosts = sortedHosts;
+                            final java.util.List<String> finalLabels = sortedLabels;
+                            final java.util.List<String[]> finalHosts = sortedHosts;
+                            labels = finalLabels;
+                            hosts = finalHosts;
                             if (labels.isEmpty()) {
                                 showSimpleFeedMessage("Live", "Nenhuma live ao vivo agora.\n\nToque no + e escolha Ao Vivo para iniciar a sua. Live só para maiores de 18 anos, idade conferida pela data de nascimento, sem facial.");
                                 return;
@@ -2781,8 +2783,8 @@ public class MainActivity extends Activity {
                                     .setTitle("🔴 Lives ao vivo — toque para entrar")
                                     .setItems(labels.toArray(new String[0]), (d, which) -> {
                                         Intent intent = new Intent(this, LiveActivity.class);
-                                        intent.putExtra("hostUid", hosts.get(which)[0]);
-                                        intent.putExtra("hostUsername", hosts.get(which)[1]);
+                                        intent.putExtra("hostUid", finalHosts.get(which)[0]);
+                                        intent.putExtra("hostUsername", finalHosts.get(which)[1]);
                                         startActivity(intent);
                                     })
                                     .setNegativeButton("Voltar", null).show();
