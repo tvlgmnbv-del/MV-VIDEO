@@ -10973,6 +10973,13 @@ public class MainActivity extends Activity {
         // Abas estilo Kwai: Publicações / Privado / Curtidos / Salvos.
         // A aba actual mantém-se ao redesenhar (não volta a "videos").
         content.addView(kwaiTabsRow(() -> showProfile()));
+        // Cadeadinho do perfil do Marco: na aba privada aparece
+        // a função de entrar com código no Acesso de Marco
+        // Lopes. Só a conta dele vê; a tela seguinte confere a
+        // conta no servidor e pede o código a cada entrada.
+        if ("private".equals(profileTab) && isCachedMarcoProfile()) {
+            addMarcoAccessCodeEntry();
+        }
         List<VideoStore.VideoItem> shown = profileVideos(mine);
         if (shown.isEmpty()) {
             addText(profileEmptyMessage(), "#CFCFD8", 16);
@@ -11215,6 +11222,35 @@ public class MainActivity extends Activity {
         return box;
     }
 
+    // Conta do Marco já sincronizada neste aparelho (nº 1 +
+    // identificação Marco01). Só decide mostrar a entrada; a
+    // liberação de verdade continua conferida no servidor e
+    // pelo código, na tela do Acesso de Marco Lopes.
+    private boolean isCachedMarcoProfile() {
+        SharedPreferences prefs = VideoStore.prefs(this);
+        return prefs.getLong("profile_member_number", 0) == 1L
+                && "Marco01".equalsIgnoreCase(prefs.getString(
+                        "profile_identification", "").trim());
+    }
+
+    // Função do cadeadinho: entrar com código no Acesso de
+    // Marco Lopes. Tocar abre a área do desenvolvedor, que
+    // confere a conta e pede o código a cada entrada.
+    private void addMarcoAccessCodeEntry() {
+        LinearLayout accessCard = card();
+        accessCard.addView(text("🔐 Acesso de Marco Lopes",
+                "#FFFFFF", 22, true));
+        accessCard.addView(text("Área privada do desenvolvedor. "
+                + "Toque para entrar com código.",
+                "#E8E8E8", 16, false));
+        Button enterWithCode = button("🔒 Entrar com código", true);
+        enterWithCode.setContentDescription(
+                "Entrar com código no Acesso de Marco Lopes");
+        enterWithCode.setOnClickListener(v -> show("player"));
+        accessCard.addView(enterWithCode);
+        content.addView(accessCard);
+    }
+
     // Linha de abas estilo Kwai: Publicações / Privado / Curtidos / Salvos.
     private LinearLayout kwaiTabsRow(Runnable refresh) {
         LinearLayout row = new LinearLayout(this);
@@ -11420,6 +11456,13 @@ public class MainActivity extends Activity {
         bio.setPadding(dp(18), dp(8), dp(18), 0);
         header.addView(bio);
         content.addView(header);
+        // Página oficial: para o Marco, o cadeadinho de entrar
+        // com código no Acesso de Marco Lopes aparece aqui
+        // também (só a conta dele vê; código pedido na tela
+        // seguinte, a cada entrada).
+        if (isCachedMarcoProfile()) {
+            addMarcoAccessCodeEntry();
+        }
         refreshRemoteVideos();
 
         if (officialVideos.isEmpty() && !officialLoading) {
