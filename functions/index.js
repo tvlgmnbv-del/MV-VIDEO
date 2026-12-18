@@ -329,3 +329,5 @@ exports.health = onRequest({ ...WARM, cors: true }, async (req, res) => {
 Object.assign(exports, require("./central"));
 // 0.47.77: mercado, mochila e saque (functions/market.js).
 Object.assign(exports, require("./market"));
+// 0.47.78: link de convite uso único, só pelo Apoio.
+Object.assign(exports, require("./invite"));
