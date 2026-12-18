@@ -925,6 +925,7 @@ public class MainActivity extends Activity {
             startLikesListener();
             startCommentsListener();
             startNewVideosListener();
+            checkFollowedLives();
             Presence.heartbeat();
             scheduleVideoRelease();
             schedulePeriodicRefresh();
@@ -1087,9 +1088,58 @@ public class MainActivity extends Activity {
             startLikesListener();
             startCommentsListener();
             startNewVideosListener();
+            checkFollowedLives();
             Presence.heartbeat();
             schedulePeriodicRefresh();
         }, 45_000L);
+    }
+
+    // Notificação de live de quem a pessoa segue (Marco): confere
+    // lives ativas e avisa uma vez por live, no sininho e na tela.
+    private void checkFollowedLives() {
+        String myUid = AccountSync.currentUid();
+        if (myUid.isEmpty()) return;
+        RealFollows.listFollowing(myUid, new RealFollows.FollowersCallback() {
+            @Override public void onResult(List<RealFollows.Follower> following) {
+                java.util.Set<String> followed = new java.util.HashSet<>();
+                for (RealFollows.Follower person : following) {
+                    followed.add(person.uid);
+                }
+                if (followed.isEmpty()) return;
+                try {
+                    com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                            .collection("liveSessions")
+                            .whereEqualTo("active", true).limit(20).get()
+                            .addOnSuccessListener(snap -> {
+                                SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
+                                long cutoff = System.currentTimeMillis() - 10 * 60_000L;
+                                for (com.google.firebase.firestore.QueryDocumentSnapshot doc : snap) {
+                                    String hostUid = doc.getString("uid");
+                                    Long updated = doc.getLong("updatedAt");
+                                    if (hostUid == null || hostUid.equals(myUid)
+                                            || !followed.contains(hostUid)
+                                            || updated == null || updated < cutoff) continue;
+                                    Long started = doc.getLong("startedAt");
+                                    String key = "live_notified_" + hostUid + "_"
+                                            + (started == null ? updated : started);
+                                    if (prefs.getBoolean(key, false)) continue;
+                                    prefs.edit().putBoolean(key, true).apply();
+                                    String name = doc.getString("name");
+                                    String username = doc.getString("username");
+                                    String label = name == null || name.isEmpty()
+                                            ? "@" + (username == null ? "" : username) : name;
+                                    String notice = "🔴 " + label
+                                            + " está ao vivo agora! Toque na aba Live para entrar.";
+                                    VideoStore.addNotification(MainActivity.this, notice);
+                                    setUnreadBadge(true);
+                                    Toast.makeText(MainActivity.this, notice,
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            });
+                } catch (Exception ignored) { }
+            }
+            @Override public void onError(String message) { }
+        });
     }
 
     @Override
@@ -6751,9 +6801,14 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = VideoStore.prefs(this);
         String senderName = prefs.getString("profile_name", "");
         if (senderName == null || senderName.trim().isEmpty()) senderName = "Usuário do Via Láxia";
+        long userNumber = prefs.getLong("profile_member_number", 0L);
+        String identification = prefs.getString("profile_identification", "");
         Map<String, Object> chat = new HashMap<>();
         chat.put("uid", uid);
         chat.put("userName", senderName);
+        chat.put("userNumber", userNumber);
+        chat.put("memberNumber", userNumber);
+        chat.put("identification", identification);
         chat.put("userEmail", prefs.getString("profile_email", ""));
         chat.put("lastMessage", message);
         chat.put("status", "open");
@@ -6761,6 +6816,12 @@ public class MainActivity extends Activity {
         Map<String, Object> msg = new HashMap<>();
         msg.put("from", "user");
         msg.put("senderName", senderName);
+        msg.put("userName", senderName);
+        msg.put("userNumber", userNumber);
+        msg.put("memberNumber", userNumber);
+        msg.put("identification", identification);
+        msg.put("userEmail", prefs.getString("profile_email", ""));
+        msg.put("uid", uid);
         msg.put("text", message);
         msg.put("createdAt", FieldValue.serverTimestamp());
         // 0.47.9: conversa + mensagem no mesmo lote. Antes eram duas
@@ -7002,7 +7063,11 @@ public class MainActivity extends Activity {
         msg.put("from", "user");
         msg.put("senderName", name);
         msg.put("userName", name);
-        msg.put("userNumber", prefs.getLong("profile_member_number", 0L));
+        long userNumber = prefs.getLong("profile_member_number", 0L);
+        msg.put("userNumber", userNumber);
+        msg.put("memberNumber", userNumber);
+        msg.put("identification",
+                prefs.getString("profile_identification", ""));
         msg.put("userEmail", prefs.getString("profile_email", ""));
         msg.put("uid", uid);
         msg.put("createdAt", FieldValue.serverTimestamp());
@@ -7017,8 +7082,13 @@ public class MainActivity extends Activity {
                                          Runnable onFailure) {
         SharedPreferences prefs = VideoStore.prefs(this);
         Map<String, Object> chat = new HashMap<>();
+        long userNumber = prefs.getLong("profile_member_number", 0L);
         chat.put("uid", uid);
         chat.put("userName", supportSenderName(prefs));
+        chat.put("userNumber", userNumber);
+        chat.put("memberNumber", userNumber);
+        chat.put("identification",
+                prefs.getString("profile_identification", ""));
         chat.put("userEmail", prefs.getString("profile_email", ""));
         chat.put("lastMessage", label);
         chat.put("status", "open");

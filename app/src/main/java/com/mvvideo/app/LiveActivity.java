@@ -328,6 +328,7 @@ public class LiveActivity extends Activity {
             data.put("name", VideoStore.prefs(this)
                     .getString("profile_name", ""));
             data.put("active", active);
+            data.put("startedAt", System.currentTimeMillis());
             data.put("updatedAt", System.currentTimeMillis());
             com.google.firebase.firestore.FirebaseFirestore.getInstance()
                     .collection("liveSessions").document(uid).set(data);
