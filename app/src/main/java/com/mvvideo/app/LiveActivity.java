@@ -94,6 +94,21 @@ public class LiveActivity extends Activity {
     private final java.util.Set<String> seenGiftEvents =
             new java.util.HashSet<>();
     private final Handler bannerHandler = new Handler();
+    // Motor da live (Marco): Firebase so mensageiro — aviso e
+    // sinalizacao no Firestore; video/som pelo WebRTC
+    // (LiveRtcEngine), direto do dono para cada espectador.
+    private LiveRtcEngine liveRtcEngine;
+    private String liveId = "";
+    private String liveChannel = "";
+    private boolean viewerRtcStarted;
+    private final Handler liveHeartbeatHandler = new Handler();
+    private final Runnable liveHeartbeat = new Runnable() {
+        @Override public void run() {
+            if (!live || viewerMode) return;
+            publishLiveHeartbeat();
+            liveHeartbeatHandler.postDelayed(this, 30_000L);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -122,6 +137,8 @@ public class LiveActivity extends Activity {
         setViewerCount(0);
         hostUid = getIntent().getStringExtra("hostUid") == null ? "" : getIntent().getStringExtra("hostUid");
         hostUsername = getIntent().getStringExtra("hostUsername") == null ? "" : getIntent().getStringExtra("hostUsername");
+        liveId = getIntent().getStringExtra("liveId") == null ? "" : getIntent().getStringExtra("liveId");
+        liveChannel = getIntent().getStringExtra("channel") == null ? "" : getIntent().getStringExtra("channel");
         viewerMode = !hostUid.isEmpty() && !hostUid.equals(AccountSync.currentUid());
         followers = Math.max(0, VideoStore.prefs(this).getInt("profile_followers", 0));
         likes = 0;
@@ -146,6 +163,7 @@ public class LiveActivity extends Activity {
         findViewById(R.id.live_close).setOnClickListener(v -> finish());
         setupLiveControls();
         setupLiveInterface();
+        if (viewerMode) maybeStartViewerRtc();
         toggle.setOnClickListener(v -> {
             if (viewerMode) openBackpack();
             else if (live) stopLive();
@@ -414,6 +432,33 @@ public class LiveActivity extends Activity {
                         }
                         Long started = doc.getLong("startedAt");
                         if (started != null) liveStartedAt = started;
+                        if (viewerMode) {
+                            String docLiveId =
+                                    doc.getString("liveId");
+                            String docChannel =
+                                    doc.getString("channel");
+                            if (docLiveId != null
+                                    && !docLiveId.isEmpty()) {
+                                liveId = docLiveId;
+                            }
+                            if (docChannel != null
+                                    && !docChannel.isEmpty()) {
+                                liveChannel = docChannel;
+                            }
+                            String liveStatus =
+                                    doc.getString("status");
+                            boolean active = Boolean.TRUE.equals(
+                                    doc.getBoolean("active"));
+                            if (active && ("ao_vivo".equals(liveStatus)
+                                    || "pausada".equals(liveStatus)
+                                    || liveStatus == null)) {
+                                maybeStartViewerRtc();
+                            } else if (!active
+                                    || "encerrada".equals(liveStatus)) {
+                                stopViewerRtc(
+                                        "Live encerrada pelo dono.");
+                            }
+                        }
                         String name = doc.getString("name");
                         if (viewerMode && hostNameView != null
                                 && name != null && !name.isEmpty()) {
@@ -754,20 +799,38 @@ public class LiveActivity extends Activity {
     // quem está ativo com sinal recente (90s) — sobe ao entrar,
     // desce ao sair. Sem servidor de transmissão ainda, isto
     // conta presença real registrada, não inventa gente.
+    // Criar/terminar a live no Firebase (so o aviso): liveId,
+    // usuario, status ao_vivo/pausada/encerrada e canal. O
+    // video vai pelo motor WebRTC, nao pelo Firebase.
     private void publishLiveSession(boolean active) {
         String uid = AccountSync.currentUid();
         if (uid.isEmpty() || viewerMode) return;
         try {
+            if (active && liveId.isEmpty()) {
+                liveStartedAt = System.currentTimeMillis();
+                liveId = uid + "_" + liveStartedAt;
+                liveChannel = "live_" + liveId;
+            }
             Map<String, Object> data = new HashMap<>();
             data.put("uid", uid);
+            data.put("hostUid", uid);
             data.put("username", VideoStore.prefs(this)
                     .getString("profile_username", ""));
             data.put("name", VideoStore.prefs(this)
                     .getString("profile_name", ""));
+            data.put("memberNumber", VideoStore.prefs(this)
+                    .getLong("profile_member_number", 0L));
+            data.put("liveId", liveId);
+            data.put("channel", liveChannel);
+            data.put("engine", LiveRtcEngine.ENGINE);
             data.put("active", active);
-            if (active) {
-                liveStartedAt = System.currentTimeMillis();
+            data.put("status", !active ? "encerrada"
+                    : (paused ? "pausada" : "ao_vivo"));
+            if (active && liveStartedAt > 0) {
                 data.put("startedAt", liveStartedAt);
+            }
+            if (!active) {
+                data.put("endedAt", System.currentTimeMillis());
             }
             data.put("desejoMeta", desejoMeta);
             if ("vip_pro".equals(VideoStore.prefs(this)
@@ -780,6 +843,76 @@ public class LiveActivity extends Activity {
                     .set(data, com.google.firebase.firestore
                             .SetOptions.merge());
         } catch (Exception ignored) { }
+    }
+
+    // Sinal de vida a cada 30s: quem escuta o Firestore sabe
+    // que a live continua no ar (sem recriar liveId/startedAt).
+    private void publishLiveHeartbeat() {
+        String uid = AccountSync.currentUid();
+        if (uid.isEmpty() || viewerMode || liveId.isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, Object> data = new HashMap<>();
+            data.put("active", true);
+            data.put("status", paused ? "pausada" : "ao_vivo");
+            data.put("updatedAt", System.currentTimeMillis());
+            com.google.firebase.firestore.FirebaseFirestore
+                    .getInstance()
+                    .collection("liveSessions").document(uid)
+                    .set(data, com.google.firebase.firestore
+                            .SetOptions.merge());
+        } catch (Exception ignored) { }
+    }
+
+    private android.widget.FrameLayout rtcContainer() {
+        return findViewById(R.id.live_rtc_container);
+    }
+
+    private LiveRtcEngine.Callback rtcCallback() {
+        return new LiveRtcEngine.Callback() {
+            @Override public void onStatus(String message) {
+                status.setVisibility(android.view.View.VISIBLE);
+                status.setText(message);
+            }
+            @Override public void onConnected() {
+                status.setVisibility(android.view.View.GONE);
+            }
+        };
+    }
+
+    // Espectador: escutou o aviso no Firestore, abre o player
+    // e toca a live (video direto do dono pelo WebRTC).
+    private void maybeStartViewerRtc() {
+        if (!viewerMode || viewerRtcStarted) return;
+        String uid = AccountSync.currentUid();
+        if (uid.isEmpty() || hostUid.isEmpty()
+                || liveId.isEmpty()) return;
+        if (liveChannel.isEmpty()) {
+            liveChannel = "live_" + liveId;
+        }
+        viewerRtcStarted = true;
+        hideMarcoPhoto();
+        if (preview != null) {
+            preview.setVisibility(android.view.View.GONE);
+        }
+        liveRtcEngine = new LiveRtcEngine(this, rtcCallback());
+        liveRtcEngine.startViewer(rtcContainer(), hostUid, uid,
+                VideoStore.prefs(this)
+                        .getString("profile_username", ""),
+                liveId, liveChannel);
+    }
+
+    private void stopViewerRtc(String message) {
+        if (liveRtcEngine != null) {
+            liveRtcEngine.stop();
+            liveRtcEngine = null;
+        }
+        viewerRtcStarted = false;
+        if (message != null && !message.isEmpty()) {
+            status.setVisibility(android.view.View.VISIBLE);
+            status.setText(message);
+        }
     }
 
     private void startPresence() {
@@ -1019,6 +1152,8 @@ public class LiveActivity extends Activity {
     private void pauseLive() {
         if (!live || paused) return;
         paused = true;
+        if (liveRtcEngine != null) liveRtcEngine.setPaused(true);
+        publishLiveSession(true);
         closeCamera();
         status.setText("⏸ Live pausada — ninguém está vendo ou ouvindo você agora. Toque em Retomar Live para voltar.");
         hideMarcoPhoto();
@@ -1036,7 +1171,13 @@ public class LiveActivity extends Activity {
         paused = false;
         status.setText("Retomando a live…");
         updateLiveControls();
-        openCameraWhenReady();
+        if (liveRtcEngine != null) {
+            liveRtcEngine.setPaused(false);
+            publishLiveSession(true);
+            status.setVisibility(android.view.View.GONE);
+        } else {
+            startRtcHost();
+        }
     }
 
     private void openCameraWhenReady() {
@@ -1385,17 +1526,30 @@ public class LiveActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, REQ_LIVE_PERMISSION);
             return;
         }
-        if (!preview.isAvailable()) {
-            preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-                @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCamera(); }
-                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
-                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { return true; }
-                @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
-            });
-            status.setText("Preparando câmera da live...");
-            return;
+        startRtcHost();
+    }
+
+    // Criar a live: motor pega camera+microfone e transmite;
+    // Firebase recebe so o aviso (liveId/status/canal).
+    private void startRtcHost() {
+        hideMarcoPhoto();
+        if (preview != null) {
+            preview.setVisibility(android.view.View.GONE);
         }
-        openCamera();
+        live = true;
+        paused = false;
+        toggle.setText("Encerrar live");
+        updateLiveControls();
+        publishLiveSession(true);
+        liveRtcEngine = new LiveRtcEngine(this, rtcCallback());
+        liveRtcEngine.startHost(rtcContainer(),
+                AccountSync.currentUid(), liveId, liveChannel);
+        startPresence();
+        attachLiveRoomListeners();
+        liveHeartbeatHandler.removeCallbacks(liveHeartbeat);
+        liveHeartbeatHandler.postDelayed(liveHeartbeat, 30_000L);
+        VideoStore.addNotification(this,
+                "Você está ao vivo no Via Láxia.");
     }
 
     private void openCamera() {
@@ -1503,13 +1657,23 @@ public class LiveActivity extends Activity {
     }
 
     private void stopLive() {
+        boolean wasLive = live || paused;
         live = false;
         paused = false;
+        liveHeartbeatHandler.removeCallbacks(liveHeartbeat);
+        if (liveRtcEngine != null) {
+            liveRtcEngine.stop();
+            liveRtcEngine = null;
+        }
+        viewerRtcStarted = false;
         commentsCancelled = false;
         toggle.setText(ageVerified ? "Começar live" : "Conferir idade e iniciar live");
         updateLiveControls();
         status.setText("Live encerrada.");
-        publishLiveSession(false);
+        if (wasLive && !viewerMode) publishLiveSession(false);
+        liveId = "";
+        liveChannel = "";
+        liveStartedAt = 0;
         stopPresence();
         setViewerCount(0);
         closeCamera();
@@ -1554,8 +1718,16 @@ public class LiveActivity extends Activity {
         if (liveSessionListener != null) liveSessionListener.remove();
         if (liveGiftsListener != null) liveGiftsListener.remove();
         bannerHandler.removeCallbacksAndMessages(null);
+        liveHeartbeatHandler.removeCallbacks(liveHeartbeat);
+        if ((live || paused) && !viewerMode) {
+            publishLiveSession(false);
+        }
+        if (liveRtcEngine != null) {
+            liveRtcEngine.stop();
+            liveRtcEngine = null;
+        }
+        viewerRtcStarted = false;
         stopPresence();
-        publishLiveSession(false);
         liveBlockListener = null;
         super.onDestroy();
     }
@@ -1563,9 +1735,18 @@ public class LiveActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (live && !paused) stopLive();
+        if (viewerMode) {
+            stopViewerRtc(null);
+        } else if (live && !paused) stopLive();
         else {
             closeCamera();
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Voltou para a tela da live: reconecta o player.
+        if (viewerMode) maybeStartViewerRtc();
     }
 }

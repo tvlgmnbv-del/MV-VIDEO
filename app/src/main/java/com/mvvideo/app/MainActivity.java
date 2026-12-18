@@ -1160,55 +1160,96 @@ public class MainActivity extends Activity {
     // Notificação de live de quem a pessoa segue (Marco): confere
     // lives ativas e avisa uma vez por live, no sininho e na tela.
     private long lastFollowedLivesCheckAt = 0L;
+    // Escuta do mensageiro: Firestore avisa "tem live no ar"
+    // na hora (liveSessions ativas), sem ficar perguntando.
+    private ListenerRegistration liveSessionsListener;
+    private final java.util.Set<String> followedLiveUids =
+            new java.util.HashSet<>();
 
     private void checkFollowedLives() {
-        // ANR: no máximo uma conferência a cada 5 minutos.
-        long now = System.currentTimeMillis();
-        if (now - lastFollowedLivesCheckAt < 300_000L) return;
-        lastFollowedLivesCheckAt = now;
         String myUid = AccountSync.currentUid();
         if (myUid.isEmpty()) return;
-        RealFollows.listFollowing(myUid, new RealFollows.FollowersCallback() {
-            @Override public void onResult(List<RealFollows.Follower> following) {
-                java.util.Set<String> followed = new java.util.HashSet<>();
-                for (RealFollows.Follower person : following) {
-                    followed.add(person.uid);
+        // Atualiza quem segue no maximo a cada 5 minutos; o
+        // aviso da live em si chega pelo ouvinte, na hora.
+        long now = System.currentTimeMillis();
+        if (now - lastFollowedLivesCheckAt >= 300_000L) {
+            lastFollowedLivesCheckAt = now;
+            RealFollows.listFollowing(myUid,
+                    new RealFollows.FollowersCallback() {
+                @Override public void onResult(
+                        List<RealFollows.Follower> following) {
+                    followedLiveUids.clear();
+                    for (RealFollows.Follower person : following) {
+                        followedLiveUids.add(person.uid);
+                    }
                 }
-                if (followed.isEmpty()) return;
-                try {
-                    com.google.firebase.firestore.FirebaseFirestore.getInstance()
-                            .collection("liveSessions")
-                            .whereEqualTo("active", true).limit(20).get()
-                            .addOnSuccessListener(snap -> {
-                                SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
-                                long cutoff = System.currentTimeMillis() - 10 * 60_000L;
-                                for (com.google.firebase.firestore.QueryDocumentSnapshot doc : snap) {
-                                    String hostUid = doc.getString("uid");
-                                    Long updated = doc.getLong("updatedAt");
-                                    if (hostUid == null || hostUid.equals(myUid)
-                                            || !followed.contains(hostUid)
-                                            || updated == null || updated < cutoff) continue;
-                                    Long started = doc.getLong("startedAt");
-                                    String key = "live_notified_" + hostUid + "_"
-                                            + (started == null ? updated : started);
-                                    if (prefs.getBoolean(key, false)) continue;
-                                    prefs.edit().putBoolean(key, true).apply();
-                                    String name = doc.getString("name");
-                                    String username = doc.getString("username");
-                                    String label = name == null || name.isEmpty()
-                                            ? "@" + (username == null ? "" : username) : name;
-                                    String notice = "🔴 " + label
-                                            + " está ao vivo agora! Toque na aba Live para entrar.";
-                                    VideoStore.addNotification(MainActivity.this, notice);
-                                    setUnreadBadge(true);
-                                    Toast.makeText(MainActivity.this, notice,
-                                            Toast.LENGTH_LONG).show();
-                                }
-                            });
-                } catch (Exception ignored) { }
-            }
-            @Override public void onError(String message) { }
-        });
+                @Override public void onError(String message) { }
+            });
+        }
+        if (liveSessionsListener != null) return;
+        try {
+            liveSessionsListener =
+                    com.google.firebase.firestore
+                            .FirebaseFirestore.getInstance()
+                    .collection("liveSessions")
+                    .whereEqualTo("active", true).limit(20)
+                    .addSnapshotListener((snap, error) -> {
+                        if (snap == null) return;
+                        SharedPreferences prefs =
+                                VideoStore.prefs(this);
+                        long cutoff = System.currentTimeMillis()
+                                - 10 * 60_000L;
+                        for (com.google.firebase.firestore
+                                .QueryDocumentSnapshot doc : snap) {
+                            String hostUid = doc.getString("uid");
+                            Long updated =
+                                    doc.getLong("updatedAt");
+                            String liveStatus =
+                                    doc.getString("status");
+                            if (hostUid == null
+                                    || hostUid.equals(myUid)
+                                    || !followedLiveUids
+                                            .contains(hostUid)
+                                    || "encerrada".equals(liveStatus)
+                                    || updated == null
+                                    || updated < cutoff) continue;
+                            String liveId =
+                                    doc.getString("liveId");
+                            Long started =
+                                    doc.getLong("startedAt");
+                            String key = "live_notified_"
+                                    + hostUid + "_"
+                                    + (liveId != null
+                                            && !liveId.isEmpty()
+                                            ? liveId
+                                            : (started == null
+                                                    ? updated
+                                                    : started));
+                            if (prefs.getBoolean(key, false)) {
+                                continue;
+                            }
+                            prefs.edit().putBoolean(key, true)
+                                    .apply();
+                            String name = doc.getString("name");
+                            String username =
+                                    doc.getString("username");
+                            String label = name == null
+                                    || name.isEmpty()
+                                    ? "@" + (username == null
+                                            ? "" : username)
+                                    : name;
+                            String notice = "🔴 " + label
+                                    + " está ao vivo agora! "
+                                    + "Toque na aba Live "
+                                    + "para entrar.";
+                            VideoStore.addNotification(
+                                    this, notice);
+                            setUnreadBadge(true);
+                            Toast.makeText(this, notice,
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+        } catch (Exception ignored) { }
     }
 
     @Override
@@ -1765,6 +1806,10 @@ public class MainActivity extends Activity {
         stopConversationListeners();
         if (followersListener != null) followersListener.remove();
         followersListener = null;
+        if (liveSessionsListener != null) {
+            liveSessionsListener.remove();
+        }
+        liveSessionsListener = null;
         if (unreadListener != null) unreadListener.remove();
         unreadListener = null;
         if (newVideosListener != null) newVideosListener.remove();
@@ -2779,10 +2824,9 @@ public class MainActivity extends Activity {
         updateTopTabs();
         if ("live".equals(tab)) {
             showSimpleFeedMessage("Live", "Procurando lives ao vivo…\n\nA live é livre, sem limite por dia, somente para maiores de 18 anos. Sem facial: a idade é conferida pela data de nascimento ao iniciar. Toque no + e escolha Ao Vivo para fazer sua live.");
-            // Lives ativas registradas no Firebase: tocar entra na
-            // live da pessoa (contador sobe lá e a Mochila abre
-            // para presentear o dono). Transmissão de vídeo entre
-            // aparelhos ainda depende do servidor de live.
+            // Lives ativas registradas no Firebase (so o aviso):
+            // tocar entra na live e o player toca o video que
+            // vem direto do dono pelo motor WebRTC.
             try {
                 com.google.firebase.firestore.FirebaseFirestore.getInstance()
                         .collection("liveSessions")
@@ -2790,6 +2834,7 @@ public class MainActivity extends Activity {
                         .addOnSuccessListener(snap -> {
                             java.util.List<String> labels = new java.util.ArrayList<>();
                             java.util.List<String[]> hosts = new java.util.ArrayList<>();
+                            // hosts[i] = uid, username, liveId, canal
                             java.util.List<Long> boosts = new java.util.ArrayList<>();
                             long cutoff = System.currentTimeMillis() - 10 * 60_000L;
                             for (com.google.firebase.firestore.QueryDocumentSnapshot doc : snap) {
@@ -2801,7 +2846,12 @@ public class MainActivity extends Activity {
                                 String name = doc.getString("name");
                                 labels.add("🔴 " + (name == null || name.isEmpty() ? "Live" : name)
                                         + " (@" + (username == null ? "" : username) + ")");
-                                hosts.add(new String[]{uid, username == null ? "" : username});
+                                String docLiveId = doc.getString("liveId");
+                                String docChannel = doc.getString("channel");
+                                hosts.add(new String[]{uid,
+                                        username == null ? "" : username,
+                                        docLiveId == null ? "" : docLiveId,
+                                        docChannel == null ? "" : docChannel});
                                 Long boost = doc.getLong("distributionBoost");
                                 boosts.add(boost == null ? 0L : boost);
                             }
@@ -2833,6 +2883,8 @@ public class MainActivity extends Activity {
                                         Intent intent = new Intent(this, LiveActivity.class);
                                         intent.putExtra("hostUid", finalHosts.get(which)[0]);
                                         intent.putExtra("hostUsername", finalHosts.get(which)[1]);
+                                        intent.putExtra("liveId", finalHosts.get(which)[2]);
+                                        intent.putExtra("channel", finalHosts.get(which)[3]);
                                         startActivity(intent);
                                     })
                                     .setNegativeButton("Voltar", null).show();
