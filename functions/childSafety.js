@@ -6,7 +6,10 @@
 // a regra do Firestore (conversa/mensagem nem é criada); esta
 // função mantém ageProtection/{uid}, bloqueia o par na hora
 // quando o risco aparece depois e avisa o Marco no apoio
-// (admin_messages) sem conteúdo de mensagem.
+// (admin_messages) sem conteúdo de mensagem. A Chairon
+// preserva automaticamente só metadados/denúncia quando há
+// risco ofensivo envolvendo menor, para autoridade; nunca
+// filma tela, copia conversa/mídia nem guarda CPF/senha.
 const { onDocumentCreated, onDocumentWritten } =
   require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
@@ -170,17 +173,126 @@ async function blockAdultMinorPair(adultUid, minorUid, reason,
     { adultUid, minorUid, reason, banAdult: Boolean(banAdult) });
 }
 
+
+function chaironSafeId(value) {
+  return String(value || "").replace(/[^A-Za-z0-9_-]/g, "_")
+    .slice(0, 180);
+}
+
+function chaironNormalize(value) {
+  return String(value || "").normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+// Classifica só o motivo/tipo da denúncia. O texto livre
+// (details) não é copiado para a Chairon.
+function chaironReasonCode(report) {
+  const reason = chaironNormalize(report.reason);
+  const targetType = String(report.targetType || "");
+  if (/sexual|nudez|intim|seduz|alici|menor/.test(reason)) {
+    return "sexual_minor_risk";
+  }
+  if (/assedio|ameaca|extor|ofens|xing|humilh/.test(reason)) {
+    return "harassment_threat";
+  }
+  if (/improprio|inadequad/.test(reason)) {
+    return "improper_content";
+  }
+  if (targetType === "message") return "message_report";
+  return "";
+}
+
+async function chaironParty(uid, info) {
+  return {
+    uid: String(uid || ""),
+    memberNumber: uid ? await memberNumberOf(uid) : 0,
+    ageStatus: info ? info.status : "unknown",
+    ageYears: info ? info.ageYears : null,
+  };
+}
+
+// Chairon: preservação automática e trancada. Guarda só
+// metadados mínimos e a referência da denúncia/conversa
+// para a autoridade conferir a fonte no Firebase. Não lê
+// nem copia texto, foto, vídeo, áudio ou tela; não guarda
+// data de nascimento, CPF ou senha. Documento determinístico
+// e create(): repetir o gatilho não duplica nem sobrescreve
+// a preservação original.
+async function preserveChairon(input) {
+  const parties = [input.reporter, input.target,
+    input.adult, input.minor].filter(Boolean);
+  const memberNumbers = [...new Set(parties
+    .map((party) => Number(party.memberNumber || 0))
+    .filter((number) => number > 0))];
+  const data = {
+    source: "chairon",
+    triggerType: input.triggerType,
+    reasonCode: input.reasonCode || "",
+    reportId: input.reportId || "",
+    conversationId: input.conversationId || "",
+    targetType: input.targetType || "",
+    reporterUid: input.reporter ? input.reporter.uid : "",
+    reporterMemberNumber: input.reporter
+      ? input.reporter.memberNumber : 0,
+    reporterAgeStatus: input.reporter
+      ? input.reporter.ageStatus : "",
+    reporterAgeYears: input.reporter
+      ? input.reporter.ageYears : null,
+    targetUid: input.target ? input.target.uid : "",
+    targetMemberNumber: input.target
+      ? input.target.memberNumber : 0,
+    targetAgeStatus: input.target ? input.target.ageStatus : "",
+    targetAgeYears: input.target ? input.target.ageYears : null,
+    adultUid: input.adult ? input.adult.uid : "",
+    adultMemberNumber: input.adult
+      ? input.adult.memberNumber : 0,
+    adultAgeStatus: input.adult ? input.adult.ageStatus : "",
+    adultAgeYears: input.adult ? input.adult.ageYears : null,
+    minorUid: input.minor ? input.minor.uid : "",
+    minorMemberNumber: input.minor
+      ? input.minor.memberNumber : 0,
+    minorAgeStatus: input.minor ? input.minor.ageStatus : "",
+    minorAgeYears: input.minor ? input.minor.ageYears : null,
+    memberNumbers,
+    status: "preserved_locked",
+    legalHold: true,
+    contentCopied: false,
+    mediaCopied: false,
+    screenRecording: false,
+    createdAt: FieldValue.serverTimestamp(),
+    preservedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+  const id = chaironSafeId(input.id);
+  if (!id) return;
+  try {
+    await db.doc(`chairon_preservations/${id}`).create(data);
+    logger.warn("Chairon preservou metadados para autoridade",
+      { id, triggerType: input.triggerType });
+  } catch (error) {
+    // Já preservado: mantém o registro original.
+    if (!error || error.code !== 6) throw error;
+  }
+}
+
 async function checkPair(firstUid, secondUid, reason, banAdult) {
-  if (!firstUid || !secondUid || firstUid === secondUid) return;
+  if (!firstUid || !secondUid || firstUid === secondUid) {
+    return null;
+  }
   const [first, second] = await Promise.all([
     computeAgeStatus(firstUid), computeAgeStatus(secondUid),
   ]);
   if (first.status === "adult" && second.status === "minor") {
     await blockAdultMinorPair(firstUid, secondUid, reason, banAdult);
-  } else if (first.status === "minor"
-      && second.status === "adult") {
-    await blockAdultMinorPair(secondUid, firstUid, reason, banAdult);
+    return { adultUid: firstUid, minorUid: secondUid,
+      adultInfo: first, minorInfo: second };
   }
+  if (first.status === "minor" && second.status === "adult") {
+    await blockAdultMinorPair(secondUid, firstUid, reason, banAdult);
+    return { adultUid: secondUid, minorUid: firstUid,
+      adultInfo: second, minorInfo: first };
+  }
+  return null;
 }
 
 // Atualiza ageProtection/{uid} (só servidor escreve; Marco
@@ -233,8 +345,21 @@ exports.onConversationChildSafety = onDocumentCreated(
   async (event) => {
     const participants = event.data.data().participantUids || [];
     if (participants.length === 2) {
-      await checkPair(participants[0], participants[1],
-        "conversa_adulto_menor", false);
+      const pair = await checkPair(participants[0],
+        participants[1], "conversa_adulto_menor", false);
+      if (pair) {
+        const [adult, minor] = await Promise.all([
+          chaironParty(pair.adultUid, pair.adultInfo),
+          chaironParty(pair.minorUid, pair.minorInfo),
+        ]);
+        await preserveChairon({
+          id: `conversation_${event.params.conversationId}`,
+          triggerType: "adult_minor_conversation",
+          reasonCode: "adult_minor_contact",
+          conversationId: event.params.conversationId,
+          adult, minor,
+        });
+      }
     }
   });
 
@@ -252,6 +377,34 @@ exports.onReportChildSafety = onDocumentCreated(
     const [reporter, target] = await Promise.all([
       computeAgeStatus(reporterUid), computeAgeStatus(targetUid),
     ]);
+    // Chairon: denúncia ofensiva/sexual/assédio envolvendo
+    // menor preserva metadados automaticamente, mesmo se a
+    // outra idade ainda estiver desconhecida. Só referência
+    // da denúncia e maioridade calculada; sem details/texto.
+    const reasonCode = chaironReasonCode(report);
+    if (reasonCode && (reporter.status === "minor"
+        || target.status === "minor")) {
+      const [reporterParty, targetParty] = await Promise.all([
+        chaironParty(reporterUid, reporter),
+        chaironParty(targetUid, target),
+      ]);
+      const adultParty = reporter.status === "adult"
+        ? reporterParty : target.status === "adult"
+          ? targetParty : null;
+      const minorParty = reporter.status === "minor"
+        ? reporterParty : targetParty;
+      await preserveChairon({
+        id: `report_${event.params.reportId}`,
+        triggerType: "offensive_report_involving_minor",
+        reasonCode,
+        reportId: event.params.reportId,
+        targetType: String(report.targetType || ""),
+        reporter: reporterParty,
+        target: targetParty,
+        adult: adultParty,
+        minor: minorParty,
+      });
+    }
     if (reporter.status === "minor" && target.status === "adult") {
       await blockAdultMinorPair(targetUid, reporterUid,
         "denuncia_de_menor_contra_adulto", true);
