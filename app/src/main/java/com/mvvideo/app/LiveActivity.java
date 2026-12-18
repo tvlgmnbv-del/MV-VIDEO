@@ -87,6 +87,7 @@ public class LiveActivity extends Activity {
     private ListenerRegistration liveEventsListener;
     private ListenerRegistration liveSessionListener;
     private ListenerRegistration liveGiftsListener;
+    private ListenerRegistration globalSharpnessListener;
     private long desejoMeta = 100;
     private long desejoAtual;
     private long liveStartedAt;
@@ -121,6 +122,15 @@ public class LiveActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_live);
+        // Nitidez global (Marco): aplica a guardada e detecta
+        // mudança do Firebase na hora, também durante a live.
+        android.view.View liveRoot =
+                findViewById(android.R.id.content);
+        GlobalSharpness.apply(GlobalSharpness.current(this),
+                liveRoot);
+        globalSharpnessListener = GlobalSharpness.listen(this,
+                (percent, exists, pendingWrites) ->
+                        GlobalSharpness.apply(percent, liveRoot));
         preview = findViewById(R.id.live_preview);
         status = findViewById(R.id.live_status);
         viewers = findViewById(R.id.live_viewers);
@@ -1842,6 +1852,10 @@ public class LiveActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (globalSharpnessListener != null) {
+            globalSharpnessListener.remove();
+        }
+        globalSharpnessListener = null;
         if (liveBlockListener != null) liveBlockListener.remove();
         if (liveEventsListener != null) liveEventsListener.remove();
         if (liveSessionListener != null) liveSessionListener.remove();

@@ -72,6 +72,7 @@ public class AcessoPrivadoActivity extends Activity {
     private String myName = "";
     private long myNumber = 0L;
     private ListenerRegistration callListener;
+    private ListenerRegistration globalSharpnessListener;
     private ListenerRegistration chatListener;
     private final Set<String> handledCalls = new HashSet<>();
 
@@ -92,6 +93,13 @@ public class AcessoPrivadoActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(scroll);
+        // Nitidez global (Marco): aplica a guardada e detecta
+        // mudança do Firebase na hora nesta tela também.
+        GlobalSharpness.apply(GlobalSharpness.current(this),
+                scroll);
+        globalSharpnessListener = GlobalSharpness.listen(this,
+                (percent, exists, pendingWrites) ->
+                        GlobalSharpness.apply(percent, scroll));
         uid = AccountSync.currentUid() == null ? "" : AccountSync.currentUid();
         SharedPreferences prefs = VideoStore.prefs(this);
         myName = prefs.getString("profile_name", "");
@@ -112,6 +120,10 @@ public class AcessoPrivadoActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (globalSharpnessListener != null) {
+            globalSharpnessListener.remove();
+        }
+        globalSharpnessListener = null;
         if (callListener != null) callListener.remove();
         if (chatListener != null) chatListener.remove();
         super.onDestroy();

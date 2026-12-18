@@ -11,11 +11,23 @@ import android.widget.VideoView;
 public class PlayerActivity extends Activity {
     private VideoView videoView;
     private Button toggle;
+    private com.google.firebase.firestore.ListenerRegistration
+            globalSharpnessListener;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_player);
+        // Nitidez global (Marco): aplica a guardada e detecta
+        // mudança do Firebase na hora neste player também.
+        android.view.View playerRoot =
+                getWindow().getDecorView();
+        GlobalSharpness.apply(GlobalSharpness.current(this),
+                playerRoot);
+        globalSharpnessListener = GlobalSharpness.listen(this,
+                (percent, exists, pendingWrites) ->
+                        GlobalSharpness.apply(percent,
+                                playerRoot));
         videoView = findViewById(R.id.video_view);
         toggle = findViewById(R.id.player_toggle);
         TextView title = findViewById(R.id.player_title);
@@ -90,6 +102,15 @@ public class PlayerActivity extends Activity {
                 toggle.setText("Pausar");
             }
         });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (globalSharpnessListener != null) {
+            globalSharpnessListener.remove();
+        }
+        globalSharpnessListener = null;
+        super.onDestroy();
     }
 
     @Override

@@ -213,6 +213,18 @@ public class MainActivity extends Activity {
     // continuar vivos atras do video. Guardar para remover.
     private ListenerRegistration giftShopBalanceListener;
     private ListenerRegistration pixPacksBalanceListener;
+    // 0.47.80 (Marco): nitidez global — ouvinte do Firebase
+    // que detecta o ajuste do Marco e aplica na hora neste
+    // aplicativo, igual em todos os outros.
+    private ListenerRegistration globalSharpnessListener;
+    private boolean globalSharpnessLoaded = false;
+    private boolean globalSharpnessExists = false;
+    private boolean globalSharpnessPublishTried = false;
+    private int lastAppliedSharpness = Integer.MIN_VALUE;
+    private int sharpnessWriteGeneration = 0;
+    private boolean developerIsMarco = false;
+    private Runnable developerSharpnessRefresh;
+    private TextView developerSharpnessStatus;
     private ObjectAnimator voiceSearchAnimator;
     private TextView voiceSearchMic;
     private Runnable remoteProfileRefreshRunnable;
@@ -854,6 +866,7 @@ public class MainActivity extends Activity {
         contentScroll = findViewById(R.id.content_scroll);
         content = findViewById(R.id.content);
         applyDeveloperSharpness();
+        startGlobalSharpnessListener();
         topTabs = findViewById(R.id.top_tabs_scroll);
         installTopNameMarquee();
         categoryTabs = null; // sem fileira de categorias no topo
@@ -1819,6 +1832,10 @@ public class MainActivity extends Activity {
             liveSessionsListener.remove();
         }
         liveSessionsListener = null;
+        if (globalSharpnessListener != null) {
+            globalSharpnessListener.remove();
+        }
+        globalSharpnessListener = null;
         if (unreadListener != null) unreadListener.remove();
         unreadListener = null;
         if (newVideosListener != null) newVideosListener.remove();
@@ -2145,7 +2162,11 @@ public class MainActivity extends Activity {
         if (!"game".equals(next)) stopGame();
         // Áudio só da tela atual: sair do Player para o perfil (ou
         // qualquer outra tela) corta a música do aparelho na hora.
-        if (!"player".equals(next)) stopLocalPlayer();
+        if (!"player".equals(next)) {
+            stopLocalPlayer();
+            developerSharpnessRefresh = null;
+            developerSharpnessStatus = null;
+        }
         if (!"conversation".equals(next)) {
             stopConversationListener();
             stopChatRecorderOnLeave();
@@ -17366,6 +17387,7 @@ public class MainActivity extends Activity {
         status.setPadding(dp(16), dp(24), dp(16), dp(12));
         content.addView(status);
         String uid = AccountSync.currentUid();
+        developerIsMarco = false;
         if (uid == null || uid.isEmpty()) {
             status.setText("🔒 Acesso restrito. Entre com a conta do Marco Lopes.");
             return;
@@ -17383,6 +17405,7 @@ public class MainActivity extends Activity {
                             && identification != null
                             && identification.equalsIgnoreCase("Marco01");
                     if (marco) {
+                        developerIsMarco = true;
                         showDeveloperPassword(status);
                     } else {
                         com.google.firebase.firestore.FirebaseFirestore
@@ -17495,8 +17518,10 @@ public class MainActivity extends Activity {
         password.requestFocus();
     }
 
-    // Comandos do desenvolvedor (Marco): velocidade e nitidez
-    // ficam salvas no aparelho e valem para os vídeos do app.
+    // Comandos do desenvolvedor (Marco): velocidade fica no
+    // aparelho; nitidez é global — o Marco ajusta aqui, manda
+    // ao Firebase na mesma hora e todos os aplicativos
+    // detectam e aplicam automaticamente.
     private int developerSpeedPercent() {
         int value = VideoStore.prefs(this).getInt(
                 "developer_video_speed_percent", 100);
@@ -17504,9 +17529,7 @@ public class MainActivity extends Activity {
     }
 
     private int developerSharpnessPercent() {
-        int value = VideoStore.prefs(this).getInt(
-                "developer_sharpness_percent", 0);
-        return Math.max(-50, Math.min(50, value));
+        return GlobalSharpness.current(this);
     }
 
     private void applyDeveloperPlaybackSpeed() {
@@ -17533,49 +17556,124 @@ public class MainActivity extends Activity {
 
     private void applyDeveloperSharpness() {
         int sharpness = developerSharpnessPercent();
-        try {
-            if (sharpness == 0) {
-                if (feedContainer != null) {
-                    feedContainer.setLayerType(
-                            View.LAYER_TYPE_NONE, null);
-                }
-                if (contentScroll != null) {
-                    contentScroll.setLayerType(
-                            View.LAYER_TYPE_NONE, null);
-                }
-                return;
-            }
-            // Nitidez segura: contraste/cor por matriz, sem
-            // filtro pesado por quadro e sem mexer no arquivo.
-            // A resolução preferida dos próximos players também
-            // sobe/desce em buildDirectExoPlayer().
-            float contrast = 1f + sharpness / 250f;
-            float translate = (-0.5f * contrast + 0.5f) * 255f;
-            android.graphics.ColorMatrix matrix =
-                    new android.graphics.ColorMatrix();
-            matrix.setSaturation(1f + sharpness / 200f);
-            android.graphics.ColorMatrix contrastMatrix =
-                    new android.graphics.ColorMatrix(new float[]{
-                            contrast, 0, 0, 0, translate,
-                            0, contrast, 0, 0, translate,
-                            0, 0, contrast, 0, translate,
-                            0, 0, 0, 1, 0});
-            matrix.postConcat(contrastMatrix);
-            android.graphics.Paint paint =
-                    new android.graphics.Paint();
-            paint.setColorFilter(
-                    new android.graphics.ColorMatrixColorFilter(matrix));
-            if (feedContainer != null) {
-                feedContainer.setLayerType(
-                        View.LAYER_TYPE_HARDWARE, paint);
-            }
-            if (contentScroll != null) {
-                contentScroll.setLayerType(
-                        View.LAYER_TYPE_HARDWARE, paint);
-            }
-        } catch (Throwable ignored) {
-            // Se o aparelho recusar a camada, o app segue normal.
+        lastAppliedSharpness = sharpness;
+        // Nitidez segura: contraste/cor por matriz, sem filtro
+        // pesado por quadro e sem mexer no arquivo. A resolução
+        // preferida dos próximos players também sobe/desce em
+        // buildDirectExoPlayer(), lendo o mesmo valor guardado.
+        GlobalSharpness.apply(sharpness,
+                feedContainer, contentScroll);
+    }
+
+    // Ouvinte da nitidez global: um documento só no Firebase
+    // (config/appSharpness). Mudou lá, muda aqui na hora —
+    // inclusive com o aplicativo aberto em outra tela, porque
+    // o valor já fica guardado e a camada já é reaplicada.
+    private void startGlobalSharpnessListener() {
+        if (globalSharpnessListener != null) return;
+        globalSharpnessListener = GlobalSharpness.listen(this,
+                (percent, exists, pendingWrites) -> {
+                    globalSharpnessLoaded = true;
+                    globalSharpnessExists = exists;
+                    if (!exists) {
+                        // Primeira vez: se o Marco já está na
+                        // tela privada, vincula o ajuste atual
+                        // dele ao Firebase para todos lerem.
+                        maybePublishInitialSharpness();
+                        return;
+                    }
+                    if (percent == lastAppliedSharpness) return;
+                    applyDeveloperSharpness();
+                    if (developerSharpnessRefresh != null) {
+                        developerSharpnessRefresh.run();
+                    }
+                    if (developerSharpnessStatus != null
+                            && !pendingWrites) {
+                        developerSharpnessStatus.setText(
+                                "Nitidez recebida do Firebase e "
+                                        + "aplicada automaticamente.");
+                    }
+                });
+    }
+
+    private void maybePublishInitialSharpness() {
+        if (!developerIsMarco || !globalSharpnessLoaded
+                || globalSharpnessExists
+                || globalSharpnessPublishTried) {
+            return;
         }
+        globalSharpnessPublishTried = true;
+        publishDeveloperSharpness(developerSharpnessPercent(),
+                developerSharpnessPercent());
+    }
+
+    // Ajuste na tela privada: aplica aqui na hora e manda a
+    // informação ao Firebase na mesma hora. Só o Marco nº 1
+    // grava (regras do Firestore conferem); se a gravação for
+    // recusada, volta ao valor anterior para este aparelho
+    // não ficar diferente dos outros.
+    private void setDeveloperSharpness(int next) {
+        int value = GlobalSharpness.normalize(next);
+        if (!developerIsMarco) {
+            String notice = "Só o Marco nº 1 pode mudar a "
+                    + "nitidez de todos os aplicativos.";
+            if (developerSharpnessStatus != null) {
+                developerSharpnessStatus.setText(notice);
+            }
+            Toast.makeText(this, notice,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        int previous = developerSharpnessPercent();
+        GlobalSharpness.saveLocal(this, value);
+        applyDeveloperSharpness();
+        if (developerSharpnessRefresh != null) {
+            developerSharpnessRefresh.run();
+        }
+        publishDeveloperSharpness(value, previous);
+    }
+
+    private void publishDeveloperSharpness(int value,
+            int previous) {
+        final int generation = ++sharpnessWriteGeneration;
+        if (developerSharpnessStatus != null) {
+            developerSharpnessStatus.setText(
+                    "Enviando a nitidez ao Firebase…");
+        }
+        GlobalSharpness.publish(value,
+                AccountSync.currentUid(),
+                () -> {
+                    if (generation != sharpnessWriteGeneration) {
+                        return;
+                    }
+                    globalSharpnessExists = true;
+                    if (developerSharpnessStatus != null) {
+                        developerSharpnessStatus.setText(
+                                "Nitidez enviada ao Firebase: "
+                                        + "todos os aplicativos "
+                                        + "mudam automaticamente.");
+                    }
+                },
+                error -> {
+                    if (generation != sharpnessWriteGeneration
+                            || developerSharpnessPercent()
+                                    != value) {
+                        return;
+                    }
+                    GlobalSharpness.saveLocal(this, previous);
+                    applyDeveloperSharpness();
+                    if (developerSharpnessRefresh != null) {
+                        developerSharpnessRefresh.run();
+                    }
+                    String notice = "Não foi para o Firebase. "
+                            + "Só o Marco nº 1 pode gravar a "
+                            + "nitidez de todos os aplicativos.";
+                    if (developerSharpnessStatus != null) {
+                        developerSharpnessStatus.setText(notice);
+                    }
+                    Toast.makeText(this, notice,
+                            Toast.LENGTH_LONG).show();
+                });
     }
 
     private Button developerRoundButton(String label, String bg,
@@ -17670,10 +17768,13 @@ public class MainActivity extends Activity {
         parent.addView(speedCard);
 
         LinearLayout sharpCard = card();
-        sharpCard.addView(text("⚪ Nitidez do aplicativo",
+        sharpCard.addView(text("⚪ Nitidez de todos os aplicativos",
                 "#FFFFFF", 22, true));
         sharpCard.addView(text("Mais nitidez ou menos, de 10 em 10. "
-                + "Toque no botão branco do meio para voltar ao normal.",
+                + "Ajustou aqui, manda ao Firebase na mesma hora e "
+                + "todos os aplicativos ViaLáxia detectam e aplicam "
+                + "automaticamente. Toque no botão branco do meio "
+                + "para voltar ao normal em todos.",
                 "#E8E8E8", 16, false));
         LinearLayout sharpRow = new LinearLayout(this);
         sharpRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -17690,35 +17791,36 @@ public class MainActivity extends Activity {
                     : (value > 0 ? "+" + value : String.valueOf(value)));
         };
         refreshSharp.run();
-        sharpMinus.setOnClickListener(v -> {
-            int next = Math.max(-50,
-                    developerSharpnessPercent() - 10);
-            prefs.edit().putInt(
-                    "developer_sharpness_percent", next).apply();
-            applyDeveloperSharpness();
-            refreshSharp.run();
-        });
-        sharpPlus.setOnClickListener(v -> {
-            int next = Math.min(50,
-                    developerSharpnessPercent() + 10);
-            prefs.edit().putInt(
-                    "developer_sharpness_percent", next).apply();
-            applyDeveloperSharpness();
-            refreshSharp.run();
-        });
+        developerSharpnessRefresh = refreshSharp;
+        sharpMinus.setOnClickListener(v ->
+                setDeveloperSharpness(
+                        developerSharpnessPercent() - 10));
+        sharpPlus.setOnClickListener(v ->
+                setDeveloperSharpness(
+                        developerSharpnessPercent() + 10));
         sharpCenter.setOnClickListener(v -> {
-            prefs.edit().putInt(
-                    "developer_sharpness_percent", 0).apply();
-            applyDeveloperSharpness();
-            refreshSharp.run();
-            Toast.makeText(this, "Nitidez normal.",
-                    Toast.LENGTH_SHORT).show();
+            setDeveloperSharpness(0);
+            if (developerIsMarco) {
+                Toast.makeText(this,
+                        "Nitidez normal em todos os aplicativos.",
+                        Toast.LENGTH_SHORT).show();
+            }
         });
         sharpRow.addView(sharpMinus);
         sharpRow.addView(sharpCenter);
         sharpRow.addView(sharpPlus);
         sharpCard.addView(sharpRow);
+        developerSharpnessStatus = text(
+                "Firebase avisa todos os aplicativos na hora "
+                        + "que a nitidez mudar.",
+                "#B9F6CA", 15, false);
+        developerSharpnessStatus.setPadding(
+                dp(4), dp(2), dp(4), dp(8));
+        sharpCard.addView(developerSharpnessStatus);
         parent.addView(sharpCard);
+        // Se o documento ainda não existe no Firebase, o
+        // ajuste atual do Marco já fica vinculado para todos.
+        maybePublishInitialSharpness();
 
         addDeveloperNotifications(parent);
         addDeveloperSupportInbox(parent);
@@ -19160,6 +19262,13 @@ public class MainActivity extends Activity {
     private void showDeveloperWorkspace(TextView status) {
         status.setText("✅ Acesso liberado, Marco Lopes.");
         LinearLayout card = card();
+        // Ícone pedido pelo Marco para ficar dentro da tela
+        // privada do Acesso de Marco Lopes (0.47.80).
+        TextView adultIcon = text("🔞", "#FFFFFF", 56, true);
+        adultIcon.setGravity(Gravity.CENTER);
+        adultIcon.setPadding(0, dp(4), 0, dp(8));
+        adultIcon.setContentDescription("🔞");
+        card.addView(adultIcon);
         card.addView(text("🛠️ Área de trabalho", "#FFFFFF", 22, true));
         card.addView(text("Espaço só seu para anotações e comandos de trabalho. Nada do antigo Player ficou aqui.", "#E8E8E8", 16, false));
         content.addView(card);
