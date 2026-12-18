@@ -91,6 +91,12 @@ dependencies {
     implementation("com.google.firebase:firebase-storage")
     implementation("com.google.firebase:firebase-messaging")
     implementation("com.google.firebase:firebase-functions")
+    // ANR (Marco): Crashlytics registra crash e ANR
+    // ("ViaLaxia nao esta respondendo") com a linha do
+    // codigo, visivel no Firebase Console > Crashlytics.
+    // Versao vem do BOM acima; sem plugin de mapeamento
+    // porque a release nao minifica (isMinifyEnabled=false).
+    implementation("com.google.firebase:firebase-crashlytics")
     // 0.47.6 — Google Play Billing: compra de diamantes dentro do app.
     // O preço e os produtos vivem no Play Console; aqui só se vende.
     implementation("com.android.billingclient:billing:7.1.1")
