@@ -901,6 +901,70 @@ service cloud.firestore {
             || request.resource.data.createdAt is timestamp);
       allow update, delete: if false;
     }
+    // 0.47.78 Live (Marco): sessao, espectadores, chat,
+    // presentes na tela e Desejos (meta em diamantes).
+    // Dono grava so a propria sessao; quem assiste grava so a
+    // propria presenca e os proprios eventos (chat/presente).
+    match /liveSessions/{hostUid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn()
+        && request.auth.uid == hostUid
+        && request.resource.data.keys().hasOnly(
+            ['uid', 'username', 'name', 'active', 'startedAt',
+             'updatedAt', 'desejoMeta'])
+        && request.resource.data.get('uid', '') == hostUid
+        && (!('username' in request.resource.data)
+            || validText(request.resource.data.username, 30))
+        && (!('name' in request.resource.data)
+            || validText(request.resource.data.name, 80))
+        && (!('active' in request.resource.data)
+            || request.resource.data.active is bool)
+        && (!('desejoMeta' in request.resource.data)
+            || (request.resource.data.desejoMeta is int
+                && request.resource.data.desejoMeta >= 1
+                && request.resource.data.desejoMeta <= 1000000));
+      allow delete: if false;
+
+      match /viewers/{viewerUid} {
+        allow read: if signedIn();
+        allow create, update: if signedIn()
+          && request.auth.uid == viewerUid
+          && request.resource.data.keys().hasOnly(
+              ['uid', 'username', 'active', 'lastSeenAt'])
+          && request.resource.data.get('uid', '') == viewerUid
+          && (!('username' in request.resource.data)
+              || validText(request.resource.data.username, 30))
+          && (!('active' in request.resource.data)
+              || request.resource.data.active is bool);
+        allow delete: if false;
+      }
+
+      match /events/{eventId} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(
+              ['uid', 'name', 'type', 'text', 'giftEmoji',
+               'giftName', 'cost', 'createdAt'])
+          && request.resource.data.get('uid', '')
+              == request.auth.uid
+          && request.resource.data.get('type', '')
+              in ['chat', 'gift', 'call']
+          && (!('name' in request.resource.data)
+              || validText(request.resource.data.name, 80))
+          && (!('text' in request.resource.data)
+              || validText(request.resource.data.text, 200))
+          && (!('giftEmoji' in request.resource.data)
+              || validText(request.resource.data.giftEmoji, 32))
+          && (!('giftName' in request.resource.data)
+              || validText(request.resource.data.giftName, 80))
+          && (!('cost' in request.resource.data)
+              || (request.resource.data.cost is int
+                  && request.resource.data.cost >= 0
+                  && request.resource.data.cost <= 1000000));
+        allow update, delete: if false;
+      }
+    }
+
     match /diamondTransactions/{uid}/items/{txId} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow write: if false;
