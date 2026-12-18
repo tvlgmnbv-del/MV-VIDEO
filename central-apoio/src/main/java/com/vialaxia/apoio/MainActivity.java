@@ -1,6 +1,9 @@
 package com.vialaxia.apoio;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -220,6 +223,68 @@ public class MainActivity extends Activity {
         mp.width = 260; mp.height = 260; mp.gravity = Gravity.CENTER_HORIZONTAL;
         root.addView(mais, mp);
         root.addView(Ui.label(this, "Usuários do Via Láxia", 15, Color.WHITE), Ui.lp());
+
+        // Link de convite uso único, só aqui no Apoio: gerar um novo
+        // invalida o anterior; usar consome e pede outro.
+        TextView inviteView = Ui.label(this, "", 14, Color.rgb(190, 255, 220));
+        inviteView.setTextIsSelectable(true);
+        Button gerarConvite = Ui.button(this, "Gerar link de convite");
+        gerarConvite.setOnClickListener(v -> {
+            if (!ApoioApp.unlocked) { route(); return; }
+            status.setText("Gerando link novo... o anterior deixa de servir.");
+            io.execute(() -> {
+                try {
+                    String link = Rest.generateInviteLink(this);
+                    ui.post(() -> {
+                        inviteView.setText(link);
+                        status.setText(link.isEmpty()
+                            ? "Não consegui gerar o link agora."
+                            : "Link novo pronto: uso único. "
+                                + "O anterior não serve mais.");
+                    });
+                } catch (Throwable t) {
+                    ui.post(() -> status.setText(
+                        "Não consegui gerar o link: " + Rest.friendly(t)));
+                }
+            });
+        });
+        root.addView(gerarConvite, Ui.lp());
+        root.addView(inviteView, Ui.lp());
+        Button copiarConvite = Ui.button(this, "Copiar link de convite");
+        copiarConvite.setOnClickListener(v -> {
+            String link = String.valueOf(inviteView.getText()).trim();
+            if (link.isEmpty()) {
+                status.setText("Gere um link de convite primeiro.");
+                return;
+            }
+            ClipboardManager cm = (ClipboardManager)
+                getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(
+                ClipData.newPlainText("Convite Via Láxia", link));
+            status.setText("Link copiado. Ele é de uso único.");
+        });
+        root.addView(copiarConvite, Ui.lp());
+        Button compartilharConvite = Ui.button(this,
+            "Compartilhar link de convite");
+        compartilharConvite.setOnClickListener(v -> {
+            String link = String.valueOf(inviteView.getText()).trim();
+            if (link.isEmpty()) {
+                status.setText("Gere um link de convite primeiro.");
+                return;
+            }
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("text/plain");
+            intent.putExtra(Intent.EXTRA_SUBJECT, "Via Láxia");
+            intent.putExtra(Intent.EXTRA_TEXT,
+                "Vem para o Via Láxia! Toque no link, baixe e instale "
+                + "o aplicativo e abra para montar seu perfil: " + link);
+            try { startActivity(Intent.createChooser(intent,
+                "Compartilhar link de convite")); }
+            catch (Exception e) {
+                status.setText("Não encontrei aplicativo para compartilhar.");
+            }
+        });
+        root.addView(compartilharConvite, Ui.lp());
 
         Button permitir = Ui.button(this, "Permitir notificações");
         permitir.setOnClickListener(v -> {
