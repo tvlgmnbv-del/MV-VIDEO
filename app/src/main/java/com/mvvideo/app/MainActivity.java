@@ -6677,11 +6677,9 @@ public class MainActivity extends Activity {
         // coração, balão de comentários, setinha de encaminhar,
         // setinha de baixar/salvar e, no lugar do disco preto,
         // o suporte ao cliente.
-        // 0.47.79 (Marco): o quadradinho vermelho de Acesso
-        // Privado volta para a tela inicial, em cima da bolinha
-        // do perfil, onde estava. A entrada no menu do perfil
-        // continua também.
-        actions.addView(privateAccessSquare());
+        // 0.47.80 (Marco): o quadradinho vermelho de Acesso
+        // Privado saiu da tela inicial/coluna do feed; fica só
+        // debaixo, no menu do perfil.
         actions.addView(ownerAvatar(video));
         if (!video.own) {
             boolean realOwner = video.remote && video.ownerId != null
@@ -7053,28 +7051,6 @@ public class MainActivity extends Activity {
         if (bitmap == null) return false;
         photo.setImageBitmap(bitmap);
         return true;
-    }
-
-    // Quadradinho vermelho do Acesso Privado na tela inicial,
-    // em cima da bolinha do perfil (0.47.79, Marco). Só uma
-    // View leve: sem rede, sem listener, sem risco de ANR.
-    private TextView privateAccessSquare() {
-        TextView square = text("🔴\nAcesso\nPrivado", "#FFFFFF", 11, true);
-        square.setGravity(Gravity.CENTER);
-        square.setLineSpacing(0, 0.95f);
-        square.setContentDescription("Acesso Privado");
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dp(10));
-        bg.setColor(Color.parseColor("#C62828"));
-        bg.setStroke(dp(2), Color.WHITE);
-        square.setBackground(bg);
-        LinearLayout.LayoutParams params =
-                new LinearLayout.LayoutParams(dp(58), dp(58));
-        params.bottomMargin = dp(8);
-        square.setLayoutParams(params);
-        square.setOnClickListener(v -> show("access_board"));
-        return square;
     }
 
     private FrameLayout ownerAvatar(VideoStore.VideoItem video) {
