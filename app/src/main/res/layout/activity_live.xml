@@ -182,6 +182,23 @@
                 android:progress="0" />
         </LinearLayout>
 
+        <!-- Entrou/saiu: balaozinho no topo junto do contador. -->
+        <TextView
+            android:id="@+id/live_presence_line"
+            android:visibility="gone"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_live_black"
+            android:paddingStart="12dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="8dp"
+            android:text=""
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
         <TextView
             android:id="@+id/live_status"
             android:visibility="gone"
