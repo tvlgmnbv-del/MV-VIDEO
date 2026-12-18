@@ -1620,7 +1620,8 @@ service cloud.firestore {
           && request.resource.data.category in
              ['video_secreto', 'informacao', 'mensagem', 'foto',
               'imagem', 'musica', 'localizacao',
-              'video_live_removido', 'relatorio', 'comprovante']
+              'video_live_removido', 'relatorio', 'comprovante',
+              'bar_serjupiter']
           && validRequiredText(request.resource.data.title, 200)
           && validText(request.resource.data.body, 10000)
           && validText(request.resource.data.fileName, 200)

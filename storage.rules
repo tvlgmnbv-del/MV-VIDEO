@@ -107,7 +107,8 @@ service firebase.storage {
         && request.resource.metadata.category in
            ['video_secreto', 'informacao', 'mensagem', 'foto',
             'imagem', 'musica', 'localizacao',
-            'video_live_removido', 'relatorio', 'comprovante'];
+            'video_live_removido', 'relatorio', 'comprovante',
+            'bar_serjupiter'];
     }
 
     match /{allPaths=**} {
