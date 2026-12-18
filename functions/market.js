@@ -437,10 +437,12 @@ function requireAuth(request) {
   return request.auth.uid;
 }
 
-// Proteção de menores: presente também é contato. Adulto
-// confirmado não presenteia menor conhecido (ageProtection,
+// Proteção de menores (linha do Date): presente também é
+// contato e não cruza a linha. Menor conhecido só troca
+// presente com outro menor conhecido (ageProtection,
 // mantido por functions/childSafety.js a partir da data de
-// nascimento registrada), e quem foi marcado suspeito
+// nascimento registrada): maior ou idade não confirmada do
+// outro lado, recusa sem debitar. Quem foi marcado suspeito
 // (childSafetyBlocked) só presenteia adulto confirmado.
 async function assertGiftContactAllowed(fromUid, toUid) {
   const [fromAge, toAge, fromModeration] = await Promise.all([
@@ -454,8 +456,8 @@ async function assertGiftContactAllowed(fromUid, toUid) {
     ? String(toAge.data().status || "") : "";
   const suspect = Boolean(fromModeration && fromModeration.exists
     && fromModeration.data().childSafetyBlocked === true);
-  if ((fromStatus === "adult" && toStatus === "minor")
-      || (fromStatus === "minor" && toStatus === "adult")
+  if ((fromStatus === "minor" && toStatus !== "minor")
+      || (toStatus === "minor" && fromStatus !== "minor")
       || (suspect && toStatus !== "adult")) {
     throw new HttpsError("permission-denied",
       "Presente recusado pela proteção de menores. "
