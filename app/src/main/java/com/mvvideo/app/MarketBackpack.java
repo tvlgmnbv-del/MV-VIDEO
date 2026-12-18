@@ -75,8 +75,10 @@ final class MarketBackpack {
                 .addOnSuccessListener(result -> callback.onSuccess(
                         "Pedido de saque de " + diamonds + " diamantes ("
                                 + withdrawValueText(diamonds)
-                                + ") enviado ao apoio. O Marco valida "
-                                + "antes de pagar."))
+                                + ") confirmado. Daqui a mais ou menos "
+                                + "uma hora será creditado em sua conta, "
+                                + "ou até menos: é só o tempo de receber "
+                                + "a resposta do apoio."))
                 .addOnFailureListener(e -> callback.onError(message(e,
                         "Não consegui pedir o saque agora. Confira os "
                                 + "diamantes recebidos e tente de novo.")));
