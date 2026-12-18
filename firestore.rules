@@ -1374,7 +1374,16 @@ service cloud.firestore {
             || (chatId == request.auth.uid
                 && request.resource.data.get('uid', '') == request.auth.uid
                 && request.resource.data.diff(resource.data).affectedKeys()
-                    .hasOnly(['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt', 'userNumber', 'memberNumber', 'identification', 'username', 'photoUrl'])));
+                    .hasOnly(['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt', 'lastFrom', 'lastMessageKind', 'userNumber', 'memberNumber', 'identification', 'username', 'photoUrl'])
+                // 0.47.83: dono so marca a propria ultima
+                // mensagem como 'user' (nunca finge 'admin').
+                && (!('lastFrom' in request.resource.data)
+                    || request.resource.data.lastFrom == 'user'
+                    || request.resource.data.lastFrom
+                         == resource.data.get('lastFrom', 'user'))
+                && (!('lastMessageKind' in request.resource.data)
+                    || request.resource.data.lastMessageKind
+                         in ['text', 'photo', 'audio'])));
       // Dono apaga o resumo da PROPRIA conversa (botao
       // "Apagar conversa" do usuario); admin continua
       // apagando qualquer uma. Ninguem apaga a dos outros.
