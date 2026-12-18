@@ -158,6 +158,24 @@ final class AccountSync {
         }
     }
 
+    // ANR (Marco): foto do perfil (decodificar, comprimir,
+    // base64, restaurar arquivo) sempre em segundo plano.
+    private static final java.util.concurrent.ExecutorService
+            PHOTO_EXECUTOR =
+            java.util.concurrent.Executors
+                    .newSingleThreadExecutor(runnable -> {
+                        Thread thread = new Thread(runnable,
+                                "vialaxia-photo");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+    private static final android.os.Handler MAIN_HANDLER =
+            new android.os.Handler(
+                    android.os.Looper.getMainLooper());
+    private static volatile String cachedPhotoUri;
+    private static volatile String cachedPhotoData;
+    private static volatile String photoComputingUri;
+
     private static void signInWithGoogleFresh(Activity activity, Callback callback) {
         OAuthProvider.Builder provider = OAuthProvider.newBuilder("google.com");
         provider.addCustomParameter("prompt", "select_account");
@@ -563,8 +581,33 @@ final class AccountSync {
         String birthDate = prefs.getString("profile_birth_date", "").trim();
         if (birthDate.length() > 20) birthDate = birthDate.substring(0, 20);
         privateAccount.put("birthDate", birthDate);
-        String photoData = profilePhotoData(context,
-                prefs.getString("profile_photo", ""));
+        String photoUri = prefs.getString("profile_photo", "");
+        boolean localPhoto = photoUri != null
+                && !photoUri.trim().isEmpty()
+                && !photoUri.startsWith("https://");
+        if (localPhoto && !photoUri.equals(cachedPhotoUri)) {
+            // Primeira vez com esta foto: prepara atras e
+            // retoma a sincronizacao ja com o resultado em
+            // cache. Nunca decodifica/comprime na tela.
+            if (!photoUri.equals(photoComputingUri)) {
+                photoComputingUri = photoUri;
+                android.content.Context appContext =
+                        context.getApplicationContext();
+                PHOTO_EXECUTOR.execute(() -> {
+                    String data = profilePhotoData(
+                            appContext, photoUri);
+                    cachedPhotoData = data;
+                    cachedPhotoUri = photoUri;
+                    photoComputingUri = null;
+                    MAIN_HANDLER.post(() -> syncProfileAttempt(
+                            context, callback, attempt,
+                            compatLevel, tokenRefreshed));
+                });
+            }
+            return;
+        }
+        String photoData = localPhoto
+                && cachedPhotoData != null ? cachedPhotoData : "";
         if (!photoData.isEmpty()) privateAccount.put("photoData", photoData);
 
         DocumentReference userDoc = FirebaseBackend.userDocument(user.getUid());
@@ -924,20 +967,41 @@ final class AccountSync {
                                     putIfPresent(privateSnapshot, privateEditor, "sign", "profile_sign");
                                     putIfPresent(privateSnapshot, privateEditor, "nickname", "profile_nickname");
                                     putIfPresent(privateSnapshot, privateEditor, "birthDate", "profile_birth_date");
-                                    String photoData = privateSnapshot.getString("photoData");
-                                    if (photoData != null && !photoData.isEmpty()) {
-                                        String restored = restoreProfilePhoto(
-                                                context, user.getUid(), photoData);
-                                        if (!restored.isEmpty()) {
-                                            privateEditor.putString("profile_photo", restored);
-                                        }
-                                    }
                                     Long ageValue = privateSnapshot.getLong("age");
                                     if (ageValue != null) {
                                         privateEditor.putString("profile_age",
                                                 String.valueOf(ageValue));
                                     }
-                                    privateEditor.apply();
+                                    String photoData = privateSnapshot.getString("photoData");
+                                    if (photoData == null
+                                            || photoData.isEmpty()) {
+                                        privateEditor.apply();
+                                        callback.onSuccess("Perfil da sua conta carregado neste aparelho.");
+                                        return;
+                                    }
+                                    // Restaurar arquivo atras; a
+                                    // tela so recebe o caminho.
+                                    android.content.Context appContext =
+                                            context.getApplicationContext();
+                                    PHOTO_EXECUTOR.execute(() -> {
+                                        String restored =
+                                                restoreProfilePhoto(
+                                                        appContext,
+                                                        user.getUid(),
+                                                        photoData);
+                                        MAIN_HANDLER.post(() -> {
+                                            if (!restored.isEmpty()
+                                                    && user.getUid().equals(
+                                                            currentUid())) {
+                                                privateEditor.putString(
+                                                        "profile_photo",
+                                                        restored);
+                                            }
+                                            privateEditor.apply();
+                                            callback.onSuccess("Perfil da sua conta carregado neste aparelho.");
+                                        });
+                                    });
+                                    return;
                                 }
                                 callback.onSuccess("Perfil da sua conta carregado neste aparelho.");
                             })

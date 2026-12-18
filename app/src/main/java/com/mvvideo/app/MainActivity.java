@@ -632,7 +632,7 @@ public class MainActivity extends Activity {
     private int rescueStage = 0;
     private long lastBufferWatchAt = 0L;
     private final java.util.Set<String> brokenDirectIds =
-            new HashSet<>();
+            java.util.Collections.synchronizedSet(new HashSet<>());
     private WebView currentYoutubeWebView;
     // 0.47.12: pool do tocador — até 5 reproduções prontas num só
     // tocador (a da tela + até 4 próximas pré-carregadas), para a
@@ -670,7 +670,7 @@ public class MainActivity extends Activity {
     // 0.47.27: vídeo indisponível/recusado nesta sessão não
     // volta a ser oferecido — usuário só vê vídeo que toca.
     private final java.util.Set<String> brokenYoutubeIds =
-            new HashSet<>();
+            java.util.Collections.synchronizedSet(new HashSet<>());
     private static final java.util.Map<String, Bitmap> thumbCache =
             new java.util.LinkedHashMap<>();
     // 0.47.60 (ANR): no maximo 2 miniaturas baixando/decodificando
@@ -980,19 +980,28 @@ public class MainActivity extends Activity {
         refreshRemoteVideos();
         // O resto (sincronização, ouvintes, presença) espera o
         // primeiro vídeo começar, para não competir com ele.
+        // ANR (Marco): inicializacao nao liga tudo de uma vez.
+        // Primeiro video primeiro; sincronizacao, ouvintes e
+        // presenca entram escalonados, um grupo por vez.
         handler.postDelayed(() -> {
-            autoSyncProfile(false);
-            RemoteVideos.registerPendingLocal(this);
-            startFollowersListener();
             startUnreadListener();
-            startLikesListener();
-            startCommentsListener();
-            startNewVideosListener();
-            checkFollowedLives();
             Presence.heartbeat();
             scheduleVideoRelease();
             schedulePeriodicRefresh();
         }, 2500);
+        handler.postDelayed(() -> {
+            autoSyncProfile(false);
+            RemoteVideos.registerPendingLocal(this);
+            startFollowersListener();
+        }, 5000);
+        handler.postDelayed(() -> {
+            startLikesListener();
+            startCommentsListener();
+        }, 8000);
+        handler.postDelayed(() -> {
+            startNewVideosListener();
+            checkFollowedLives();
+        }, 11000);
         // Ao entrar, confere em silêncio se há versão nova: havendo,
         // aparece a bolinha vermelha em cima da setinha de atualizar
         // no perfil. Só abre o download sozinho se a pessoa ativou
@@ -1849,6 +1858,40 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    // ANR/memoria (Marco): sistema pediu memoria, solta tudo
+    // que nao e o video da tela: pre-carga, WebViews paradas
+    // e miniaturas. Nada de tres motores carregados juntos.
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level < android.content.ComponentCallbacks2
+                .TRIM_MEMORY_RUNNING_LOW) {
+            return;
+        }
+        releasePreloadExo();
+        java.util.List<String> drop = new ArrayList<>();
+        for (String id : youtubePool.keySet()) {
+            if (!id.equals(currentYoutubeId)) drop.add(id);
+        }
+        for (String id : drop) {
+            destroyYoutubeWebView(youtubePool.remove(id));
+        }
+        destroyYoutubeWebView(spareYoutubeWebView);
+        spareYoutubeWebView = null;
+        synchronized (thumbCache) {
+            thumbCache.clear();
+        }
+        hideDecisionCache.clear();
+        blockedOwnerCache.clear();
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        onTrimMemory(android.content.ComponentCallbacks2
+                .TRIM_MEMORY_COMPLETE);
+    }
+
     @Override
     protected void onPause() {
         stopNegocianteAnimation();
@@ -2544,7 +2587,7 @@ public class MainActivity extends Activity {
                     SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                     String seenKey = "new_videos_seen_" + myUid;
                     boolean firstTime = !prefs.contains(seenKey);
-                    Set<String> seen = new HashSet<>();
+                    Set<String> seen = new java.util.LinkedHashSet<>();
                     String stored = prefs.getString(seenKey, "");
                     if (!stored.isEmpty()) {
                         for (String id : stored.split(",")) seen.add(id);
@@ -2636,9 +2679,14 @@ public class MainActivity extends Activity {
         likesListenerUid = myUid;
         List<VideoStore.VideoItem> mine =
                 VideoStore.loadForAccount(this, myUid, false);
+        // ANR (Marco): ouvinte so nos 10 videos proprios mais
+        // recentes. Trinta ouvintes de curtida + trinta de
+        // comentario disputavam rede/CPU com o video da tela.
+        mine.sort((a, b) -> Long.compare(
+                b.createdAt, a.createdAt));
         int listened = 0;
         for (VideoStore.VideoItem video : mine) {
-            if (video.draft || listened >= 30) continue;
+            if (video.draft || listened >= 10) continue;
             listened++;
             final VideoStore.VideoItem watched = video;
             likesListeners.add(RealLikes.listen(video.id, new RealLikes.LikesCallback() {
@@ -2649,7 +2697,7 @@ public class MainActivity extends Activity {
                     SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                     String seenKey = "likes_seen_" + myUid + "_" + watched.id;
                     boolean firstTime = !prefs.contains(seenKey);
-                    Set<String> seen = new HashSet<>();
+                    Set<String> seen = new java.util.LinkedHashSet<>();
                     String stored = prefs.getString(seenKey, "");
                     if (!stored.isEmpty()) {
                         for (String uid : stored.split(",")) seen.add(uid);
@@ -2723,9 +2771,14 @@ public class MainActivity extends Activity {
         commentsListenerUid = myUid;
         List<VideoStore.VideoItem> mine =
                 VideoStore.loadForAccount(this, myUid, false);
+        // ANR (Marco): ouvinte so nos 10 videos proprios mais
+        // recentes. Trinta ouvintes de curtida + trinta de
+        // comentario disputavam rede/CPU com o video da tela.
+        mine.sort((a, b) -> Long.compare(
+                b.createdAt, a.createdAt));
         int listened = 0;
         for (VideoStore.VideoItem video : mine) {
-            if (video.draft || listened >= 30) continue;
+            if (video.draft || listened >= 10) continue;
             listened++;
             final VideoStore.VideoItem watched = video;
             commentsListeners.add(RealComments.listen(video.id,
@@ -2736,7 +2789,7 @@ public class MainActivity extends Activity {
                             SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                             String seenKey = "comments_seen_" + myUid + "_" + watched.id;
                             boolean firstTime = !prefs.contains(seenKey);
-                            Set<String> seen = new HashSet<>();
+                            Set<String> seen = new java.util.LinkedHashSet<>();
                             String stored = prefs.getString(seenKey, "");
                             if (!stored.isEmpty()) {
                                 for (String id : stored.split(",")) seen.add(id);
@@ -3829,7 +3882,9 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
-    // 0.47.78 (ANR): catálogo filtrado guardado por 60 s.
+    // 0.47.78 (ANR): catálogo filtrado guardado por 10 min
+    // (a chave ja invalida quando conta/catalogo/busca mudam;
+    // reconstruir de 60 em 60 s so pesava a tela principal).
     // Antes cada página/deslize relia os vídeos locais das
     // preferências e filtrava/embaralhava milhares de itens
     // na thread principal. Vistos/sessão continuam fora do
@@ -3849,7 +3904,7 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         if (feedCatalogCache != null
                 && key.equals(feedCatalogCacheKey)
-                && now - feedCatalogCacheAt < 60_000L) {
+                && now - feedCatalogCacheAt < 600_000L) {
             return new ArrayList<>(feedCatalogCache);
         }
         List<VideoStore.VideoItem> catalog = buildCatalogForFeed();
@@ -3881,18 +3936,21 @@ public class MainActivity extends Activity {
     // descrição e status e copiava o conjunto de denunciados
     // para CADA um dos 1.885 vídeos, na tela principal, toda vez.
     private final java.util.Map<String, Boolean> hideDecisionCache =
-            new HashMap<>();
+            java.util.Collections.synchronizedMap(new HashMap<>());
     private final java.util.Map<String, Boolean> blockedOwnerCache =
-            new HashMap<>();
+            java.util.Collections.synchronizedMap(new HashMap<>());
 
     private boolean shouldHideCached(VideoStore.VideoItem video) {
         Boolean cached = hideDecisionCache.get(video.id);
         if (cached != null) return cached;
         boolean hide = ModerationStore.shouldHideVideo(this, video.id,
                 video.status, video.title, video.caption);
-        if (hideDecisionCache.size() > 12000) {
-            hideDecisionCache.remove(
-                    hideDecisionCache.keySet().iterator().next());
+        synchronized (hideDecisionCache) {
+            if (hideDecisionCache.size() > 12000) {
+                hideDecisionCache.remove(
+                        hideDecisionCache.keySet()
+                                .iterator().next());
+            }
         }
         hideDecisionCache.put(video.id, hide);
         return hide;
@@ -3903,9 +3961,12 @@ public class MainActivity extends Activity {
         Boolean cached = blockedOwnerCache.get(key);
         if (cached != null) return cached;
         boolean blocked = VideoStore.isBlocked(this, ownerName);
-        if (blockedOwnerCache.size() > 12000) {
-            blockedOwnerCache.remove(
-                    blockedOwnerCache.keySet().iterator().next());
+        synchronized (blockedOwnerCache) {
+            if (blockedOwnerCache.size() > 12000) {
+                blockedOwnerCache.remove(
+                        blockedOwnerCache.keySet()
+                                .iterator().next());
+            }
         }
         blockedOwnerCache.put(key, blocked);
         return blocked;
@@ -4911,7 +4972,7 @@ public class MainActivity extends Activity {
         if (!thumbPrefetchRunning.compareAndSet(false, true)) {
             return;
         }
-        int count = isSlowNetwork() ? 2 : 8;
+        int count = isSlowNetwork() ? 2 : 4;
         java.util.List<String> urls = new ArrayList<>();
         for (int i = feedIndex + 1;
                 i < feedItems.size() && urls.size() < count; i++) {
@@ -4986,6 +5047,12 @@ public class MainActivity extends Activity {
         // 0.47.27: nada de pré-carregar competindo com o vídeo
         // da tela; no 3G, só o próximo e com respiro maior.
         if (!currentYoutubePlaying && !currentIsDirect) return;
+        // ANR (Marco): um player de cada vez. Direto/socorrista
+        // tocando nao ganha WebView do YouTube carregando atras;
+        // o proximo YouTube carrega ao deslizar, com miniatura.
+        if (currentExoPlayer != null
+                || multiEngineRouter.isActive()
+                || currentVideoView != null) return;
         boolean slow = isSlowNetwork();
         // 0.47.64 (ANR concreto): no aparelho fraco ou 3G nao
         // nasce um segundo player YouTube completo atras do
@@ -5043,7 +5110,10 @@ public class MainActivity extends Activity {
     // abertura não pagar o custo de criar a primeira WebView.
     private void warmUpYoutubePlayer() {
         try {
-            if (spareYoutubeWebView == null && youtubePool.isEmpty()) {
+            if (spareYoutubeWebView == null && youtubePool.isEmpty()
+                    && currentExoPlayer == null
+                    && currentYoutubeWebView == null
+                    && !multiEngineRouter.isActive()) {
                 spareYoutubeWebView = createYoutubeWebView();
                 spareYoutubeWebView.loadUrl("about:blank");
             }
@@ -5460,13 +5530,20 @@ public class MainActivity extends Activity {
         // guarda mais à frente (60 s) para não picotar; depois
         // de uma travada, retoma com 1,2 s. Rede lenta mantém
         // teto menor para não gastar dados de quem desliza.
+        // ANR/memoria (Marco): DefaultLoadControl com teto de
+        // tempo E de bytes. Clipe curto nao precisa guardar
+        // 60 s em cada player; comecar rapido e guardar o
+        // bastante para nao picotar, sem encher a memoria.
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                        slow ? 12000 : 20000,
-                        slow ? 40000 : 60000,
+                        slow ? 10000 : 15000,
+                        slow ? 25000 : 30000,
                         slow ? 800 : 700,
                         slow ? 1500 : 1200)
-                .setPrioritizeTimeOverSizeThresholds(true)
+                .setTargetBufferBytes(
+                        slow ? 4 * 1024 * 1024
+                                : 12 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
                 .build();
         DefaultTrackSelector trackSelector =
                 new DefaultTrackSelector(this,
@@ -5574,7 +5651,13 @@ public class MainActivity extends Activity {
             if (preloadExoPlayer != null
                     || isSlowNetwork()
                     || isWeakDeviceForPreload()
-                    || !"home".equals(section)) {
+                    || !"home".equals(section)
+                    // ANR (Marco): um player de cada vez. Com
+                    // YouTube/socorrista na tela, o proximo
+                    // direto so aquece no cache, sem nascer um
+                    // segundo decodificador atras dele.
+                    || currentYoutubeWebView != null
+                    || multiEngineRouter.isActive()) {
                 return;
             }
             int nextIndex = feedIndex + 1;
@@ -5646,6 +5729,16 @@ public class MainActivity extends Activity {
                     new java.util.HashMap<>());
 
     private volatile boolean cacheWarmRunning;
+    private volatile boolean cacheScanRunning;
+    private static final java.util.concurrent.ExecutorService
+            CACHE_SCAN_EXECUTOR =
+            java.util.concurrent.Executors
+                    .newSingleThreadExecutor(runnable -> {
+                        Thread thread = new Thread(runnable,
+                                "vialaxia-cache-scan");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
     private long cacheQueueLastExpandAt = 0L;
     private int cacheQueueExhaustedFeedSize = -1;
 
@@ -5684,13 +5777,15 @@ public class MainActivity extends Activity {
             }
         }
 
-        // 1) Janela da frente primeiro: os próximos 5-6 vídeos
-        // (deslocamentos 2 a 6; o +1 já está no player de
-        // pré-carga), mesmo durante a contagem 1-250 e em rede
-        // móvel boa. Um download por vez, encadeando: enquanto
-        // um toca, os seguintes vão completando por trás.
+        // 1) Janela da frente primeiro: so os proximos DOIS
+        // (deslocamentos 2 e 3; o +1 ja esta no player de
+        // pre-carga ou no cache), mesmo durante a contagem
+        // 1-250 e em rede movel boa. Um download por vez,
+        // encadeando: enquanto um toca, os dois seguintes
+        // completam por tras. Nada de baixar a fileira
+        // inteira competindo com o video da tela (ANR).
         if (!isSlowNetwork()) {
-            for (int offset = 2; offset <= 6; offset++) {
+            for (int offset = 2; offset <= 3; offset++) {
                 int index = feedIndex + offset;
                 if (index < 0 || index >= feedItems.size()) {
                     continue;
@@ -5705,71 +5800,101 @@ public class MainActivity extends Activity {
             }
         }
 
-        // 2) Fila longa de até 400: só depois da contagem, só
-        // na tela principal e só em Wi-Fi/rede boa sem medição.
+        // 2) Fila longa de ate 400: so depois da contagem, so
+        // na tela principal, so em Wi-Fi/rede boa sem medicao
+        // e so com o video da tela ja tocando (nunca competindo
+        // com quem ainda esta carregando). A varredura de ate
+        // 1.200 itens roda em segundo plano (ANR): a thread
+        // principal so recebe o candidato pronto.
         if (!entryLoadingDone || !"home".equals(section)
                 || profileFeedMode || showingSearchResults
-                || !isGoodUnmeteredNetworkForCacheQueue()) {
+                || !isGoodUnmeteredNetworkForCacheQueue()
+                || cacheScanRunning) {
             return;
         }
-        java.util.Set<String> seenIds = new java.util.HashSet<>();
-        java.util.Set<String> seenUris = new java.util.HashSet<>();
-        int eligibleAhead = 0;
-        String candidateUri = null;
-        int scanEnd = Math.min(feedItems.size(),
-                feedIndex + 1 + CACHE_QUEUE_SCAN_AHEAD);
-        for (int index = feedIndex + 1; index < scanEnd
-                && eligibleAhead < CACHE_QUEUE_TARGET; index++) {
-            VideoStore.VideoItem item = feedItems.get(index);
-            if (!isCompleteCacheCandidate(item)) continue;
-            String id = item.id == null ? "" : item.id;
-            if ((!id.isEmpty() && !seenIds.add(id))
-                    || !seenUris.add(item.uri)) {
-                continue;
-            }
-            eligibleAhead++;
-            if (candidateUri == null
-                    && !cacheWarmedUris.contains(item.uri)
-                    && !cacheWarmRecentlyFailed(item.uri)) {
-                candidateUri = item.uri;
-            }
-        }
-
-        // Fileira ainda curta: traz uma página por vez (com
-        // freio), sem montar 400 itens de uma vez na thread
-        // principal. Para de expandir se já há 1200 itens à
-        // frente para procurar ou se o catálogo esgotou neste
-        // tamanho de fila; volta quando o usuário avançar.
-        if (eligibleAhead < CACHE_QUEUE_TARGET
-                && feedItems.size() - feedIndex
-                        <= CACHE_QUEUE_SCAN_AHEAD) {
-            long now = System.currentTimeMillis();
-            boolean exhaustedHere = feedCatalogLoaded
-                    && cacheQueueExhaustedFeedSize
-                            == feedItems.size();
-            if (!exhaustedHere
-                    && now - cacheQueueLastExpandAt >= 2000L) {
-                cacheQueueLastExpandAt = now;
-                int before = feedItems.size();
-                int added = 0;
-                try {
-                    added = loadNextFeedPage();
-                } catch (Throwable ignored) {
+        boolean screenPlaying =
+                (currentExoPlayer != null && currentExoRendered)
+                || currentYoutubePlaying
+                || multiEngineRouter.isPlaying()
+                || (currentVideoView != null
+                        && currentVideoView.isPlaying());
+        if (!screenPlaying) return;
+        cacheScanRunning = true;
+        final java.util.List<VideoStore.VideoItem> snapshot =
+                new ArrayList<>(feedItems);
+        final int snapshotIndex = feedIndex;
+        CACHE_SCAN_EXECUTOR.execute(() -> {
+            java.util.Set<String> seenIds = new java.util.HashSet<>();
+            java.util.Set<String> seenUris = new java.util.HashSet<>();
+            int eligibleAhead = 0;
+            String candidateUri = null;
+            int scanEnd = Math.min(snapshot.size(),
+                    snapshotIndex + 1 + CACHE_QUEUE_SCAN_AHEAD);
+            for (int index = snapshotIndex + 1; index < scanEnd
+                    && eligibleAhead < CACHE_QUEUE_TARGET; index++) {
+                VideoStore.VideoItem item = snapshot.get(index);
+                if (!isCompleteCacheCandidate(item)) continue;
+                String id = item.id == null ? "" : item.id;
+                if ((!id.isEmpty() && !seenIds.add(id))
+                        || !seenUris.add(item.uri)) {
+                    continue;
                 }
-                if (added <= 0 || feedItems.size() == before) {
-                    if (feedCatalogLoaded) {
-                        cacheQueueExhaustedFeedSize = before;
+                eligibleAhead++;
+                if (candidateUri == null
+                        && !cacheWarmedUris.contains(item.uri)
+                        && !cacheWarmRecentlyFailed(item.uri)) {
+                    candidateUri = item.uri;
+                }
+            }
+            final int eligible = eligibleAhead;
+            final String candidate = candidateUri;
+            final int snapshotSize = snapshot.size();
+            handler.post(() -> {
+                cacheScanRunning = false;
+                if (cacheWarmRunning
+                        || !"home".equals(section)
+                        || !entryLoadingDone) {
+                    return;
+                }
+                // Fileira ainda curta: traz uma pagina por vez
+                // (com freio de 2 s), sem montar 400 itens de
+                // uma vez na thread principal.
+                if (eligible < CACHE_QUEUE_TARGET
+                        && snapshotSize - snapshotIndex
+                                <= CACHE_QUEUE_SCAN_AHEAD) {
+                    long now = System.currentTimeMillis();
+                    boolean exhaustedHere = feedCatalogLoaded
+                            && cacheQueueExhaustedFeedSize
+                                    == feedItems.size();
+                    if (!exhaustedHere
+                            && now - cacheQueueLastExpandAt
+                                    >= 2000L) {
+                        cacheQueueLastExpandAt = now;
+                        int before = feedItems.size();
+                        int added = 0;
+                        try {
+                            added = loadNextFeedPage();
+                        } catch (Throwable ignored) {
+                        }
+                        if (added <= 0
+                                || feedItems.size() == before) {
+                            if (feedCatalogLoaded) {
+                                cacheQueueExhaustedFeedSize =
+                                        before;
+                            }
+                        } else if (candidate == null) {
+                            handler.postDelayed(
+                                    this::warmNextVideosCache,
+                                    500L);
+                        }
                     }
-                } else if (candidateUri == null) {
-                    handler.postDelayed(
-                            this::warmNextVideosCache, 500L);
                 }
-            }
-        }
-
-        if (candidateUri != null) {
-            startCacheWarm(candidateUri, true);
-        }
+                if (candidate != null
+                        && isGoodUnmeteredNetworkForCacheQueue()) {
+                    startCacheWarm(candidate, true);
+                }
+            });
+        });
     }
 
     private void startCacheWarm(String uri, boolean bulkQueue) {
@@ -8187,7 +8312,10 @@ public class MainActivity extends Activity {
         supportPhotoPendingUid = uid;
         VideoStore.prefs(this).edit()
                 .putString("support_photo_pending_uid", uid)
-                .commit();
+                // ANR: apply, nao commit sincrono do arquivo
+                // inteiro de preferencias na tela. O Android
+                // descarrega a gravacao antes da pausa.
+                .apply();
         try {
             Intent intent = new Intent(
                     android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
@@ -8232,7 +8360,7 @@ public class MainActivity extends Activity {
         supportGalleryPendingUid = uid;
         VideoStore.prefs(this).edit()
                 .putString("support_gallery_pending_uid", uid)
-                .commit();
+                .apply();
         try {
             Intent intent = new Intent(
                     Intent.ACTION_OPEN_DOCUMENT);
@@ -9641,7 +9769,7 @@ public class MainActivity extends Activity {
                         String seenKey = "followers_seen_" + myUid;
                         SharedPreferences prefs = VideoStore.prefs(MainActivity.this);
                         boolean firstTime = !prefs.contains(seenKey);
-                        Set<String> seen = new HashSet<>();
+                        Set<String> seen = new java.util.LinkedHashSet<>();
                         String stored = prefs.getString(seenKey, "");
                         if (!stored.isEmpty()) {
                             for (String uid : stored.split(",")) seen.add(uid);
@@ -9651,8 +9779,19 @@ public class MainActivity extends Activity {
                             if (!seen.contains(follower.uid)) fresh.add(follower);
                             seen.add(follower.uid);
                         }
-                        prefs.edit().putString(seenKey,
-                                String.join(",", seen)).apply();
+                        java.util.List<String> cappedFollowers =
+                                new ArrayList<>(seen);
+                        if (cappedFollowers.size() > 500) {
+                            cappedFollowers = cappedFollowers.subList(
+                                    cappedFollowers.size() - 500,
+                                    cappedFollowers.size());
+                        }
+                        String followersSeenValue =
+                                String.join(",", cappedFollowers);
+                        if (!followersSeenValue.equals(stored)) {
+                            prefs.edit().putString(seenKey,
+                                    followersSeenValue).apply();
+                        }
                         if (!firstTime) {
                             for (RealFollows.Follower follower : fresh) {
                                 PublicProfileSearch.findByUid(follower.uid,

@@ -77,6 +77,19 @@ final class MultiEnginePlayerRouter {
     private final Context context;
     private final Handler handler =
             new Handler(Looper.getMainLooper());
+    // ANR (Marco): criar/liberar motor nativo (libVLC/libmpv)
+    // pode demorar segundos e NUNCA roda na thread principal.
+    // Um executor so, em fila: o motor velho termina de soltar
+    // antes de o novo nascer, sem dois motores juntos.
+    private static final java.util.concurrent.ExecutorService
+            ENGINE_EXECUTOR =
+            java.util.concurrent.Executors
+                    .newSingleThreadExecutor(runnable -> {
+                        Thread thread = new Thread(runnable,
+                                "vialaxia-engine");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
 
     private Listener listener;
     private FrameLayout page;
@@ -368,7 +381,7 @@ final class MultiEnginePlayerRouter {
                 }
             }
             scheduleWatchdog(session);
-        }, 500L);
+        }, 1000L);
     }
 
     private boolean isNearEnd() {
@@ -395,35 +408,59 @@ final class MultiEnginePlayerRouter {
     }
 
     private void releaseActiveEngine() {
-        // libVLC
-        if (vlcPlayer != null) {
-            try {
-                vlcPlayer.setEventListener(null);
-                vlcPlayer.stop();
-                vlcPlayer.getVLCVout().detachViews();
-                vlcPlayer.release();
-            } catch (Throwable ignored) {
-            }
+        // libVLC: pausa e desliga a tela aqui (rapido); parar e
+        // liberar o nativo vai para segundo plano, porque
+        // stop()/release() do libVLC podem segurar a thread
+        // principal por segundos (ANR). O motor ja esta mudo e
+        // sem tela antes de o proximo ligar: um de cada vez.
+        if (vlcPlayer != null || libVlc != null) {
+            final org.videolan.libvlc.MediaPlayer oldPlayer =
+                    vlcPlayer;
+            final LibVLC oldLib = libVlc;
             vlcPlayer = null;
-        }
-        if (libVlc != null) {
-            try {
-                libVlc.release();
-            } catch (Throwable ignored) {
-            }
             libVlc = null;
+            if (oldPlayer != null) {
+                try {
+                    oldPlayer.setEventListener(null);
+                    oldPlayer.pause();
+                    oldPlayer.getVLCVout().detachViews();
+                } catch (Throwable ignored) {
+                }
+            }
+            ENGINE_EXECUTOR.execute(() -> {
+                if (oldPlayer != null) {
+                    try {
+                        oldPlayer.stop();
+                        oldPlayer.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (oldLib != null) {
+                    try {
+                        oldLib.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
         }
-        // libmpv
+        // libmpv: solta a superficie aqui, destroi atras.
         if (mpvPlayer != null) {
-            try {
-                invokeMpv("detachSurface");
-            } catch (Throwable ignored) {
-            }
-            try {
-                invokeMpv("destroy");
-            } catch (Throwable ignored) {
-            }
+            final Object oldMpv = mpvPlayer;
             mpvPlayer = null;
+            try {
+                java.lang.reflect.Method detach = oldMpv
+                        .getClass().getMethod("detachSurface");
+                detach.invoke(oldMpv);
+            } catch (Throwable ignored) {
+            }
+            ENGINE_EXECUTOR.execute(() -> {
+                try {
+                    java.lang.reflect.Method destroy = oldMpv
+                            .getClass().getMethod("destroy");
+                    destroy.invoke(oldMpv);
+                } catch (Throwable ignored) {
+                }
+            });
         }
         mpvSurfaceCallback = null;
         // MediaPlayer/VideoView
@@ -491,8 +528,68 @@ final class MultiEnginePlayerRouter {
         options.add("--no-drop-late-frames");
         options.add("--no-skip-frames");
         options.add("--avcodec-hw=any");
-        libVlc = new LibVLC(context.getApplicationContext(), options);
-        vlcPlayer = new org.videolan.libvlc.MediaPlayer(libVlc);
+        // ANR (Marco): nascer o libVLC (biblioteca nativa
+        // grande) fora da thread principal. A tela entra
+        // depois, ja com o motor pronto; se a pessoa deslizou
+        // ou o gerente trocou de motor no meio, o motor recem-
+        // nascido e solto atras sem nunca aparecer.
+        final String startUri = uri;
+        final long startResumeMs = resumeMs;
+        final float startSpeed = speed;
+        final boolean startSlow = slowNetwork;
+        ENGINE_EXECUTOR.execute(() -> {
+            LibVLC createdLib = null;
+            org.videolan.libvlc.MediaPlayer createdPlayer = null;
+            try {
+                createdLib = new LibVLC(
+                        context.getApplicationContext(), options);
+                createdPlayer = new org.videolan.libvlc
+                        .MediaPlayer(createdLib);
+            } catch (Throwable failed) {
+                final LibVLC failedLib = createdLib;
+                final org.videolan.libvlc.MediaPlayer failedPlayer =
+                        createdPlayer;
+                if (failedPlayer != null) {
+                    try { failedPlayer.release(); }
+                    catch (Throwable ignored) { }
+                }
+                if (failedLib != null) {
+                    try { failedLib.release(); }
+                    catch (Throwable ignored) { }
+                }
+                handler.post(() -> failCurrent(session,
+                        "libVLC nao ligou"));
+                return;
+            }
+            final LibVLC readyLib = createdLib;
+            final org.videolan.libvlc.MediaPlayer readyPlayer =
+                    createdPlayer;
+            handler.post(() -> {
+                if (session != generation
+                        || activeEngine != Engine.LIBVLC
+                        || page == null) {
+                    ENGINE_EXECUTOR.execute(() -> {
+                        try { readyPlayer.release(); }
+                        catch (Throwable ignored) { }
+                        try { readyLib.release(); }
+                        catch (Throwable ignored) { }
+                    });
+                    return;
+                }
+                libVlc = readyLib;
+                vlcPlayer = readyPlayer;
+                attachLibVlc(session, startUri, startResumeMs,
+                        startSpeed, startSlow);
+            });
+        });
+        return true;
+    }
+
+    // Liga o libVLC ja criado a tela (thread principal, so
+    // view/eventos/play: o trabalho pesado ja foi atras).
+    private void attachLibVlc(int session, String startUri,
+            long startResumeMs, float startSpeed,
+            boolean startSlow) {
         SurfaceView surface = addSurface();
 
         vlcPlayer.setEventListener(event -> handler.post(() -> {
@@ -546,14 +643,14 @@ final class MultiEnginePlayerRouter {
         });
         vout.attachViews();
 
-        Media media = new Media(libVlc, Uri.parse(uri));
+        Media media = new Media(libVlc, Uri.parse(startUri));
         try {
             media.setHWDecoderEnabled(true, false);
             media.addOption(":network-caching="
-                    + (slowNetwork ? 3000 : 1500));
-            if (resumeMs > 1000L) {
+                    + (startSlow ? 3000 : 1500));
+            if (startResumeMs > 1000L) {
                 media.addOption(":start-time="
-                        + (resumeMs / 1000L));
+                        + (startResumeMs / 1000L));
             }
             vlcPlayer.setMedia(media);
         } finally {
@@ -561,7 +658,6 @@ final class MultiEnginePlayerRouter {
         }
         vlcPlayer.setRate(speed);
         if (!userPaused) vlcPlayer.play();
-        return true;
     }
 
     // -----------------------------------------------------

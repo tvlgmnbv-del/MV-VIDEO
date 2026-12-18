@@ -48,6 +48,26 @@ final class RemoteVideos {
             java.util.Collections.synchronizedMap(new java.util.HashMap<>());
     private static final java.util.concurrent.ExecutorService REGISTER_EXECUTOR =
             java.util.concurrent.Executors.newSingleThreadExecutor();
+    // ANR (Marco): documento do Firebase se processa fora da
+    // thread principal (7 fatias de 200 + recentes chegando
+    // juntas nao podem segurar o toque/deslize). So o
+    // resultado pronto volta para a tela.
+    private static final java.util.concurrent.ExecutorService
+            PROCESS_EXECUTOR =
+            java.util.concurrent.Executors.newFixedThreadPool(2,
+                    runnable -> {
+                        Thread thread = new Thread(runnable,
+                                "vialaxia-firebase");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+    private static final android.os.Handler MAIN_HANDLER =
+            new android.os.Handler(
+                    android.os.Looper.getMainLooper());
+
+    private static void postMain(Runnable runnable) {
+        MAIN_HANDLER.post(runnable);
+    }
 
     /** Registra os metadados do vídeo publicado, se ainda não existirem. */
     static void registerPublished(Context context, VideoStore.VideoItem item,
@@ -267,7 +287,7 @@ final class RemoteVideos {
             query = query.whereEqualTo("ownerUid", ownerUid);
         }
         query.limit(50).get()
-                .addOnSuccessListener(snapshot -> {
+                .addOnSuccessListener(PROCESS_EXECUTOR, snapshot -> {
                     long now = System.currentTimeMillis();
                     for (DocumentSnapshot doc : snapshot.getDocuments()) {
                         com.google.firebase.Timestamp ts = doc.getTimestamp("createdAt");
@@ -400,7 +420,7 @@ final class RemoteVideos {
                 .startAt(start)
                 .limit(200)
                 .get()
-                .addOnSuccessListener(snapshot -> {
+                .addOnSuccessListener(PROCESS_EXECUTOR, snapshot -> {
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
                     collectApproved(snapshot, videos);
                     // Perto do fim da faixa: completa do início.
@@ -412,14 +432,14 @@ final class RemoteVideos {
                                 .startAt(0.0)
                                 .limit(200)
                                 .get()
-                                .addOnSuccessListener(wrap -> {
+                                .addOnSuccessListener(PROCESS_EXECUTOR, wrap -> {
                                     collectApproved(wrap, videos);
-                                    done.accept(videos);
+                                    postMain(() -> done.accept(videos));
                                 })
                                 .addOnFailureListener(
                                         e -> done.accept(videos));
                     } else {
-                        done.accept(videos);
+                        postMain(() -> done.accept(videos));
                     }
                 })
                 .addOnFailureListener(e -> done.accept(new ArrayList<>()));
@@ -433,10 +453,10 @@ final class RemoteVideos {
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(200)
                 .get()
-                .addOnSuccessListener(snapshot -> {
+                .addOnSuccessListener(PROCESS_EXECUTOR, snapshot -> {
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
                     collectApproved(snapshot, videos);
-                    done.accept(videos);
+                    postMain(() -> done.accept(videos));
                 })
                 .addOnFailureListener(e -> done.accept(new ArrayList<>()));
     }
@@ -458,7 +478,7 @@ final class RemoteVideos {
                 .limit(500);
         if (after != null) query = query.startAfter(after);
         query.get()
-                .addOnSuccessListener(snapshot -> {
+                .addOnSuccessListener(PROCESS_EXECUTOR, snapshot -> {
                     collectApproved(snapshot, collected);
                     if (snapshot != null
                             && snapshot.size() >= 500 && page < 3) {
@@ -468,12 +488,12 @@ final class RemoteVideos {
                                 collected, page + 1, done);
                     } else {
                         java.util.Collections.shuffle(collected);
-                        done.accept(collected);
+                        postMain(() -> done.accept(collected));
                     }
                 })
                 .addOnFailureListener(e -> {
                     java.util.Collections.shuffle(collected);
-                    done.accept(collected);
+                    postMain(() -> done.accept(collected));
                 });
     }
 
@@ -486,7 +506,7 @@ final class RemoteVideos {
             query = query.whereEqualTo("ownerUid", ownerUid);
         }
         query.limit(10).get()
-                .addOnSuccessListener(snapshot -> {
+                .addOnSuccessListener(PROCESS_EXECUTOR, snapshot -> {
                     long now = System.currentTimeMillis();
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
                     for (DocumentSnapshot doc : snapshot.getDocuments()) {
@@ -498,7 +518,7 @@ final class RemoteVideos {
                             videos.add(video);
                         }
                     }
-                    done.accept(videos);
+                    postMain(() -> done.accept(videos));
                 })
                 .addOnFailureListener(e -> done.accept(new ArrayList<>()));
     }
@@ -512,7 +532,7 @@ final class RemoteVideos {
                 .whereEqualTo("ownerUid", ownerUid)
                 .limit(100)
                 .get()
-                .addOnSuccessListener(snapshot -> {
+                .addOnSuccessListener(PROCESS_EXECUTOR, snapshot -> {
                     List<VideoStore.VideoItem> videos = new ArrayList<>();
                     long now = System.currentTimeMillis();
                     for (DocumentSnapshot doc : snapshot.getDocuments()) {
@@ -530,7 +550,7 @@ final class RemoteVideos {
                         }
                     }
                     videos.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
-                    callback.onResult(videos);
+                    postMain(() -> callback.onResult(videos));
                 })
                 .addOnFailureListener(e -> callback.onError(friendlyFetchError(e)));
     }
@@ -693,7 +713,7 @@ final class RemoteVideos {
             dir.mkdirs();
             int done = 0;
             for (VideoStore.VideoItem v : videos) {
-                if (done >= 120) break;
+                if (done >= 24) break;
                 String thumbUrl = v.thumbnailUrl != null
                         && v.thumbnailUrl.startsWith("https://")
                         ? v.thumbnailUrl : "";

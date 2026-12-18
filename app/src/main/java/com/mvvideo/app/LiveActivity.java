@@ -1016,6 +1016,11 @@ public class LiveActivity extends Activity {
                     .FirebaseFirestore.getInstance()
                     .collection("liveSessions").document(host)
                     .collection("viewers")
+                    // ANR (Marco): so ativos, com teto. Sem isto
+                    // cada batida de presenca relia a colecao
+                    // inteira (inclusive quem ja saiu) na tela.
+                    .whereEqualTo("active", true)
+                    .limit(500)
                     .addSnapshotListener((snap, error) -> {
                         if (snap == null) return;
                         long cutoff =
