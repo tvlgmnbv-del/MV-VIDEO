@@ -19633,7 +19633,10 @@ public class MainActivity extends Activity {
                 + "manual", "#FFFFFF", 20, true));
         sensitiveCard.addView(text("Revisão do dia, só sua: "
                 + "contas com nome, número e maioridade, "
-                + "denúncias e sinais de risco. Conversa "
+                + "denúncias e sinais de risco. Quem tiver "
+                + "denúncia ganha um ponto laranja 🟠 em cima "
+                + "do nome e pode ser inspecionado; sem ponto "
+                + "laranja, não mexer no perfil. Conversa "
                 + "privada alheia não é aberta sem denúncia ou "
                 + "ordem, e senha/CPF nunca aparecem aqui. "
                 + "Suspeita envolvendo criança: preserve a "
@@ -20416,7 +20419,11 @@ public class MainActivity extends Activity {
                             ? "Nenhuma conta encontrada."
                             : docs.size() + " conta(s) mais "
                                     + "recentes por número. "
-                                    + "Maioridade vem da "
+                                    + "🟠 em cima do nome = tem "
+                                    + "denúncia, pode "
+                                    + "inspecionar. Sem ponto "
+                                    + "laranja, não mexer no "
+                                    + "perfil. Maioridade vem da "
                                     + "confirmação registrada; "
                                     + "sem registro, conferir "
                                     + "manualmente.",
@@ -20453,6 +20460,15 @@ public class MainActivity extends Activity {
         String name = doc.getString("displayName");
         String username = doc.getString("username");
         Boolean online = doc.getBoolean("online");
+        // Ponto laranja (Marco, 0.47.80): só quem tem
+        // denúncia ganha o 🟠 em cima do nome e pode ser
+        // inspecionado. Sem ponto laranja, não mexer no
+        // perfil: a revisão fica escondida até a denúncia
+        // ser confirmada (e continua escondida se a
+        // conferência falhar).
+        TextView reportDot = text("🟠", "#FF9800", 22, true);
+        reportDot.setVisibility(View.GONE);
+        box.addView(reportDot);
         box.addView(text("Nº " + memberNumber + " • "
                 + (name == null || name.isEmpty()
                         ? "(sem nome)" : name)
@@ -20461,6 +20477,9 @@ public class MainActivity extends Activity {
                 + (Boolean.TRUE.equals(online)
                         ? " • online" : " • offline"),
                 "#FFFFFF", 16, true));
+        TextView reportState = text("Denúncia: conferindo…",
+                "#E8E8E8", 15, false);
+        box.addView(reportState);
         TextView adulthood = text("Maioridade: conferindo…",
                 "#E8E8E8", 15, false);
         box.addView(adulthood);
@@ -20498,6 +20517,33 @@ public class MainActivity extends Activity {
                 });
         Button review = button("Guardar na revisão do dia",
                 false);
+        review.setVisibility(View.GONE);
+        FirebaseBackend.firestore().collection("reports")
+                .whereEqualTo("targetOwnerUid", doc.getId())
+                .limit(1)
+                .get()
+                .addOnSuccessListener(reports -> {
+                    if (!vaultStillOpen(generation)) return;
+                    boolean reported = reports != null
+                            && !reports.isEmpty();
+                    reportDot.setVisibility(reported
+                            ? View.VISIBLE : View.GONE);
+                    reportState.setText(reported
+                            ? "🟠 Com denúncia — pode "
+                                    + "inspecionar."
+                            : "Sem denúncia — não mexer "
+                                    + "no perfil.");
+                    review.setVisibility(reported
+                            ? View.VISIBLE : View.GONE);
+                })
+                .addOnFailureListener(e -> {
+                    if (!vaultStillOpen(generation)) return;
+                    reportDot.setVisibility(View.GONE);
+                    reportState.setText("Denúncia: não "
+                            + "consegui conferir agora — não "
+                            + "mexer no perfil até conferir.");
+                    review.setVisibility(View.GONE);
+                });
         review.setOnClickListener(v -> {
             if (!vaultStillOpen(generation)) return;
             String summary = "Conta nº " + memberNumber + " • "
@@ -20505,6 +20551,7 @@ public class MainActivity extends Activity {
                     + (username == null ? ""
                             : " (@" + username + ")")
                     + " • maioridade: " + adulthoodState[0]
+                    + " • com denúncia (ponto laranja)"
                     + " • revisão manual do Marco";
             FirebaseBackend.firestore()
                     .collection("marco_vault_items")
@@ -20587,6 +20634,7 @@ public class MainActivity extends Activity {
             LinearLayout box = new LinearLayout(this);
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(0, dp(10), 0, dp(2));
+            box.addView(text("🟠", "#FF9800", 22, true));
             box.addView(text("🚨 Denúncia • conta nº "
                     + (number == null ? 0 : number)
                     + (username == null || username.isEmpty()
@@ -20674,7 +20722,7 @@ public class MainActivity extends Activity {
                         any = true;
                         String username = names.get(number);
                         vaultSensitiveBox.addView(text(
-                                "⚠️ Conta nº " + number
+                                "🟠 ⚠️ Conta nº " + number
                                 + (username == null ? ""
                                         : " (@" + username + ")")
                                 + " • " + count
