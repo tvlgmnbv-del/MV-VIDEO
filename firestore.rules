@@ -763,7 +763,7 @@ service cloud.firestore {
         && validRequiredText(request.resource.data.reason, 200)
         && validText(request.resource.data.details, 1000)
         && request.resource.data.status == 'new';
-      allow read: if isSupportAdmin()
+      allow read: if isSupportAdmin() || isDeveloperMarco()
         || (signedIn() && resource.data.reporterUid == request.auth.uid);
       allow update, delete: if false;
     }
@@ -1496,6 +1496,57 @@ service cloud.firestore {
     // Comandos do admin (Apoio): ninguem alem do admin le ou escreve.
     match /admin_commands/{commandId} {
       allow read, write: if isSupportAdmin();
+    }
+
+
+    // Cofre privado do Marco (0.47.80): ícone no Acesso de
+    // Marco Lopes, senha a cada entrada na tela e, aqui, só o
+    // Marco nº 1 (identificação Marco01) lê/grava/apaga.
+    // Admin do apoio NÃO entra. Guarda vídeos secretos,
+    // informações, mensagens, fotos, vídeos removidos de live,
+    // relatórios e comprovantes (arquivo no Storage
+    // marco_vault/; aqui fica o registro). Referência de
+    // usuário/compra/relatório é resumo mínimo: nunca senha,
+    // cartão, chave Pix completa nem dado privado da conta.
+    match /marco_vault_items/{itemId} {
+      function validVaultItem() {
+        return request.resource.data.keys().hasOnly(
+            ['ownerUid', 'category', 'title', 'body',
+             'storagePath', 'fileName', 'contentType', 'sizeBytes',
+             'relatedMemberNumber', 'sourceRef',
+             'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasAll(
+            ['ownerUid', 'category', 'title', 'body',
+             'storagePath', 'fileName', 'contentType', 'sizeBytes',
+             'relatedMemberNumber', 'sourceRef',
+             'createdAt', 'updatedAt'])
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.category in
+             ['video_secreto', 'informacao', 'mensagem', 'foto',
+              'video_live_removido', 'relatorio', 'comprovante']
+          && validRequiredText(request.resource.data.title, 200)
+          && validText(request.resource.data.body, 10000)
+          && validText(request.resource.data.fileName, 200)
+          && validText(request.resource.data.contentType, 100)
+          && validText(request.resource.data.sourceRef, 200)
+          && request.resource.data.sizeBytes is int
+          && request.resource.data.sizeBytes >= 0
+          && request.resource.data.sizeBytes
+             <= 200 * 1024 * 1024
+          && request.resource.data.relatedMemberNumber is int
+          && request.resource.data.relatedMemberNumber >= 0
+          && (request.resource.data.storagePath == ''
+              || request.resource.data.storagePath.matches(
+                   '^marco_vault/' + request.auth.uid + '/.*'));
+      }
+      allow read: if isDeveloperMarco();
+      allow create: if isDeveloperMarco() && validVaultItem()
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isDeveloperMarco() && validVaultItem()
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isDeveloperMarco();
     }
 
     match /{document=**} {
