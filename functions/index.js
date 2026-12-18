@@ -333,3 +333,5 @@ Object.assign(exports, require("./market"));
 Object.assign(exports, require("./invite"));
 // Compra: pedido aciona apoio na hora; decisão do Marco libera/recusa.
 Object.assign(exports, require("./purchase"));
+// Acesso de Marco Lopes: notificação para os usuários (só Marco/apoio).
+Object.assign(exports, require("./developer"));

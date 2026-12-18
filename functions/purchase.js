@@ -51,14 +51,24 @@ exports.onDiamondOrderCreated = onDocumentCreated(
   }
 );
 
-// Comando do Marco pelo apoio: approve credita uma vez só (transação,
-// idempotente pelo status do pedido); reject não credita nada. Ambos
-// gravam o retorno no pedido (a ViaLáxia ouve e avisa na hora) e no
-// admin_messages da compra.
+// Comando do Marco pelo apoio OU pela área Acesso de Marco Lopes
+// dentro da ViaLáxia (segunda segurança se o apoio der problema):
+// approve credita uma vez só (transação, idempotente pelo status
+// do pedido); reject não credita nada. Ambos gravam o retorno no
+// pedido (a ViaLáxia ouve e avisa na hora) e no admin_messages.
 exports.decideDiamondOrder = onCall(FAST, async (request) => {
-  if (!request.auth) throw new HttpsError("unauthenticated", "Entre no apoio.");
-  const admin = await db.doc(`supportAdmins/${request.auth.uid}`).get();
-  if (!admin.exists) throw new HttpsError("permission-denied", "Só o apoio decide compra.");
+  if (!request.auth) throw new HttpsError("unauthenticated", "Entre na sua conta.");
+  const [user, admin] = await Promise.all([
+    db.doc(`users/${request.auth.uid}`).get().catch(() => null),
+    db.doc(`supportAdmins/${request.auth.uid}`).get().catch(() => null),
+  ]);
+  const marco = Boolean(user && user.exists
+    && Number(user.data().memberNumber || 0) === 1
+    && String(user.data().identification || "") === "Marco01");
+  if (!marco && !(admin && admin.exists)) {
+    throw new HttpsError("permission-denied",
+      "Só o Marco Lopes ou o apoio decide compra.");
+  }
   const orderId = String(request.data?.orderId || "").trim();
   const approve = request.data?.approve === true;
   if (!orderId) throw new HttpsError("invalid-argument", "Falta o pedido.");

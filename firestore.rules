@@ -76,6 +76,17 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/supportAdmins/$(request.auth.uid));
     }
 
+    // Desenvolvedor Marco Lopes: usuário nº 1 com identificação
+    // Marco01. Mesma conferência da área Acesso de Marco Lopes.
+    function isDeveloperMarco() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+             .data.get('memberNumber', 0) == 1
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+             .data.get('identification', '') == 'Marco01';
+    }
+
     function blockedDoc(ownerUid, targetUid) {
       return exists(/databases/$(database)/documents/users/$(ownerUid)/blocked/$(targetUid));
     }
@@ -537,11 +548,12 @@ service cloud.firestore {
     // suspensão o servidor não aprova vídeo nem live dessa conta.
     match /moderation/{uid} {
       allow read: if signedIn()
-        && (request.auth.uid == uid || isSupportAdmin());
+        && (request.auth.uid == uid || isSupportAdmin()
+            || isDeveloperMarco());
       // 0.47.35: bloqueio permanente só pelo Apoio (admin), e o Apoio
       // só libera o botão com 2 denúncias de pessoas diferentes
       // contra o mesmo número/conta (regra do Marco).
-      allow create, update: if isSupportAdmin()
+      allow create, update: if (isSupportAdmin() || isDeveloperMarco())
         && request.resource.data.keys().hasOnly(
             ['warnings', 'banned', 'suspendedFrom', 'suspendedUntil',
              'suspensionReason', 'memberNumber', 'reportCount', 'updatedAt'])
@@ -1005,8 +1017,10 @@ service cloud.firestore {
     // Avisos ao apoio (ex.: pedido de saque aguardando validação):
     // só o admin lê; escrita só servidor/admin.
     match /admin_messages/{messageId} {
-      allow read: if isSupportAdmin();
-      allow write: if isSupportAdmin();
+      // Recebedor no Acesso de Marco Lopes: Marco nº 1 também
+      // lê os avisos registrados, igual ao admin do apoio.
+      allow read: if isSupportAdmin() || isDeveloperMarco();
+      allow write: if isSupportAdmin() || isDeveloperMarco();
     }
 
     match /supportAdmins/{uid} {
@@ -1040,7 +1054,9 @@ service cloud.firestore {
       function validChatSummary() {
         return request.resource.data.keys().hasOnly(
             ['uid', 'userName', 'userEmail', 'lastMessage',
-             'status', 'updatedAt', 'lastFrom', 'lastMessageKind'])
+             'status', 'updatedAt', 'lastFrom', 'lastMessageKind',
+             'userNumber', 'memberNumber', 'identification',
+             'username', 'photoUrl'])
           && (!('userName' in request.resource.data)
               || validText(request.resource.data.userName, 200))
           && (!('userEmail' in request.resource.data)
@@ -1053,10 +1069,32 @@ service cloud.firestore {
               || request.resource.data.lastFrom in ['user', 'admin'])
           && (!('lastMessageKind' in request.resource.data)
               || request.resource.data.lastMessageKind
-                   in ['text', 'photo', 'audio']);
+                   in ['text', 'photo', 'audio'])
+          && (!('userNumber' in request.resource.data)
+              || (request.resource.data.userNumber is int
+                  && request.resource.data.userNumber >= 0))
+          && (!('memberNumber' in request.resource.data)
+              || (request.resource.data.memberNumber is int
+                  && request.resource.data.memberNumber >= 0))
+          && (!('identification' in request.resource.data)
+              || validText(request.resource.data.identification, 80))
+          && (!('username' in request.resource.data)
+              || validText(request.resource.data.username, 80))
+          && (!('photoUrl' in request.resource.data)
+              || validText(request.resource.data.photoUrl, 1000))
+          && (!('memberNumber' in request.resource.data)
+              || (request.resource.data.memberNumber is int
+                  && request.resource.data.memberNumber >= 0))
+          && (!('identification' in request.resource.data)
+              || validText(request.resource.data.identification, 80))
+          && (!('username' in request.resource.data)
+              || validText(request.resource.data.username, 80))
+          && (!('photoUrl' in request.resource.data)
+              || validText(request.resource.data.photoUrl, 1000));
       }
       allow read: if signedIn()
-        && (isSupportAdmin() || chatId == request.auth.uid
+        && (isSupportAdmin() || isDeveloperMarco()
+            || chatId == request.auth.uid
             || resource == null
             || request.auth.uid == resource.data.get('uid', ''));
       allow create: if signedIn()
@@ -1067,20 +1105,22 @@ service cloud.firestore {
       // Admin pode criar o resumo se ele ainda nao existir
       // (PATCH do Apoio apos responder vira create sem o
       // documento da conversa); uid tem de ser o da conversa.
-      allow create: if isSupportAdmin()
+      allow create: if (isSupportAdmin() || isDeveloperMarco())
         && validChatSummary()
         && request.resource.data.get('uid', chatId) == chatId;
       allow update: if signedIn()
-        && ((isSupportAdmin()
+        && (((isSupportAdmin() || isDeveloperMarco())
               && request.resource.data.diff(resource.data)
                    .affectedKeys().hasOnly(
                      ['uid', 'userName', 'userEmail', 'lastMessage',
                       'status', 'updatedAt', 'lastFrom',
-                      'lastMessageKind']))
+                      'lastMessageKind', 'userNumber',
+                      'memberNumber', 'identification',
+                      'username', 'photoUrl']))
             || (chatId == request.auth.uid
                 && request.resource.data.get('uid', '') == request.auth.uid
                 && request.resource.data.diff(resource.data).affectedKeys()
-                    .hasOnly(['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt'])));
+                    .hasOnly(['uid', 'userName', 'userEmail', 'lastMessage', 'status', 'updatedAt', 'userNumber', 'memberNumber', 'identification', 'username', 'photoUrl'])));
       // Dono apaga o resumo da PROPRIA conversa (botao
       // "Apagar conversa" do usuario); admin continua
       // apagando qualquer uma. Ninguem apaga a dos outros.
@@ -1101,9 +1141,11 @@ service cloud.firestore {
       // mensagens e recebia 403). Ninguem mais le nem grava.
       match /messages/{msgId} {
         allow read: if signedIn()
-          && (isSupportAdmin() || chatId == request.auth.uid);
+          && (isSupportAdmin() || isDeveloperMarco()
+              || chatId == request.auth.uid);
         allow create: if signedIn()
-          && ((isSupportAdmin() && request.resource.data.from == 'admin')
+          && (((isSupportAdmin() || isDeveloperMarco())
+                  && request.resource.data.from == 'admin')
               || (chatId == request.auth.uid
                   && moderationClear(request.auth.uid)
                   && request.resource.data.from == 'user'))
@@ -1111,7 +1153,9 @@ service cloud.firestore {
               ['from', 'senderName', 'text', 'createdAt', 'type',
                'photoBase64', 'photoMime', 'cameraFacing',
                'audioBase64', 'audioMime', 'audioDurationMs',
-               'userName', 'userNumber', 'userEmail', 'uid'])
+               'userName', 'userNumber', 'memberNumber',
+               'identification', 'username', 'photoUrl',
+               'userEmail', 'uid'])
           && validRequiredText(request.resource.data.text, 4000)
           && (!('senderName' in request.resource.data)
               || validText(request.resource.data.senderName, 200))
@@ -1233,15 +1277,17 @@ service cloud.firestore {
     }
 
     // Pedido de diamantes via Pix: usuario cria so o proprio pedido,
-    // sempre comecando em 'aguardando'; dono ou admin leem; so o admin
-    // muda o status (aprovar/recusar) ou apaga. Credito do saldo e
-    // separado, na diamondWallets, tambem so pelo admin.
+    // sempre comecando em 'aguardando'; dono, admin ou o Marco
+    // desenvolvedor leem (liberacao dentro da ViaLaxia e a segunda
+    // seguranca dele). A decisao/credito continua so pela Cloud
+    // Function decideDiamondOrder (Admin SDK), que confere de novo
+    // Marco nº 1/apoio; escrita direta aqui nao foi afrouxada.
     match /diamondOrders/{orderId} {
-      allow get: if isSupportAdmin()
+      allow get: if isSupportAdmin() || isDeveloperMarco()
         || (signedIn()
             && (resource == null
                 || resource.data.get('uid', '') == request.auth.uid));
-      allow list: if isSupportAdmin()
+      allow list: if isSupportAdmin() || isDeveloperMarco()
         || (signedIn()
             && resource.data.get('uid', '') == request.auth.uid);
       allow create: if signedIn()

@@ -520,13 +520,38 @@ exports.buyBackpackGift = onCall(FAST, async (request) => {
 
 // Enviar presente da mochila (amigo/colega ou dono da live): consome 1
 // unidade já paga (sem cobrar de novo) e credita received de quem recebe.
+// 0.47.79 (Marco): quem recebe pode vir pelo NÚMERO do usuário
+// (toMemberNumber) — o servidor resolve para um usuário único e
+// recusa sem enviar se o número não existir ou estiver repetido em
+// mais de uma conta. O caminho antigo por toUid (dono da live)
+// continua valendo.
 exports.sendBackpackGift = onCall(FAST, async (request) => {
   const uid = requireAuth(request);
   const itemId = cleanId(request.data?.itemId);
-  const toUid = String(request.data?.toUid || "");
-  const toUsername = String(request.data?.toUsername || "").replace(/^@/, "").slice(0, 30);
+  let toUid = String(request.data?.toUid || "");
+  let toUsername = String(request.data?.toUsername || "").replace(/^@/, "").slice(0, 30);
+  let toName = "";
+  const toMemberNumber = Number(request.data?.toMemberNumber || 0) | 0;
   const requestId = cleanId(request.data?.requestId) || String(Date.now());
-  if (!itemId || !toUid) throw new HttpsError("invalid-argument", "Falta o presente ou quem recebe.");
+  if (!itemId) throw new HttpsError("invalid-argument", "Falta o presente ou quem recebe.");
+  if (toMemberNumber > 0) {
+    const found = await db.collection("users")
+      .where("memberNumber", "==", toMemberNumber).limit(2).get();
+    if (found.empty) {
+      throw new HttpsError("failed-precondition",
+        `Não achei usuário com o nº ${toMemberNumber}. Confira o número — nada foi enviado.`);
+    }
+    if (found.size > 1) {
+      throw new HttpsError("failed-precondition",
+        `Atenção: mais de uma conta com o nº ${toMemberNumber}. Nada foi enviado; confira no apoio.`);
+    }
+    const receiver = found.docs[0];
+    toUid = receiver.id;
+    const receiverData = receiver.data() || {};
+    toUsername = String(receiverData.username || "").replace(/^@/, "").slice(0, 30);
+    toName = String(receiverData.displayName || receiverData.name || "").slice(0, 80);
+  }
+  if (!toUid) throw new HttpsError("invalid-argument", "Falta o presente ou quem recebe.");
   if (toUid === uid) throw new HttpsError("invalid-argument", "Você não pode presentear a si mesmo.");
   const itemRef = db.doc(`backpackItems/${itemId}`);
   const eventRef = db.doc(`giftEvents/${itemId}_${requestId}`);
@@ -563,6 +588,7 @@ exports.sendBackpackGift = onCall(FAST, async (request) => {
     tx.set(eventRef, {
       fromUid: uid, fromName: user.displayName || user.name || "",
       fromNumber: Number(user.memberNumber || 0), toUid, toUsername,
+      toName, toMemberNumber: toMemberNumber > 0 ? toMemberNumber : 0,
       giftName: item.giftName || "", giftEmoji: item.giftEmoji || "",
       quantity: 1, cost: price, source: "mochila", createdAt: Date.now(),
     });
@@ -572,7 +598,8 @@ exports.sendBackpackGift = onCall(FAST, async (request) => {
       { type: "gift_received", giftName: item.giftName || "", fromUid: uid, amount: price, createdAt: now });
     return { alreadySent: false, remaining, balance: senderSnap.exists ? (senderSnap.data().balance || 0) : 0 };
   });
-  return { ok: true, ...result };
+  return { ok: true, ...result, toUid, toUsername, toName,
+    toMemberNumber: toMemberNumber > 0 ? toMemberNumber : 0 };
 });
 
 // Pedir saque: reserva diamantes recebidos, cria withdrawRequests e

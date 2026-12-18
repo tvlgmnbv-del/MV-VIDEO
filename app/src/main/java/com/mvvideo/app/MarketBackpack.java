@@ -89,6 +89,48 @@ final class MarketBackpack {
                                 + "Tente de novo.")));
     }
 
+    /**
+     * 0.47.79 (Marco): enviar da mochila pelo NÚMERO do usuário.
+     * Só o número vai daqui; o servidor (sendBackpackGift) resolve
+     * o número para um usuário único e recusa se não achar ou se
+     * houver mais de uma conta com esse número. Sem cobrar de
+     * novo: consome 1 unidade já paga da mochila.
+     */
+    static void sendFromBackpackByNumber(String itemId,
+                                         long toMemberNumber,
+                                         String giftLabel,
+                                         Callback callback) {
+        Map<String, Object> data = new HashMap<>();
+        data.put("itemId", itemId);
+        data.put("toMemberNumber", toMemberNumber);
+        data.put("requestId", UUID.randomUUID().toString());
+        functions().getHttpsCallable("sendBackpackGift").call(data)
+                .addOnSuccessListener(result -> {
+                    Map<String, Object> out = resultData(result);
+                    Object name = out.get("toName");
+                    Object username = out.get("toUsername");
+                    String who = "";
+                    if (name instanceof String
+                            && !((String) name).trim().isEmpty()) {
+                        who = ((String) name).trim();
+                    }
+                    if (username instanceof String
+                            && !((String) username).trim().isEmpty()) {
+                        who += (who.isEmpty() ? "" : " ")
+                                + "@" + ((String) username).trim();
+                    }
+                    if (who.isEmpty()) {
+                        who = "usuário nº " + toMemberNumber;
+                    }
+                    callback.onSuccess("🎉 " + giftLabel
+                            + " enviado da mochila para " + who
+                            + " (nº " + toMemberNumber + ")!");
+                })
+                .addOnFailureListener(e -> callback.onError(message(e,
+                        "Não consegui enviar da mochila agora. "
+                                + "Nada foi enviado. Tente de novo.")));
+    }
+
     /** Negociante: 10 diamantes = R$ 2,00 (R$ 0,20 por diamante; 500 = R$ 100,00). */
     static String withdrawValueText(int diamonds) {
         long cents = diamonds * 20L;
@@ -135,6 +177,11 @@ final class MarketBackpack {
      */
     private static String message(Exception e, String fallback) {
         String m = e == null ? "" : String.valueOf(e.getMessage());
+        if (m.contains("Não achei usuário")
+                || m.contains("mais de uma conta")
+                || m.contains("presentear a si mesmo")) {
+            return m;
+        }
         if (e instanceof FirebaseFunctionsException) {
             FirebaseFunctionsException.Code code =
                     ((FirebaseFunctionsException) e).getCode();

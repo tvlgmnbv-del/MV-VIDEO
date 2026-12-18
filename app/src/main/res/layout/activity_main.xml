@@ -48,7 +48,7 @@
             android:layout_marginBottom="86dp"
             android:background="@drawable/bg_player"
             android:gravity="center"
-            android:text="🎧\nPlayer"
+            android:text="🔐\nMarco Lopes"
             android:textColor="#FFFFFF"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -66,7 +66,7 @@
         android:paddingEnd="6dp">
 
         <TextView android:id="@+id/nav_home" android:maxLines="2" android:ellipsize="end" android:includeFontPadding="false" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:text="⌂\nInício" android:textColor="#FFFFFF" android:textSize="14sp" android:textStyle="bold" />
-        <TextView android:id="@+id/nav_game" android:maxLines="2" android:ellipsize="end" android:includeFontPadding="false" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:text="🎧\nPlayer" android:textColor="#FFFFFF" android:textSize="14sp" />
+        <TextView android:id="@+id/nav_game" android:maxLines="2" android:ellipsize="end" android:includeFontPadding="false" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:text="🔐\nMarco Lopes" android:textColor="#FFFFFF" android:textSize="14sp" />
         <TextView android:id="@+id/nav_post" android:layout_width="60dp" android:layout_height="60dp" android:background="@drawable/bg_publish_plus" android:gravity="center" android:text="+" android:textColor="#FFFFFF" android:textSize="40sp" android:textStyle="bold" />
         <TextView android:id="@+id/nav_messages" android:maxLines="2" android:ellipsize="end" android:includeFontPadding="false" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:text="💬\nMensagens" android:textColor="#FFFFFF" android:textSize="14sp" />
         <TextView android:id="@+id/nav_report" android:maxLines="2" android:ellipsize="end" android:includeFontPadding="false" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:gravity="center" android:text="△\nDenúncia" android:textColor="#FFD54F" android:textSize="11sp" android:textStyle="bold" />

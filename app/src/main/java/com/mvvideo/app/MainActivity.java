@@ -28,6 +28,7 @@ import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.media.MediaRecorder;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -586,7 +587,10 @@ public class MainActivity extends Activity {
     private boolean profileFeedMode = false;
     private boolean mainFeedQueue = true;
     private boolean feedCatalogLoaded = false;
-    // 0.47.78: tela de carregamento da abertura (bolinha + %).
+    // 0.47.79: tela de carregamento da abertura (bolinha + %),
+    // com contagem colorida de 1 até 250 e teto de 30 s.
+    private static final int ENTRY_LOADING_MAX_COUNT = 250;
+    private static final long ENTRY_LOADING_MAX_MS = 30_000L;
     private View entryLoadingOverlay;
     private ProgressBar entryLoadingRing;
     private TextView entryLoadingPercent;
@@ -834,6 +838,7 @@ public class MainActivity extends Activity {
         feedContainer = findViewById(R.id.feed_container);
         contentScroll = findViewById(R.id.content_scroll);
         content = findViewById(R.id.content);
+        applyDeveloperSharpness();
         topTabs = findViewById(R.id.top_tabs_scroll);
         installTopNameMarquee();
         categoryTabs = null; // sem fileira de categorias no topo
@@ -1357,11 +1362,12 @@ public class MainActivity extends Activity {
     private boolean feedCacheLoading;
 
 
-    // 0.47.78 (Marco): clicou no ícone, aparece a bolinha
-    // carregando até 100% antes da tela de vídeos. A porcentagem
-    // reflete etapas reais: catálogo, fila do feed, primeiro
-    // vídeo preparado e janela de 3 aquecendo. Teto de 10 s:
-    // rede falhou, entra mesmo assim com o que tiver. Só lê
+    // 0.47.79 (Marco): clicou no ícone, aparece a bolinha
+    // carregando com contagem colorida de 1 até 250 antes da
+    // tela de vídeos. A contagem reflete etapas reais:
+    // catálogo, fila do feed, primeiro vídeo preparado e
+    // janela de 3 aquecendo. Teto de 30 s: rede falhou, entra
+    // mesmo assim com o que tiver ao fim da contagem. Só lê
     // bandeiras já existentes, em ciclos curtos na tela
     // principal — nada pesado, sem ANR.
     private void showEntryLoading() {
@@ -1386,7 +1392,7 @@ public class MainActivity extends Activity {
             // Anel: usa o drawable circular do sistema via
             // ProgressBar indeterminado atrás do número; o
             // progresso real aparece no % e na barrinha.
-            entryLoadingRing.setMax(100);
+            entryLoadingRing.setMax(ENTRY_LOADING_MAX_COUNT);
             entryLoadingRing.setProgress(0);
             FrameLayout.LayoutParams ringParams =
                     new FrameLayout.LayoutParams(dp(150), dp(12));
@@ -1450,19 +1456,19 @@ public class MainActivity extends Activity {
         if (entryLoadingDone || entryLoadingOverlay == null) return;
         long waited = System.currentTimeMillis()
                 - entryLoadingStartedAt;
-        int target = 10;
+        int target = 25;
         String stage = "Carregando os vídeos…";
         if (feedCatalogLoaded || !remoteVideos.isEmpty()) {
-            target = 45;
+            target = 112;
             stage = "Catálogo carregado…";
         }
         if (!feedItems.isEmpty()) {
-            target = 70;
+            target = 175;
             stage = "Preparando o primeiro vídeo…";
         }
         if (currentExoRendered || currentYoutubeWebView != null
                 || currentVideoView != null) {
-            target = 88;
+            target = 220;
             stage = "Carregando os próximos vídeos…";
         }
         // Durante a bolinha, aquece a janela dos próximos
@@ -1473,22 +1479,31 @@ public class MainActivity extends Activity {
                 || cacheWarmRunning || !cacheWarmedUris.isEmpty()
                 || feedItems.size() < 4
                 || isSlowNetwork() || isWeakDeviceForPreload();
-        if (target >= 88 && windowWarm) target = 100;
-        if (waited >= 10000) target = 100;
-        // Contagem 1, 2, 3 ... até 100, sem pular número e
-        // sem voltar; 100 só no fim real ou no teto de 10 s.
-        // Ao chegar em 100, conclui e libera a tela de vídeos.
+        if (target >= 220 && windowWarm) {
+            target = ENTRY_LOADING_MAX_COUNT;
+        }
+        // Piso pelo relógio: mesmo se uma etapa atrasar, a
+        // contagem avança um número por vez e chega a 250 no
+        // teto de 30 s, sem pular direto para o fim.
+        int deadlineTarget = 1 + (int) Math.min(
+                ENTRY_LOADING_MAX_COUNT - 1,
+                waited * (ENTRY_LOADING_MAX_COUNT - 1)
+                        / ENTRY_LOADING_MAX_MS);
+        target = Math.max(target, deadlineTarget);
+        if (waited >= ENTRY_LOADING_MAX_MS) {
+            target = ENTRY_LOADING_MAX_COUNT;
+        }
+        // Contagem 1, 2, 3 ... até 250, sem pular número e
+        // sem voltar. Ao chegar em 250, conclui e libera a
+        // tela de vídeos.
         entryLoadingShown = Math.min(target,
                 Math.max(1, entryLoadingShown + 1));
-        if (target == 100 && waited >= 10000) {
-            entryLoadingShown = 100;
-        }
         if (entryLoadingRing != null) {
             entryLoadingRing.setProgress(entryLoadingShown);
         }
         // Animação pedida pelo Marco: cada número da contagem
         // com uma cor diferente (paleta viva, legível no fundo
-        // escuro), mudando a cada número de 1 até 100.
+        // escuro), mudando a cada número de 1 até 250.
         int[] countColors = {
                 0xFFFFD700, 0xFFFF5252, 0xFF40C4FF, 0xFF69F0AE,
                 0xFFFF40FF, 0xFFFFAB40, 0xFF7C4DFF, 0xFF00E5FF,
@@ -1497,7 +1512,9 @@ public class MainActivity extends Activity {
         int countColor = countColors[
                 (entryLoadingShown - 1) % countColors.length];
         if (entryLoadingPercent != null) {
-            entryLoadingPercent.setText(entryLoadingShown + "%");
+            entryLoadingPercent.setText(
+                    (entryLoadingShown * 100
+                            / ENTRY_LOADING_MAX_COUNT) + "%");
             entryLoadingPercent.setTextColor(countColor);
         }
         if (entryLoadingCount != null) {
@@ -1506,19 +1523,29 @@ public class MainActivity extends Activity {
             entryLoadingCount.setTextColor(countColor);
         }
         if (entryLoadingStage != null) {
-            entryLoadingStage.setText(entryLoadingShown >= 100
-                    ? "Pronto!" : stage);
+            entryLoadingStage.setText(
+                    entryLoadingShown >= ENTRY_LOADING_MAX_COUNT
+                            ? "Pronto!" : stage);
         }
-        if (entryLoadingShown >= 100) {
+        if (entryLoadingShown >= ENTRY_LOADING_MAX_COUNT) {
             finishEntryLoading();
             return;
         }
-        handler.postDelayed(this::tickEntryLoading, 40);
+        // Se a tela principal atrasar um ciclo, acelera só o
+        // ritmo dos próximos números (ainda um por vez) para
+        // não passar muito do teto de 30 s.
+        int remainingCount = ENTRY_LOADING_MAX_COUNT
+                - entryLoadingShown;
+        long remainingMs = ENTRY_LOADING_MAX_MS - waited;
+        long delayMs = remainingMs <= 0 ? 4L : Math.max(4L,
+                Math.min(40L, remainingMs
+                        / Math.max(1, remainingCount)));
+        handler.postDelayed(this::tickEntryLoading, delayMs);
     }
 
     private void finishEntryLoading() {
         entryLoadingDone = true;
-        // Contagem 1-100 só aquece a janela da frente. A fila
+        // Contagem 1-250 só aquece a janela da frente. A fila
         // longa de cache começa depois que a tela de vídeos é
         // liberada, em segundo plano, sem segurar a entrada.
         handler.postDelayed(this::warmNextVideosCache, 500L);
@@ -4396,7 +4423,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // Fila longa de cache (até 300 vídeos): só Wi-Fi/Ethernet
+    // Fila longa de cache (até 400 vídeos): só Wi-Fi/Ethernet
     // sem medição e com banda boa. Dados móveis, Wi-Fi medido
     // (hotspot) ou rede fraca não entram, para não gastar o
     // plano nem roubar rede do vídeo que está na tela.
@@ -5352,10 +5379,19 @@ public class MainActivity extends Activity {
         DefaultTrackSelector trackSelector =
                 new DefaultTrackSelector(this,
                 new AdaptiveTrackSelection.Factory());
+        // Nitidez do desenvolvedor: + pede imagem maior/melhor
+        // nos próximos players; - alivia. Rede lenta continua
+        // mandando no teto para não gastar dados nem travar.
+        int sharpness = developerSharpnessPercent();
+        int maxWidth = slow ? 854 : (sharpness > 0 ? 2560
+                : sharpness < 0 ? 1280 : 1920);
+        int maxHeight = slow ? 480 : (sharpness > 0 ? 1440
+                : sharpness < 0 ? 720 : 1080);
+        int maxBitrate = slow ? 900_000 : (sharpness > 0 ? 8_000_000
+                : sharpness < 0 ? 2_500_000 : 5_000_000);
         trackSelector.setParameters(trackSelector.buildUponParameters()
-                .setMaxVideoSize(slow ? 854 : 1920,
-                        slow ? 480 : 1080)
-                .setMaxVideoBitrate(slow ? 900_000 : 5_000_000)
+                .setMaxVideoSize(maxWidth, maxHeight)
+                .setMaxVideoBitrate(maxBitrate)
                 .setAllowVideoMixedMimeTypeAdaptiveness(true));
         // Motor por baixo (Marco): ExoPlayer/Media3 usando o
         // codec por hardware do chip de cada celular do Brasil
@@ -5386,10 +5422,16 @@ public class MainActivity extends Activity {
                     new DefaultMediaSourceFactory(this)
                             .setDataSourceFactory(cacheFactory));
         }
-        return builder
+        ExoPlayer player = builder
                 .setLoadControl(loadControl)
                 .setTrackSelector(trackSelector)
                 .build();
+        try {
+            player.setPlaybackSpeed(
+                    developerSpeedPercent() / 100f);
+        } catch (Throwable ignored) {
+        }
+        return player;
     }
 
     private void releaseCurrentExo() {
@@ -5459,10 +5501,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    // Cache da fileira (Marco, 0.47.78): durante a contagem
-    // 1-100, só a janela da frente (2 seguintes completos, um
-    // por vez). Depois que a tela de vídeos é liberada, uma
-    // fila de até 300 vídeos diretos da fileira do usuário,
+    // Cache da fileira (Marco, 0.47.79): durante a contagem
+    // 1-250, só a janela da frente (2 seguintes completos, um
+    // por vez) — não baixa a fila inteira durante a contagem.
+    // Depois que a tela de vídeos é liberada, uma fila de até
+    // 400 vídeos diretos da fileira do usuário,
     // sem repetir id/URL, baixa por inteiro em segundo plano,
     // um por vez, começando pelos mais próximos e avançando.
     // A fila longa só anda em Wi-Fi/Ethernet sem medição e
@@ -5473,13 +5516,14 @@ public class MainActivity extends Activity {
     // Limites reais: teto de segurança de 30 MB por vídeo
     // (arquivo maior guarda os primeiros 30 MB e o restante
     // segue da rede) e cache total de 512 MB com descarte do
-    // menos usado — 300 vídeos só ficam todos guardados se
-    // couberem nesses 512 MB; senão os mais antigos saem e a
+    // menos usado — 400 vídeos só ficam todos guardados se
+    // couberem nesses 512 MB (média de até ~1,28 MB por
+    // vídeo); senão os mais antigos saem e a
     // fila continua rolando à frente do usuário. YouTube
     // incorporado não pode ser baixado e HLS/DASH não baixa
     // por inteiro com CacheWriter, então não entram na fila.
-    private static final int CACHE_QUEUE_TARGET = 300;
-    private static final int CACHE_QUEUE_SCAN_AHEAD = 900;
+    private static final int CACHE_QUEUE_TARGET = 400;
+    private static final int CACHE_QUEUE_SCAN_AHEAD = 1200;
     private static final long CACHE_QUEUE_MAX_BYTES_PER_VIDEO =
             30L * 1024L * 1024L;
     private static final long CACHE_WARM_RETRY_MS =
@@ -5525,14 +5569,14 @@ public class MainActivity extends Activity {
         // Memória da sessão sob controle: o conjunto só evita
         // baixar de novo o que já foi aquecido nesta abertura.
         synchronized (cacheWarmedUris) {
-            while (cacheWarmedUris.size() > 900) {
+            while (cacheWarmedUris.size() > 1200) {
                 cacheWarmedUris.remove(
                         cacheWarmedUris.iterator().next());
             }
         }
 
         // 1) Janela da frente primeiro: os 2 seguintes, mesmo
-        // durante a contagem 1-100 e em rede móvel boa.
+        // durante a contagem 1-250 e em rede móvel boa.
         if (!isSlowNetwork()) {
             for (int offset = 2; offset <= 3; offset++) {
                 int index = feedIndex + offset;
@@ -5549,7 +5593,7 @@ public class MainActivity extends Activity {
             }
         }
 
-        // 2) Fila longa de até 300: só depois da contagem, só
+        // 2) Fila longa de até 400: só depois da contagem, só
         // na tela principal e só em Wi-Fi/rede boa sem medição.
         if (!entryLoadingDone || !"home".equals(section)
                 || profileFeedMode || showingSearchResults
@@ -5580,8 +5624,8 @@ public class MainActivity extends Activity {
         }
 
         // Fileira ainda curta: traz uma página por vez (com
-        // freio), sem montar 300 itens de uma vez na thread
-        // principal. Para de expandir se já há 900 itens à
+        // freio), sem montar 400 itens de uma vez na thread
+        // principal. Para de expandir se já há 1200 itens à
         // frente para procurar ou se o catálogo esgotou neste
         // tamanho de fila; volta quando o usuário avançar.
         if (eligibleAhead < CACHE_QUEUE_TARGET
@@ -6043,6 +6087,11 @@ public class MainActivity extends Activity {
             videoView.setOnPreparedListener(mp -> {
                 // 0.47.18: sem loop — terminou, avança sozinho.
                 mp.setLooping(false);
+                try {
+                    mp.setPlaybackParams(new PlaybackParams()
+                            .setSpeed(developerSpeedPercent() / 100f));
+                } catch (Throwable ignored) {
+                }
                 // Tela cheia de verdade: amplia e corta no centro
                 // (center-crop) até encostar na barrinha inferior,
                 // sem faixa preta enorme em cima/embaixo.
@@ -6205,8 +6254,12 @@ public class MainActivity extends Activity {
         // direita igual à foto — bolinha com foto e Seguir,
         // coração, balão de comentários, setinha de encaminhar,
         // setinha de baixar/salvar e, no lugar do disco preto,
-        // o suporte ao cliente. O quadradinho vermelho de Acesso
-        // Privado saiu daqui; a entrada fica no menu do perfil.
+        // o suporte ao cliente.
+        // 0.47.79 (Marco): o quadradinho vermelho de Acesso
+        // Privado volta para a tela inicial, em cima da bolinha
+        // do perfil, onde estava. A entrada no menu do perfil
+        // continua também.
+        actions.addView(privateAccessSquare());
         actions.addView(ownerAvatar(video));
         if (!video.own) {
             boolean realOwner = video.remote && video.ownerId != null
@@ -6570,6 +6623,28 @@ public class MainActivity extends Activity {
         if (bitmap == null) return false;
         photo.setImageBitmap(bitmap);
         return true;
+    }
+
+    // Quadradinho vermelho do Acesso Privado na tela inicial,
+    // em cima da bolinha do perfil (0.47.79, Marco). Só uma
+    // View leve: sem rede, sem listener, sem risco de ANR.
+    private TextView privateAccessSquare() {
+        TextView square = text("🔴\nAcesso\nPrivado", "#FFFFFF", 11, true);
+        square.setGravity(Gravity.CENTER);
+        square.setLineSpacing(0, 0.95f);
+        square.setContentDescription("Acesso Privado");
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(10));
+        bg.setColor(Color.parseColor("#C62828"));
+        bg.setStroke(dp(2), Color.WHITE);
+        square.setBackground(bg);
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(dp(58), dp(58));
+        params.bottomMargin = dp(8);
+        square.setLayoutParams(params);
+        square.setOnClickListener(v -> show("access_board"));
+        return square;
     }
 
     private FrameLayout ownerAvatar(VideoStore.VideoItem video) {
@@ -7435,9 +7510,15 @@ public class MainActivity extends Activity {
         if (senderName == null || senderName.trim().isEmpty()) senderName = "Usuário do Via Láxia";
         long userNumber = prefs.getLong("profile_member_number", 0L);
         String identification = prefs.getString("profile_identification", "");
+        String username = prefs.getString("profile_username", "")
+                .replace("@", "").trim();
+        String photoUrl = prefs.getString("profile_photo", "");
+        if (!photoUrl.startsWith("https://")) photoUrl = "";
         Map<String, Object> chat = new HashMap<>();
         chat.put("uid", uid);
         chat.put("userName", senderName);
+        chat.put("username", username);
+        chat.put("photoUrl", photoUrl);
         chat.put("userNumber", userNumber);
         chat.put("memberNumber", userNumber);
         chat.put("identification", identification);
@@ -7452,6 +7533,8 @@ public class MainActivity extends Activity {
         msg.put("userNumber", userNumber);
         msg.put("memberNumber", userNumber);
         msg.put("identification", identification);
+        msg.put("username", username);
+        msg.put("photoUrl", photoUrl);
         msg.put("userEmail", prefs.getString("profile_email", ""));
         msg.put("uid", uid);
         msg.put("text", message);
@@ -7700,6 +7783,11 @@ public class MainActivity extends Activity {
         msg.put("memberNumber", userNumber);
         msg.put("identification",
                 prefs.getString("profile_identification", ""));
+        msg.put("username", prefs.getString("profile_username", "")
+                .replace("@", "").trim());
+        String photoUrl = prefs.getString("profile_photo", "");
+        msg.put("photoUrl",
+                photoUrl.startsWith("https://") ? photoUrl : "");
         msg.put("userEmail", prefs.getString("profile_email", ""));
         msg.put("uid", uid);
         msg.put("createdAt", FieldValue.serverTimestamp());
@@ -7721,6 +7809,11 @@ public class MainActivity extends Activity {
         chat.put("memberNumber", userNumber);
         chat.put("identification",
                 prefs.getString("profile_identification", ""));
+        chat.put("username", prefs.getString("profile_username", "")
+                .replace("@", "").trim());
+        String photoUrl = prefs.getString("profile_photo", "");
+        chat.put("photoUrl",
+                photoUrl.startsWith("https://") ? photoUrl : "");
         chat.put("userEmail", prefs.getString("profile_email", ""));
         chat.put("lastMessage", label);
         chat.put("status", "open");
@@ -13730,6 +13823,229 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // 0.47.79 (Marco): enviar presente da Mochila pede o número
+    // do usuário que vai receber. Confere nome/@ desse número e
+    // só envia depois da confirmação — sem cobrar de novo (o
+    // presente já está pago). Número que não existe ou repetido
+    // em mais de uma conta: avisa e não envia. Tudo assíncrono
+    // (consulta limitada a 2), sem travar a tela.
+    private void askBackpackRecipientNumber(final String myUid,
+                                            final String itemId,
+                                            final String label,
+                                            final Button sendItem) {
+        final EditText numberInput = new EditText(this);
+        numberInput.setHint("Número do usuário (ex.: 4)");
+        numberInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        numberInput.setSingleLine(true);
+        int pad = dp(20);
+        numberInput.setPadding(pad, dp(12), pad, dp(12));
+        new AlertDialog.Builder(this)
+                .setTitle("🎒 Enviar presente da mochila")
+                .setMessage("Qual é o número do usuário que vai "
+                        + "receber " + label + "?\n\nO presente já "
+                        + "está pago: enviar não cobra de novo.")
+                .setView(numberInput)
+                .setPositiveButton("Conferir", (dialog, which) -> {
+                    long number;
+                    try {
+                        number = Long.parseLong(numberInput.getText()
+                                .toString().trim());
+                    } catch (Exception e) {
+                        Toast.makeText(this, "Digite só o número do "
+                                + "usuário que vai receber.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (number <= 0) {
+                        Toast.makeText(this, "Digite um número maior "
+                                + "que zero.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    sendItem.setEnabled(false);
+                    com.google.firebase.firestore.FirebaseFirestore
+                            .getInstance().collection("users")
+                            .whereEqualTo("memberNumber", number)
+                            .limit(2).get()
+                            .addOnSuccessListener(snapshot -> {
+                                if (isFinishing() || isDestroyed()) {
+                                    return;
+                                }
+                                if (snapshot == null
+                                        || snapshot.isEmpty()) {
+                                    sendItem.setEnabled(true);
+                                    Toast.makeText(this,
+                                            "Não achei usuário com o nº "
+                                                    + number + ". Confira "
+                                                    + "o número — nada "
+                                                    + "foi enviado.",
+                                            Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                if (snapshot.size() > 1) {
+                                    sendItem.setEnabled(true);
+                                    Toast.makeText(this,
+                                            "Atenção: mais de uma conta "
+                                                    + "com o nº " + number
+                                                    + ". Nada foi enviado; "
+                                                    + "confira no apoio.",
+                                            Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                com.google.firebase.firestore
+                                        .DocumentSnapshot doc = snapshot
+                                        .getDocuments().get(0);
+                                if (doc.getId().equals(myUid)) {
+                                    sendItem.setEnabled(true);
+                                    Toast.makeText(this,
+                                            "Esse número é o seu. "
+                                                    + "Você não pode "
+                                                    + "presentear a si "
+                                                    + "mesmo.",
+                                            Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                String name = doc.getString("displayName");
+                                String username =
+                                        doc.getString("username");
+                                confirmBackpackSendByNumber(myUid, itemId,
+                                        label, sendItem, number,
+                                        name == null ? "" : name.trim(),
+                                        username == null ? ""
+                                                : username.trim());
+                            })
+                            .addOnFailureListener(e -> {
+                                sendItem.setEnabled(true);
+                                Toast.makeText(this, "Não consegui "
+                                        + "conferir o número agora. "
+                                        + "Nada foi enviado; tente de "
+                                        + "novo.", Toast.LENGTH_LONG)
+                                        .show();
+                            });
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void confirmBackpackSendByNumber(final String myUid,
+                                             final String itemId,
+                                             final String label,
+                                             final Button sendItem,
+                                             final long number,
+                                             String name,
+                                             String username) {
+        String who = (name.isEmpty() ? "(sem nome)" : name)
+                + (username.isEmpty() ? "" : "  @" + username)
+                + "\nUsuário nº " + number;
+        new AlertDialog.Builder(this)
+                .setTitle("Confirmar envio")
+                .setMessage("Enviar " + label + " para:\n\n" + who
+                        + "\n\nSem cobrar de novo: o presente já "
+                        + "está pago e sai da sua mochila.")
+                .setPositiveButton("Enviar agora", (dialog, which) ->
+                        MarketBackpack.sendFromBackpackByNumber(itemId,
+                                number, label,
+                                new MarketBackpack.Callback() {
+                            @Override public void onSuccess(
+                                    String message) {
+                                Toast.makeText(MainActivity.this,
+                                        message, Toast.LENGTH_LONG)
+                                        .show();
+                                showGiftShop(myUid, "mochila");
+                            }
+                            @Override public void onError(
+                                    String message) {
+                                sendItem.setEnabled(true);
+                                Toast.makeText(MainActivity.this,
+                                        message, Toast.LENGTH_LONG)
+                                        .show();
+                            }
+                        }))
+                .setNegativeButton("Cancelar",
+                        (dialog, which) -> sendItem.setEnabled(true))
+                .setOnCancelListener(
+                        dialog -> sendItem.setEnabled(true))
+                .show();
+    }
+
+    // 0.47.79 (Marco): "Loja de diamantes" em cima da Loja de
+    // presentes — todos os valores da grade PixDiamonds
+    // (2, 10, 20, 30, 40, 50, 100, 150, 200 e 500; 10 = R$ 5,00).
+    // Tocou no valor e confirmou: startPixPayment abre a tela
+    // do Pix na hora (QR Code e copia e cola), igual ao caminho
+    // de "Recarregar diamantes". Só monta botões leves, sem
+    // rede nem ouvinte novo — sem ANR.
+    private void addDiamondShopOnTop(LinearLayout panel,
+                                     final String myUid) {
+        TextView shopTitle = text("💎 Loja de diamantes",
+                "#FFD54F", 20, true);
+        shopTitle.setPadding(0, dp(10), 0, dp(2));
+        panel.addView(shopTitle);
+        panel.addView(text("Escolha o valor e confirme: "
+                + "o Pix aparece na hora para pagar.",
+                "#CCCCCC", 14, false));
+        final java.util.List<Button> packButtons = new ArrayList<>();
+        final Button confirm = new Button(this);
+        confirm.setAllCaps(false);
+        confirm.setTextColor(Color.WHITE);
+        confirm.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        confirm.setTextSize(16);
+        confirm.setBackgroundResource(R.drawable.bg_button_pine);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        cp.setMargins(0, dp(6), 0, dp(12));
+        confirm.setLayoutParams(cp);
+        confirm.setText("Confirmar compra — 💎 " + pixSelectedDiamonds
+                + " = R$ " + PixDiamonds.amountReais(pixSelectedDiamonds));
+        LinearLayout row = null;
+        for (int i = 0; i < PixDiamonds.PACK_DIAMONDS.length; i++) {
+            if (i % 5 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                panel.addView(row);
+            }
+            final int diamonds = PixDiamonds.PACK_DIAMONDS[i];
+            Button pack = new Button(this);
+            pack.setAllCaps(false);
+            pack.setText("💎 " + diamonds + "\nR$ "
+                    + PixDiamonds.amountReais(diamonds));
+            pack.setTextSize(14);
+            pack.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                    0, dp(60), 1);
+            pp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            pack.setLayoutParams(pp);
+            if (diamonds == pixSelectedDiamonds) {
+                pack.setBackgroundResource(R.drawable.bg_button_red);
+                pack.setTextColor(Color.WHITE);
+            } else {
+                pack.setBackgroundResource(R.drawable.bg_button_aqua);
+                pack.setTextColor(Color.rgb(6, 35, 31));
+            }
+            pack.setOnClickListener(v -> {
+                pixSelectedDiamonds = diamonds;
+                for (Button b : packButtons) {
+                    b.setBackgroundResource(R.drawable.bg_button_aqua);
+                    b.setTextColor(Color.rgb(6, 35, 31));
+                }
+                pack.setBackgroundResource(R.drawable.bg_button_red);
+                pack.setTextColor(Color.WHITE);
+                confirm.setText("Confirmar compra — 💎 " + diamonds
+                        + " = R$ " + PixDiamonds.amountReais(diamonds));
+            });
+            packButtons.add(pack);
+            row.addView(pack);
+        }
+        confirm.setOnClickListener(v -> {
+            // Confirmou, apareceu o Pix: mesma tela de pagamento
+            // de sempre, aberta na hora por startPixPayment.
+            if (pixPaymentInFlight) return;
+            confirm.setEnabled(false);
+            startPixPayment(myUid);
+        });
+        panel.addView(confirm);
+    }
+
     private void showGiftShop(final String myUid, final String tab) {
         content.removeAllViews();
         contentScroll.scrollTo(0, 0);
@@ -13752,6 +14068,12 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         header.addView(title);
         panel.addView(header);
+
+        // 0.47.79 (Marco): comprar diamantes em cima da Loja,
+        // escrito "Loja de diamantes", com diamantes de todos
+        // os valores; confirmou, apareceu o Pix (mesmo fluxo
+        // PixDiamonds de sempre, sem tela intermediária).
+        addDiamondShopOnTop(panel, myUid);
 
         SharedPreferences prefs = VideoStore.prefs(this);
         final EditText target = new EditText(this);
@@ -13786,8 +14108,9 @@ public class MainActivity extends Activity {
 
         if ("mochila".equals(tab)) {
             // 0.47.77: mochila de verdade — presentes comprados no
-            // mercado (backpackItems), enviáveis para amigo/colega
-            // pelo @ acima ou na live, sem cobrar de novo.
+            // mercado (backpackItems), sem cobrar de novo ao enviar.
+            // 0.47.79 (Marco): clicar em Enviar pede o NÚMERO do
+            // usuário que vai receber e confirma nome/@ antes.
             final LinearLayout bagBox = new LinearLayout(this);
             bagBox.setOrientation(LinearLayout.VERTICAL);
             bagBox.addView(text("Carregando sua mochila…",
@@ -13826,83 +14149,9 @@ public class MainActivity extends Activity {
                             sendItem.setTextColor(Color.WHITE);
                             sendItem.setBackgroundResource(
                                     R.drawable.bg_button_red);
-                            sendItem.setOnClickListener(v -> {
-                                String who = clean(target, "")
-                                        .replaceFirst("^@", "").trim();
-                                if (who.isEmpty()) {
-                                    Toast.makeText(this,
-                                            "Escreva o @ de quem vai "
-                                                    + "receber o presente.",
-                                            Toast.LENGTH_LONG).show();
-                                    return;
-                                }
-                                sendItem.setEnabled(false);
-                                PublicProfileSearch.findByUsername(who,
-                                        new PublicProfileSearch.Callback() {
-                                    @Override public void onResult(
-                                            List<PublicProfileSearch
-                                                    .PublicProfile> profiles) {
-                                        String wanted = ProfileStore
-                                                .normalizeUsername(who);
-                                        PublicProfileSearch.PublicProfile
-                                                found = null;
-                                        for (PublicProfileSearch
-                                                .PublicProfile profile
-                                                : profiles) {
-                                            if (wanted.equals(
-                                                    profile.username)) {
-                                                found = profile;
-                                                break;
-                                            }
-                                        }
-                                        if (found == null
-                                                || found.uid == null
-                                                || found.uid.equals(myUid)) {
-                                            sendItem.setEnabled(true);
-                                            Toast.makeText(
-                                                    MainActivity.this,
-                                                    "Confira o @ de quem "
-                                                            + "recebe (não "
-                                                            + "pode ser você).",
-                                                    Toast.LENGTH_LONG)
-                                                    .show();
-                                            return;
-                                        }
-                                        MarketBackpack.sendFromBackpack(
-                                                itemId, found.uid, wanted,
-                                                label,
-                                                new MarketBackpack
-                                                        .Callback() {
-                                            @Override public void onSuccess(
-                                                    String message) {
-                                                Toast.makeText(
-                                                        MainActivity.this,
-                                                        message,
-                                                        Toast.LENGTH_LONG)
-                                                        .show();
-                                                showGiftShop(myUid,
-                                                        "mochila");
-                                            }
-                                            @Override public void onError(
-                                                    String message) {
-                                                sendItem.setEnabled(true);
-                                                Toast.makeText(
-                                                        MainActivity.this,
-                                                        message,
-                                                        Toast.LENGTH_LONG)
-                                                        .show();
-                                            }
-                                        });
-                                    }
-                                    @Override public void onError(
-                                            String message) {
-                                        sendItem.setEnabled(true);
-                                        Toast.makeText(MainActivity.this,
-                                                message, Toast.LENGTH_LONG)
-                                                .show();
-                                    }
-                                });
-                            });
+                            sendItem.setOnClickListener(v ->
+                                    askBackpackRecipientNumber(myUid,
+                                            itemId, label, sendItem));
                             rowItem.addView(sendItem);
                             bagBox.addView(rowItem);
                         }
@@ -14261,7 +14510,7 @@ public class MainActivity extends Activity {
         // fotos do Marco), pacotes na escala dele 10 = 5 reais.
         LinearLayout card = lightCard();
         card.setBackgroundColor(Color.WHITE);
-        card.addView(text("Recarregar diamantes", "#111111", 24, true));
+        card.addView(text("💎 Loja de diamantes", "#111111", 24, true));
         final TextView rechargeBalance = text("Saldo: 💎 …",
                 "#333333", 17, false);
         card.addView(rechargeBalance);
@@ -16646,243 +16895,1835 @@ public class MainActivity extends Activity {
     }
 
 
-    // Player: só músicas que já estão no próprio aparelho. Sem busca na
-    // internet, sem procurar música, sem baixar nada. A permissão de
-    // áudio só é pedida quando a pessoa abre o Player.
+    // Acesso de Marco Lopes: área de trabalho só do desenvolvedor.
+    // O antigo Player/MV Música foi removido por completo daqui.
     private void showLocalPlayer() {
-        TextView mvTitle = text("MV Música", "#FFFFFF", 34, true);
-        android.text.SpannableString mvSpan =
-                new android.text.SpannableString("MV Música");
-        mvSpan.setSpan(new android.text.style.ForegroundColorSpan(
-                        Color.parseColor("#00BFFF")), 0, 2, 0);
-        mvTitle.setText(mvSpan);
-        mvTitle.setGravity(Gravity.CENTER);
-        mvTitle.setPadding(0, dp(8), 0, dp(4));
-        content.addView(mvTitle);
-        playerDisc = new PlayerDiscView(this);
-        int discSize = (int) Math.max(230,
-                Math.min(380, screenWidthDp() - 48));
-        LinearLayout.LayoutParams discParams =
-                new LinearLayout.LayoutParams(dp(discSize), dp(discSize));
-        discParams.gravity = Gravity.CENTER_HORIZONTAL;
-        playerDisc.setLayoutParams(discParams);
-        content.addView(playerDisc);
-        boolean playingNow = localPlayer != null && !localPlayerPaused;
-        playerDisc.setSpinning(playingNow);
-        // Abaixo do disco: música e artista que estão tocando agora
-        // (sem "Música Top" nem "Marco Lopes Desenvolvedor" aqui).
-        String songNow = localPlayingTitle == null || localPlayingTitle.isEmpty()
-                ? "Escolha uma música abaixo" : localPlayingTitle;
-        TextView songView = text("🎵 " + songNow, "#FFFFFF", 24, true);
-        songView.setPadding(dp(6), dp(10), 0, 0);
-        content.addView(songView);
-        if (localPlayingArtist != null && !localPlayingArtist.isEmpty()) {
-            TextView artistView = text(localPlayingArtist, "#E8E8E8", 18, false);
-            artistView.setPadding(dp(42), dp(2), 0, 0);
-            content.addView(artistView);
+        stopLocalPlayer();
+        TextView title = text("Acesso de Marco Lopes", "#FFFFFF", 30, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(12), 0, dp(4));
+        content.addView(title);
+        TextView sub = text("Área de trabalho do desenvolvedor", "#B9F6CA", 18, false);
+        sub.setGravity(Gravity.CENTER);
+        content.addView(sub);
+        TextView status = text("Conferindo acesso…", "#E8E8E8", 17, false);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(dp(16), dp(24), dp(16), dp(12));
+        content.addView(status);
+        String uid = AccountSync.currentUid();
+        if (uid == null || uid.isEmpty()) {
+            status.setText("🔒 Acesso restrito. Entre com a conta do Marco Lopes.");
+            return;
         }
-        // Barra de progresso com tempos.
-        LinearLayout progressRow = new LinearLayout(this);
-        progressRow.setOrientation(LinearLayout.HORIZONTAL);
-        progressRow.setGravity(Gravity.CENTER_VERTICAL);
-        playerTimeCurrent = text("0:00", "#CFCFD8", 14, false);
-        playerTimeTotal = text("0:00", "#CFCFD8", 14, false);
-        playerSeekBar = new SeekBar(this);
-        playerSeekBar.setMax(1000);
-        playerSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                if (fromUser && localPlayer != null) {
-                    try {
-                        int duration = localPlayer.getDuration();
-                        if (duration > 0) localPlayer.seekTo(duration * progress / 1000);
-                    } catch (Exception ignored) {}
-                }
+        // Conferência no servidor, assíncrona (sem ANR): só o usuário
+        // nº 1 com identificação Marco01, ou admin do apoio, entra.
+        com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                .collection("users").document(uid).get()
+                .addOnSuccessListener(doc -> {
+                    if (!"player".equals(section)) return;
+                    Long number = doc == null ? null : doc.getLong("memberNumber");
+                    String identification = doc == null ? null
+                            : doc.getString("identification");
+                    boolean marco = number != null && number == 1L
+                            && identification != null
+                            && identification.equalsIgnoreCase("Marco01");
+                    if (marco) {
+                        showDeveloperPassword(status);
+                    } else {
+                        com.google.firebase.firestore.FirebaseFirestore
+                                .getInstance().collection("supportAdmins")
+                                .document(uid).get()
+                                .addOnSuccessListener(admin -> {
+                                    if (!"player".equals(section)) return;
+                                    if (admin != null && admin.exists()) {
+                                        showDeveloperPassword(status);
+                                    } else {
+                                        status.setText("🔒 Acesso restrito ao desenvolvedor Marco Lopes.");
+                                    }
+                                })
+                                .addOnFailureListener(e -> {
+                                    if ("player".equals(section)) {
+                                        status.setText("🔒 Acesso restrito ao desenvolvedor Marco Lopes.");
+                                    }
+                                });
+                    }
+                })
+                .addOnFailureListener(e -> {
+                    if ("player".equals(section)) {
+                        status.setText("Não foi possível conferir o acesso agora. Tente de novo.");
+                    }
+                });
+    }
+
+
+    // Segunda trava da área: depois de conferir a conta
+    // (Marco nº 1 ou admin do apoio), pede a senha de acesso
+    // a cada abertura. A senha nunca aparece escrita na tela;
+    // aqui fica só o resumo dela para conferência.
+    private static final String DEVELOPER_PASSWORD_SHA256 =
+            "948f5ae7a41fb7da7fbbad43e98817dad8ffd41d238144de12624e70f44add98";
+
+    private boolean developerPasswordMatches(String typed) {
+        try {
+            byte[] digest = java.security.MessageDigest
+                    .getInstance("SHA-256").digest(typed.getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest) {
+                hex.append(String.format(Locale.US, "%02x", b));
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-        });
-        progressRow.addView(playerTimeCurrent);
-        progressRow.addView(playerSeekBar, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        progressRow.addView(playerTimeTotal);
-        content.addView(progressRow);
-        // Primeira barrinha: três botões redondos de gelatina lado a
-        // lado (anterior e próximo azul-algas, pausa azul brilhante no
-        // meio, maior). Tamanho fixo: o botão comum é de largura total
-        // e empurrava os outros para fora da tela.
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.HORIZONTAL);
-        controls.setGravity(Gravity.CENTER);
-        float jellyScale = Math.min(1f, (screenWidthDp() - 32) / 308f);
-        int sideSize = Math.max(56, Math.round(76 * jellyScale));
-        int pauseSize = Math.max(70, Math.round(96 * jellyScale));
-        Button prev = jellyButton("⏮", sideSize, "#7DEFF2", "#00A8B5", "#005F73");
-        prev.setContentDescription("Música anterior");
-        prev.setOnClickListener(v -> playLocalRelative(-1));
-        Button toggle = jellyButton(
-                localPlayerPaused || localPlayer == null ? "▶" : "⏸",
-                pauseSize, "#9BE7FF", "#0091FF", "#003EAD");
-        toggle.setContentDescription(localPlayerPaused || localPlayer == null
-                ? "Continuar a música" : "Pausar a música");
-        toggle.setOnClickListener(v -> {
-            if (localPlayer == null) {
-                if (!localSongUris.isEmpty()) playLocalRelative(1);
+            return java.security.MessageDigest.isEqual(
+                    hex.toString().getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8),
+                    DEVELOPER_PASSWORD_SHA256.getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void showDeveloperPassword(TextView status) {
+        if (!"player".equals(section)) return;
+        status.setText("Conta conferida. Digite a senha de acesso.");
+        LinearLayout passwordCard = card();
+        passwordCard.addView(text("🔐 Senha de acesso",
+                "#FFFFFF", 22, true));
+        passwordCard.addView(text("Digite a senha de 4 caracteres "
+                + "da área do desenvolvedor.", "#E8E8E8", 16, false));
+        EditText password = input("Senha de acesso", "");
+        password.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(4)});
+        password.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        passwordCard.addView(password);
+        TextView feedback = text("", "#FFCDD2", 16, false);
+        feedback.setPadding(0, dp(10), 0, 0);
+        passwordCard.addView(feedback);
+        Button enter = button("Entrar", true);
+        passwordCard.addView(enter);
+        content.addView(passwordCard);
+
+        final int[] attempts = {0};
+        Runnable tryEnter = () -> {
+            if (!"player".equals(section)) return;
+            String typed = password.getText().toString();
+            password.setText("");
+            if (developerPasswordMatches(typed)) {
+                if (passwordCard.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) passwordCard.getParent())
+                            .removeView(passwordCard);
+                }
+                showDeveloperWorkspace(status);
                 return;
             }
-            try {
-                if (localPlayerPaused) localPlayer.start();
-                else localPlayer.pause();
-                localPlayerPaused = !localPlayerPaused;
-            } catch (Exception ignored) {}
-            show("player");
+            attempts[0]++;
+            if (attempts[0] >= 5) {
+                password.setEnabled(false);
+                enter.setEnabled(false);
+                feedback.setText("Senha incorreta várias vezes. "
+                        + "Saia desta tela e abra de novo para tentar.");
+                status.setText("🔒 Acesso não liberado.");
+            } else {
+                feedback.setText("Senha incorreta. Tente de novo.");
+                password.requestFocus();
+            }
+        };
+        enter.setOnClickListener(v -> tryEnter.run());
+        password.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                tryEnter.run();
+                return true;
+            }
+            return false;
         });
-        Button next = jellyButton("⏭", sideSize, "#7DEFF2", "#00A8B5", "#005F73");
-        next.setContentDescription("Próxima música");
-        next.setOnClickListener(v -> playLocalRelative(1));
-        controls.addView(prev);
-        controls.addView(toggle);
-        controls.addView(next);
-        content.addView(controls);
-        // Segunda barrinha: volume menos (azul misturado com verde
-        // algas), volume médio no meio e volume mais (verde algas),
-        // os três redondos de gelatina lado a lado.
-        LinearLayout volumeRow = new LinearLayout(this);
-        volumeRow.setOrientation(LinearLayout.HORIZONTAL);
-        volumeRow.setGravity(Gravity.CENTER);
-        Button volDown = jellyButton("−", 64, "#8FF5D2", "#00B894", "#00594F");
-        volDown.setContentDescription("Diminuir o volume");
-        volDown.setOnClickListener(v -> adjustPlayerVolume(false));
-        Button volMid = jellyButton("🔊\nmédio", 72, "#A7F3D0", "#10B981", "#065F46");
-        volMid.setTextSize(15);
-        volMid.setContentDescription("Volume médio");
-        volMid.setOnClickListener(v -> setPlayerVolumeMedium());
-        Button volUp = jellyButton("+", 64, "#B6FF9E", "#22C55E", "#14532D");
-        volUp.setContentDescription("Aumentar o volume");
-        volUp.setOnClickListener(v -> adjustPlayerVolume(true));
-        volumeRow.addView(volDown);
-        volumeRow.addView(volMid);
-        volumeRow.addView(volUp);
-        content.addView(volumeRow);
-        // Batidas da música abaixo do volume, subindo e descendo.
-        playerEqualizer = new EqualizerBarsView(this);
-        LinearLayout.LayoutParams eqParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
-        eqParams.topMargin = dp(12);
-        playerEqualizer.setLayoutParams(eqParams);
-        content.addView(playerEqualizer);
-        playerEqualizer.setPlaying(playingNow);
-        tickPlayerProgress();
-        String permission = Build.VERSION.SDK_INT >= 33
-                ? Manifest.permission.READ_MEDIA_AUDIO
-                : Manifest.permission.READ_EXTERNAL_STORAGE;
-        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
-            addText("Para listar as músicas do aparelho, o Via Láxia precisa da "
-                    + "permissão de áudio. Ela só é usada aqui no Player.",
-                    "#CFCFD8", 16);
-            Button allow = button("Permitir ver músicas do aparelho", true);
-            allow.setOnClickListener(v ->
-                    requestPermissions(new String[]{permission}, REQ_AUDIO));
-            content.addView(allow);
+        password.requestFocus();
+    }
+
+    // Comandos do desenvolvedor (Marco): velocidade e nitidez
+    // ficam salvas no aparelho e valem para os vídeos do app.
+    private int developerSpeedPercent() {
+        int value = VideoStore.prefs(this).getInt(
+                "developer_video_speed_percent", 100);
+        return Math.max(50, Math.min(200, value));
+    }
+
+    private int developerSharpnessPercent() {
+        int value = VideoStore.prefs(this).getInt(
+                "developer_sharpness_percent", 0);
+        return Math.max(-50, Math.min(50, value));
+    }
+
+    private void applyDeveloperPlaybackSpeed() {
+        float speed = developerSpeedPercent() / 100f;
+        try {
+            if (currentExoPlayer != null) {
+                currentExoPlayer.setPlaybackSpeed(speed);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (preloadExoPlayer != null) {
+                preloadExoPlayer.setPlaybackSpeed(speed);
+            }
+        } catch (Throwable ignored) {
+        }
+        // VideoView de reserva pega a velocidade ao preparar o
+        // próximo vídeo; ExoPlayer (caminho normal) muda na hora.
+    }
+
+    private void applyDeveloperSharpness() {
+        int sharpness = developerSharpnessPercent();
+        try {
+            if (sharpness == 0) {
+                if (feedContainer != null) {
+                    feedContainer.setLayerType(
+                            View.LAYER_TYPE_NONE, null);
+                }
+                if (contentScroll != null) {
+                    contentScroll.setLayerType(
+                            View.LAYER_TYPE_NONE, null);
+                }
+                return;
+            }
+            // Nitidez segura: contraste/cor por matriz, sem
+            // filtro pesado por quadro e sem mexer no arquivo.
+            // A resolução preferida dos próximos players também
+            // sobe/desce em buildDirectExoPlayer().
+            float contrast = 1f + sharpness / 250f;
+            float translate = (-0.5f * contrast + 0.5f) * 255f;
+            android.graphics.ColorMatrix matrix =
+                    new android.graphics.ColorMatrix();
+            matrix.setSaturation(1f + sharpness / 200f);
+            android.graphics.ColorMatrix contrastMatrix =
+                    new android.graphics.ColorMatrix(new float[]{
+                            contrast, 0, 0, 0, translate,
+                            0, contrast, 0, 0, translate,
+                            0, 0, contrast, 0, translate,
+                            0, 0, 0, 1, 0});
+            matrix.postConcat(contrastMatrix);
+            android.graphics.Paint paint =
+                    new android.graphics.Paint();
+            paint.setColorFilter(
+                    new android.graphics.ColorMatrixColorFilter(matrix));
+            if (feedContainer != null) {
+                feedContainer.setLayerType(
+                        View.LAYER_TYPE_HARDWARE, paint);
+            }
+            if (contentScroll != null) {
+                contentScroll.setLayerType(
+                        View.LAYER_TYPE_HARDWARE, paint);
+            }
+        } catch (Throwable ignored) {
+            // Se o aparelho recusar a camada, o app segue normal.
+        }
+    }
+
+    private Button developerRoundButton(String label, String bg,
+            String fg) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(24);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setTextColor(Color.parseColor(fg));
+        GradientDrawable shape = new GradientDrawable();
+        shape.setShape(GradientDrawable.OVAL);
+        shape.setColor(Color.parseColor(bg));
+        shape.setStroke(dp(2), Color.parseColor("#BDBDBD"));
+        button.setBackground(shape);
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(dp(64), dp(64));
+        params.setMargins(dp(6), dp(8), dp(6), dp(8));
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private Button developerCenterButton(String bg, String fg) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setTextSize(19);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setTextColor(Color.parseColor(fg));
+        GradientDrawable shape = new GradientDrawable();
+        shape.setShape(GradientDrawable.RECTANGLE);
+        shape.setCornerRadius(dp(32));
+        shape.setColor(Color.parseColor(bg));
+        shape.setStroke(dp(2), Color.parseColor("#BDBDBD"));
+        button.setBackground(shape);
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(0, dp(64), 1f);
+        params.setMargins(dp(6), dp(8), dp(6), dp(8));
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private void addDeveloperCommands(LinearLayout parent) {
+        SharedPreferences prefs = VideoStore.prefs(this);
+
+        LinearLayout speedCard = card();
+        speedCard.addView(text("🟢 Velocidade dos vídeos",
+                "#FFFFFF", 22, true));
+        speedCard.addView(text("Acelera ou diminui a reprodução "
+                + "dos vídeos no aplicativo em geral, de 10 em 10. "
+                + "Toque no botão azul do meio para voltar ao normal.",
+                "#E8E8E8", 16, false));
+        LinearLayout speedRow = new LinearLayout(this);
+        speedRow.setOrientation(LinearLayout.HORIZONTAL);
+        speedRow.setGravity(Gravity.CENTER_VERTICAL);
+        Button speedMinus = developerRoundButton(
+                "−", "#00C853", "#FFFFFF");
+        Button speedCenter = developerCenterButton(
+                "#1565C0", "#FFFFFF");
+        Button speedPlus = developerRoundButton(
+                "+", "#00C853", "#FFFFFF");
+        Runnable refreshSpeed = () -> speedCenter.setText(
+                developerSpeedPercent() + "%"
+                        + (developerSpeedPercent() == 100
+                                ? " • normal" : ""));
+        refreshSpeed.run();
+        speedMinus.setOnClickListener(v -> {
+            int next = Math.max(50, developerSpeedPercent() - 10);
+            prefs.edit().putInt(
+                    "developer_video_speed_percent", next).apply();
+            applyDeveloperPlaybackSpeed();
+            refreshSpeed.run();
+        });
+        speedPlus.setOnClickListener(v -> {
+            int next = Math.min(200, developerSpeedPercent() + 10);
+            prefs.edit().putInt(
+                    "developer_video_speed_percent", next).apply();
+            applyDeveloperPlaybackSpeed();
+            refreshSpeed.run();
+        });
+        speedCenter.setOnClickListener(v -> {
+            prefs.edit().putInt(
+                    "developer_video_speed_percent", 100).apply();
+            applyDeveloperPlaybackSpeed();
+            refreshSpeed.run();
+            Toast.makeText(this, "Velocidade normal (100%).",
+                    Toast.LENGTH_SHORT).show();
+        });
+        speedRow.addView(speedMinus);
+        speedRow.addView(speedCenter);
+        speedRow.addView(speedPlus);
+        speedCard.addView(speedRow);
+        parent.addView(speedCard);
+
+        LinearLayout sharpCard = card();
+        sharpCard.addView(text("⚪ Nitidez do aplicativo",
+                "#FFFFFF", 22, true));
+        sharpCard.addView(text("Mais nitidez ou menos, de 10 em 10. "
+                + "Toque no botão branco do meio para voltar ao normal.",
+                "#E8E8E8", 16, false));
+        LinearLayout sharpRow = new LinearLayout(this);
+        sharpRow.setOrientation(LinearLayout.HORIZONTAL);
+        sharpRow.setGravity(Gravity.CENTER_VERTICAL);
+        Button sharpMinus = developerRoundButton(
+                "−", "#FFFFFF", "#111111");
+        Button sharpCenter = developerCenterButton(
+                "#FFFFFF", "#111111");
+        Button sharpPlus = developerRoundButton(
+                "+", "#FFFFFF", "#111111");
+        Runnable refreshSharp = () -> {
+            int value = developerSharpnessPercent();
+            sharpCenter.setText(value == 0 ? "0 • normal"
+                    : (value > 0 ? "+" + value : String.valueOf(value)));
+        };
+        refreshSharp.run();
+        sharpMinus.setOnClickListener(v -> {
+            int next = Math.max(-50,
+                    developerSharpnessPercent() - 10);
+            prefs.edit().putInt(
+                    "developer_sharpness_percent", next).apply();
+            applyDeveloperSharpness();
+            refreshSharp.run();
+        });
+        sharpPlus.setOnClickListener(v -> {
+            int next = Math.min(50,
+                    developerSharpnessPercent() + 10);
+            prefs.edit().putInt(
+                    "developer_sharpness_percent", next).apply();
+            applyDeveloperSharpness();
+            refreshSharp.run();
+        });
+        sharpCenter.setOnClickListener(v -> {
+            prefs.edit().putInt(
+                    "developer_sharpness_percent", 0).apply();
+            applyDeveloperSharpness();
+            refreshSharp.run();
+            Toast.makeText(this, "Nitidez normal.",
+                    Toast.LENGTH_SHORT).show();
+        });
+        sharpRow.addView(sharpMinus);
+        sharpRow.addView(sharpCenter);
+        sharpRow.addView(sharpPlus);
+        sharpCard.addView(sharpRow);
+        parent.addView(sharpCard);
+
+        addDeveloperNotifications(parent);
+        addDeveloperSupportInbox(parent);
+        addDeveloperPurchases(parent);
+        addDeveloperUserSearch(parent);
+    }
+
+    // Notificação para os meus usuários: botão verde QUADRADO
+    // (velocidade/nitidez são redondos), logo abaixo da nitidez.
+    // Abre a lista de todos os usuários vinculados, online ou
+    // não, em páginas de 30 e lotes de 10 cartões por quadro,
+    // sem ANR. Só dados públicos do perfil. O envio passa pela
+    // Cloud Function sendDeveloperNotification, que confere de
+    // novo no servidor se é o Marco nº 1 ou admin do apoio e
+    // reaproveita notifications/{uid}/items + FCM existentes.
+    private void addDeveloperNotifications(LinearLayout parent) {
+        LinearLayout notifCard = card();
+        Button open = new Button(this);
+        open.setText("🔔 Notificação para os meus usuários");
+        open.setAllCaps(false);
+        open.setTextSize(20);
+        open.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        open.setTextColor(Color.WHITE);
+        GradientDrawable square = new GradientDrawable();
+        square.setShape(GradientDrawable.RECTANGLE);
+        square.setCornerRadius(dp(6));
+        square.setColor(Color.parseColor("#00C853"));
+        square.setStroke(dp(2), Color.parseColor("#B9F6CA"));
+        open.setBackground(square);
+        LinearLayout.LayoutParams openParams =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
+        open.setLayoutParams(openParams);
+        notifCard.addView(open);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setVisibility(View.GONE);
+        notifCard.addView(panel);
+
+        EditText message = input(
+                "Mensagem da notificação para os usuários", "");
+        message.setSingleLine(false);
+        message.setMinLines(2);
+        message.setGravity(Gravity.TOP);
+        panel.addView(message);
+
+        TextView status = text("", "#E8E8E8", 16, false);
+        status.setPadding(0, dp(12), 0, 0);
+
+        Button sendAll = button("Enviar para todos os usuários", true);
+        sendAll.setOnClickListener(v -> confirmDeveloperNotification(
+                message, null, "todos os usuários", status));
+        panel.addView(sendAll);
+        panel.addView(status);
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(list);
+
+        Button more = button("Carregar mais usuários", false);
+        more.setVisibility(View.GONE);
+        panel.addView(more);
+
+        final com.google.firebase.firestore.DocumentSnapshot[] last =
+                {null};
+        final int[] loaded = {0};
+        final boolean[] loading = {false};
+        final boolean[] started = {false};
+        final Runnable[] loadPage = new Runnable[1];
+        loadPage[0] = () -> {
+            if (loading[0]) return;
+            loading[0] = true;
+            more.setEnabled(false);
+            if (loaded[0] == 0) {
+                status.setText("Carregando usuários…");
+            }
+            com.google.firebase.firestore.Query query =
+                    com.google.firebase.firestore.FirebaseFirestore
+                            .getInstance().collection("users")
+                            .orderBy("memberNumber")
+                            .limit(30);
+            if (last[0] != null) query = query.startAfter(last[0]);
+            query.get()
+                    .addOnSuccessListener(snapshot -> {
+                        loading[0] = false;
+                        more.setEnabled(true);
+                        if (!"player".equals(section)) return;
+                        java.util.List<com.google.firebase.firestore
+                                .DocumentSnapshot> docs = snapshot == null
+                                ? java.util.Collections.emptyList()
+                                : snapshot.getDocuments();
+                        if (!docs.isEmpty()) {
+                            last[0] = docs.get(docs.size() - 1);
+                        }
+                        loaded[0] += docs.size();
+                        status.setText(loaded[0]
+                                + " usuário(s) carregado(s), online ou não. "
+                                + "Toque em Notificar numa pessoa ou envie "
+                                + "para todos.");
+                        more.setVisibility(docs.size() >= 30
+                                ? View.VISIBLE : View.GONE);
+                        if (docs.isEmpty() && loaded[0] == 0) {
+                            list.addView(text(
+                                    "Nenhum usuário vinculado ainda.",
+                                    "#E8E8E8", 16, false));
+                            return;
+                        }
+                        renderDeveloperUserBatch(
+                                list, docs, 0, message, status);
+                    })
+                    .addOnFailureListener(e -> {
+                        loading[0] = false;
+                        more.setEnabled(true);
+                        if ("player".equals(section)) {
+                            status.setText("Não consegui carregar os "
+                                    + "usuários agora. Confira a internet "
+                                    + "e toque de novo.");
+                        }
+                    });
+        };
+        more.setOnClickListener(v -> loadPage[0].run());
+        open.setOnClickListener(v -> {
+            boolean showPanel = panel.getVisibility() != View.VISIBLE;
+            panel.setVisibility(showPanel ? View.VISIBLE : View.GONE);
+            if (showPanel && !started[0]) {
+                started[0] = true;
+                loadPage[0].run();
+            }
+        });
+        parent.addView(notifCard);
+    }
+
+    // Lotes de 10 cartões por quadro: lista enorme sem ANR.
+    private void renderDeveloperUserBatch(LinearLayout list,
+            java.util.List<com.google.firebase.firestore
+                    .DocumentSnapshot> docs, int index,
+            EditText message, TextView status) {
+        if (!"player".equals(section) || list.getParent() == null) {
             return;
         }
-        List<String[]> songs = new ArrayList<>();
-        List<Uri> uris = new ArrayList<>();
-        String[] projection = {MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.DURATION};
-        try (Cursor cursor = getContentResolver().query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
-                MediaStore.Audio.Media.IS_MUSIC + " != 0", null,
-                MediaStore.Audio.Media.TITLE + " ASC")) {
-            if (cursor != null) {
-                int idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID);
-                int titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE);
-                int artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST);
-                int durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION);
-                while (cursor.moveToNext() && songs.size() < 300) {
-                    String title = cursor.getString(titleCol);
-                    if (title == null || title.trim().isEmpty()) title = "Música do aparelho";
-                    String artist = cursor.getString(artistCol);
-                    if (artist == null || "<unknown>".equals(artist)) artist = "";
-                    long duration = cursor.getLong(durCol);
-                    songs.add(new String[]{title, artist, formatDuration(duration)});
-                    uris.add(ContentUris.withAppendedId(
-                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                            cursor.getLong(idCol)));
+        int end = Math.min(docs.size(), index + 10);
+        for (int i = index; i < end; i++) {
+            list.addView(developerUserRow(
+                    docs.get(i), message, status));
+        }
+        if (end < docs.size()) {
+            list.postDelayed(() -> renderDeveloperUserBatch(
+                    list, docs, end, message, status), 16);
+        }
+    }
+
+    private LinearLayout developerUserRow(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            EditText message, TextView status) {
+        String uid = doc.getId();
+        String name = developerText(doc, "displayName");
+        String username = developerText(doc, "username");
+        String identification = developerText(doc, "identification");
+        String photoUrl = developerText(doc, "photoUrl");
+        String bio = developerText(doc, "bio");
+        String vip = developerText(doc, "vipTier");
+        Long number = doc.getLong("memberNumber");
+        Boolean online = doc.getBoolean("online");
+        Long followers = doc.getLong("followerCount");
+        Long following = doc.getLong("followingCount");
+        Long likes = doc.getLong("likeCount");
+
+        LinearLayout rowCard = card();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView photo = new ImageView(this);
+        photo.setBackgroundResource(R.drawable.bg_avatar);
+        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photo.setClipToOutline(true);
+        photo.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0,
+                        view.getWidth(), view.getHeight());
+            }
+        });
+        photo.setLayoutParams(
+                new LinearLayout.LayoutParams(dp(56), dp(56)));
+        if (photoUrl.startsWith("https://")) {
+            photo.setTag(photoUrl);
+            THUMB_EXECUTOR.execute(() -> {
+                Bitmap bitmap = downloadBitmap(photoUrl);
+                if (bitmap != null) {
+                    runOnUiThread(() -> {
+                        if (photo.getParent() != null
+                                && photoUrl.equals(photo.getTag())) {
+                            setSharpBitmap(photo, bitmap);
+                        }
+                    });
+                }
+            });
+        }
+        row.addView(photo);
+
+        StringBuilder info = new StringBuilder();
+        info.append(Boolean.TRUE.equals(online) ? "🟢 " : "⚪ ");
+        info.append(name.isEmpty() ? "(sem nome)" : name);
+        if (!username.isEmpty()) info.append("  @").append(username);
+        info.append("\nNº ")
+                .append(number == null ? "—" : number)
+                .append(" • Identificação: ")
+                .append(identification.isEmpty()
+                        ? "—" : identification)
+                .append(" • ")
+                .append(Boolean.TRUE.equals(online)
+                        ? "online" : "offline");
+        info.append("\nSeguidores ")
+                .append(followers == null ? 0 : followers)
+                .append(" • Seguindo ")
+                .append(following == null ? 0 : following)
+                .append(" • Curtidas ")
+                .append(likes == null ? 0 : likes);
+        if (!vip.isEmpty()) info.append(" • ").append(vip);
+        if (!bio.isEmpty()) info.append("\n").append(bio);
+        TextView infoView = text(info.toString(), "#FFFFFF", 16, false);
+        LinearLayout.LayoutParams infoParams =
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        infoParams.setMargins(dp(12), 0, dp(8), 0);
+        infoView.setLayoutParams(infoParams);
+        row.addView(infoView);
+        rowCard.addView(row);
+
+        String who = (name.isEmpty() ? "usuário" : name)
+                + (number == null ? "" : " (nº " + number + ")");
+        Button notify = button("🔔 Notificar " + who, false);
+        notify.setOnClickListener(v -> confirmDeveloperNotification(
+                message, uid, who, status));
+        rowCard.addView(notify);
+        return rowCard;
+    }
+
+    private void confirmDeveloperNotification(EditText messageInput,
+            String targetUid, String who, TextView status) {
+        String body = messageInput.getText().toString().trim();
+        if (body.isEmpty()) {
+            status.setText("Escreva a mensagem da notificação primeiro.");
+            messageInput.requestFocus();
+            return;
+        }
+        if (body.length() > 500) {
+            status.setText("Mensagem muito longa: no máximo 500 letras.");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Enviar notificação?")
+                .setMessage("Para: " + who + "\n\n" + body)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Enviar", (dialog, which) ->
+                        sendDeveloperNotification(
+                                body, targetUid, who, status))
+                .show();
+    }
+
+    private void sendDeveloperNotification(String body,
+            String targetUid, String who, TextView status) {
+        status.setText("Enviando notificação para " + who + "…");
+        Map<String, Object> data = new HashMap<>();
+        data.put("title", "Via Láxia");
+        data.put("body", body);
+        if (targetUid == null) {
+            data.put("all", true);
+        } else {
+            data.put("targetUid", targetUid);
+        }
+        HttpsCallableReference ref = FirebaseFunctions
+                .getInstance("southamerica-east1")
+                .getHttpsCallable("sendDeveloperNotification");
+        ref.setTimeout(60L, TimeUnit.SECONDS);
+        ref.call(data)
+                .addOnSuccessListener(result -> {
+                    Object raw = result == null ? null : result.getData();
+                    long sent = 0;
+                    if (raw instanceof Map) {
+                        Object value = ((Map<?, ?>) raw).get("sent");
+                        if (value instanceof Number) {
+                            sent = ((Number) value).longValue();
+                        }
+                    }
+                    String done = "✅ Notificação enviada para " + who
+                            + (sent > 0
+                                    ? " (" + sent + " usuário(s))."
+                                    : ".");
+                    Toast.makeText(this, done, Toast.LENGTH_LONG).show();
+                    if ("player".equals(section)) {
+                        status.setText(done);
+                    }
+                })
+                .addOnFailureListener(e -> {
+                    String fail = "Não consegui enviar agora. Confira a "
+                            + "internet e se a função do servidor já "
+                            + "foi publicada.";
+                    Toast.makeText(this, fail, Toast.LENGTH_LONG).show();
+                    if ("player".equals(section)) {
+                        status.setText(fail);
+                    }
+                });
+    }
+
+    // Recebedor de mensagens dos usuários (apoio): o caminho
+    // continua ViaLáxia -> Firebase -> apoio/Muse, mas as
+    // conversas ficam registradas e visíveis aqui, na conta
+    // do Marco, e ele responde por aqui mesmo. A resposta
+    // grava em support_chats/{uid}/messages com from="admin",
+    // igual ao Apoio, então o usuário vê na tela de suporte
+    // dele e a central/Muse continuam enxergando tudo.
+    // admin_messages (compras, saques e avisos) aparece como
+    // registro de leitura; responder é na conversa do usuário.
+    // Só chega aqui quem passou na conferência Marco nº 1 /
+    // supportAdmins, e as regras do Firestore conferem de
+    // novo no servidor. Listas em páginas e lotes de 10
+    // cartões por quadro, sem ANR.
+    private String developerSupportTime(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            String field) {
+        Object value = doc == null ? null : doc.get(field);
+        long millis = 0L;
+        if (value instanceof com.google.firebase.Timestamp) {
+            millis = ((com.google.firebase.Timestamp) value)
+                    .toDate().getTime();
+        } else if (value instanceof Number) {
+            millis = ((Number) value).longValue();
+        }
+        if (millis <= 0L) return "";
+        return new java.text.SimpleDateFormat(
+                "dd/MM HH:mm", java.util.Locale.getDefault())
+                .format(new java.util.Date(millis));
+    }
+
+    private void developerSupportPhoto(ImageView photo, String url) {
+        if (url == null || !url.startsWith("https://")) return;
+        photo.setTag(url);
+        THUMB_EXECUTOR.execute(() -> {
+            Bitmap bitmap = downloadBitmap(url);
+            if (bitmap != null) {
+                runOnUiThread(() -> {
+                    if (photo.getParent() != null
+                            && url.equals(photo.getTag())) {
+                        setSharpBitmap(photo, bitmap);
+                    }
+                });
+            }
+        });
+    }
+
+    private void addDeveloperSupportInbox(LinearLayout parent) {
+        LinearLayout inboxCard = card();
+        inboxCard.addView(text("📥 Mensagens dos usuários (apoio)",
+                "#FFFFFF", 22, true));
+        inboxCard.addView(text("As mensagens do suporte ficam "
+                + "registradas aqui. Abra a conversa e responda "
+                + "por aqui mesmo, sem sair da ViaLáxia.",
+                "#E8E8E8", 16, false));
+        Button open = button("📥 Abrir mensagens do apoio", true);
+        inboxCard.addView(open);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setVisibility(View.GONE);
+        inboxCard.addView(panel);
+
+        TextView status = text("", "#E8E8E8", 16, false);
+        status.setPadding(0, dp(12), 0, 0);
+        panel.addView(status);
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(list);
+
+        Button more = button("Carregar mais conversas", false);
+        more.setVisibility(View.GONE);
+        panel.addView(more);
+
+        LinearLayout detail = new LinearLayout(this);
+        detail.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(detail);
+
+        panel.addView(text("🔔 Avisos registrados (compras, "
+                + "saques e comandos)", "#FFFFFF", 19, true));
+        TextView noticeStatus = text("", "#E8E8E8", 15, false);
+        panel.addView(noticeStatus);
+        LinearLayout notices = new LinearLayout(this);
+        notices.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(notices);
+        Button moreNotices = button("Carregar mais avisos", false);
+        moreNotices.setVisibility(View.GONE);
+        panel.addView(moreNotices);
+
+        final com.google.firebase.firestore.DocumentSnapshot[] lastChat =
+                {null};
+        final com.google.firebase.firestore.DocumentSnapshot[] lastNotice =
+                {null};
+        final boolean[] loadingChats = {false};
+        final boolean[] loadingNotices = {false};
+        final boolean[] started = {false};
+        final Runnable[] loadChats = new Runnable[1];
+        final Runnable[] loadNotices = new Runnable[1];
+
+        loadChats[0] = () -> {
+            if (loadingChats[0]) return;
+            loadingChats[0] = true;
+            more.setEnabled(false);
+            status.setText("Carregando conversas do apoio…");
+            com.google.firebase.firestore.Query query =
+                    FirebaseBackend.firestore()
+                            .collection("support_chats")
+                            .orderBy("updatedAt",
+                                    com.google.firebase.firestore.Query
+                                            .Direction.DESCENDING)
+                            .limit(30);
+            if (lastChat[0] != null) {
+                query = query.startAfter(lastChat[0]);
+            }
+            query.get()
+                    .addOnSuccessListener(snap -> {
+                        loadingChats[0] = false;
+                        more.setEnabled(true);
+                        if (!"player".equals(section)) return;
+                        if (snap == null || snap.isEmpty()) {
+                            status.setText(lastChat[0] == null
+                                    ? "Nenhuma conversa de apoio ainda."
+                                    : "Não há mais conversas.");
+                            more.setVisibility(View.GONE);
+                            return;
+                        }
+                        java.util.List<com.google.firebase.firestore
+                                .DocumentSnapshot> docs =
+                                snap.getDocuments();
+                        lastChat[0] = docs.get(docs.size() - 1);
+                        status.setText("Conversas mais recentes "
+                                + "primeiro. Toque em Abrir conversa "
+                                + "para ler e responder.");
+                        more.setVisibility(docs.size() >= 30
+                                ? View.VISIBLE : View.GONE);
+                        renderDeveloperSupportChatBatch(
+                                list, docs, 0, detail, status);
+                    })
+                    .addOnFailureListener(e -> {
+                        loadingChats[0] = false;
+                        more.setEnabled(true);
+                        if ("player".equals(section)) {
+                            status.setText("Não consegui carregar "
+                                    + "as conversas agora. Confira "
+                                    + "a internet e a permissão do "
+                                    + "apoio nas regras do Firebase.");
+                        }
+                    });
+        };
+        more.setOnClickListener(v -> loadChats[0].run());
+
+        loadNotices[0] = () -> {
+            if (loadingNotices[0]) return;
+            loadingNotices[0] = true;
+            moreNotices.setEnabled(false);
+            noticeStatus.setText("Carregando avisos…");
+            com.google.firebase.firestore.Query query =
+                    FirebaseBackend.firestore()
+                            .collection("admin_messages")
+                            .orderBy("createdAt",
+                                    com.google.firebase.firestore.Query
+                                            .Direction.DESCENDING)
+                            .limit(20);
+            if (lastNotice[0] != null) {
+                query = query.startAfter(lastNotice[0]);
+            }
+            query.get()
+                    .addOnSuccessListener(snap -> {
+                        loadingNotices[0] = false;
+                        moreNotices.setEnabled(true);
+                        if (!"player".equals(section)) return;
+                        if (snap == null || snap.isEmpty()) {
+                            noticeStatus.setText(lastNotice[0] == null
+                                    ? "Nenhum aviso registrado ainda."
+                                    : "Não há mais avisos.");
+                            moreNotices.setVisibility(View.GONE);
+                            return;
+                        }
+                        java.util.List<com.google.firebase.firestore
+                                .DocumentSnapshot> docs =
+                                snap.getDocuments();
+                        lastNotice[0] = docs.get(docs.size() - 1);
+                        noticeStatus.setText("Avisos mais recentes "
+                                + "primeiro (registro de leitura).");
+                        moreNotices.setVisibility(docs.size() >= 20
+                                ? View.VISIBLE : View.GONE);
+                        renderDeveloperSupportNoticeBatch(
+                                notices, docs, 0);
+                    })
+                    .addOnFailureListener(e -> {
+                        loadingNotices[0] = false;
+                        moreNotices.setEnabled(true);
+                        if ("player".equals(section)) {
+                            noticeStatus.setText("Não consegui "
+                                    + "carregar os avisos agora.");
+                        }
+                    });
+        };
+        moreNotices.setOnClickListener(v -> loadNotices[0].run());
+
+        open.setOnClickListener(v -> {
+            boolean showPanel = panel.getVisibility() != View.VISIBLE;
+            panel.setVisibility(showPanel ? View.VISIBLE : View.GONE);
+            open.setText(showPanel
+                    ? "📥 Fechar mensagens do apoio"
+                    : "📥 Abrir mensagens do apoio");
+            if (showPanel && !started[0]) {
+                started[0] = true;
+                loadChats[0].run();
+                loadNotices[0].run();
+            }
+        });
+        parent.addView(inboxCard);
+    }
+
+    private void renderDeveloperSupportChatBatch(LinearLayout list,
+            java.util.List<com.google.firebase.firestore
+                    .DocumentSnapshot> docs,
+            int index, LinearLayout detail, TextView status) {
+        if (!"player".equals(section) || list.getParent() == null) {
+            return;
+        }
+        int end = Math.min(docs.size(), index + 10);
+        for (int i = index; i < end; i++) {
+            list.addView(developerSupportChatRow(
+                    docs.get(i), detail, status));
+        }
+        if (end < docs.size()) {
+            list.postDelayed(() -> renderDeveloperSupportChatBatch(
+                    list, docs, end, detail, status), 16);
+        }
+    }
+
+    private LinearLayout developerSupportChatRow(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            LinearLayout detail, TextView status) {
+        String chatId = doc.getId();
+        final String[] name = {developerText(doc, "userName")};
+        final String[] username = {developerText(doc, "username")
+                .replace("@", "")};
+        final String[] identification = {
+                developerText(doc, "identification")};
+        final String[] photoUrl = {developerText(doc, "photoUrl")};
+        Long numberValue = doc.getLong("memberNumber");
+        if (numberValue == null) numberValue = doc.getLong("userNumber");
+        final Long[] number = {numberValue};
+        String lastMessage = developerText(doc, "lastMessage");
+        String lastFrom = developerText(doc, "lastFrom");
+        String chatStatus = developerText(doc, "status");
+        String when = developerSupportTime(doc, "updatedAt");
+
+        LinearLayout rowCard = card();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView photo = new ImageView(this);
+        photo.setBackgroundResource(R.drawable.bg_avatar);
+        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photo.setClipToOutline(true);
+        photo.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0,
+                        view.getWidth(), view.getHeight());
+            }
+        });
+        photo.setLayoutParams(
+                new LinearLayout.LayoutParams(dp(56), dp(56)));
+        developerSupportPhoto(photo, photoUrl[0]);
+        row.addView(photo);
+
+        TextView info = text("", "#FFFFFF", 16, false);
+        LinearLayout.LayoutParams infoParams =
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        infoParams.setMargins(dp(12), 0, dp(8), 0);
+        info.setLayoutParams(infoParams);
+        Runnable refreshInfo = () -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append(name[0].isEmpty() ? "(sem nome)" : name[0]);
+            if (!username[0].isEmpty()) {
+                sb.append("  @").append(username[0]);
+            }
+            sb.append("\nNº ")
+                    .append(number[0] == null || number[0] == 0L
+                            ? "—" : number[0])
+                    .append(" • Identificação: ")
+                    .append(identification[0].isEmpty()
+                            ? "—" : identification[0]);
+            if (!when.isEmpty()) sb.append(" • ").append(when);
+            if (!chatStatus.isEmpty()) {
+                sb.append(" • ").append(chatStatus);
+            }
+            if (!lastMessage.isEmpty()) {
+                sb.append("\n")
+                        .append("admin".equals(lastFrom)
+                                ? "Você: " : "Usuário: ")
+                        .append(lastMessage);
+            }
+            info.setText(sb.toString());
+        };
+        refreshInfo.run();
+        row.addView(info);
+        rowCard.addView(row);
+
+        // Conversas antigas podem não ter @/foto/número no
+        // resumo: completa pelo perfil público, sem travar.
+        if (username[0].isEmpty() || photoUrl[0].isEmpty()
+                || number[0] == null || number[0] == 0L
+                || identification[0].isEmpty()) {
+            FirebaseBackend.firestore().collection("users")
+                    .document(chatId).get()
+                    .addOnSuccessListener(user -> {
+                        if (!"player".equals(section)
+                                || user == null || !user.exists()
+                                || rowCard.getParent() == null) {
+                            return;
+                        }
+                        if (name[0].isEmpty()) {
+                            name[0] = developerText(user, "displayName");
+                        }
+                        if (username[0].isEmpty()) {
+                            username[0] = developerText(user, "username")
+                                    .replace("@", "");
+                        }
+                        if (identification[0].isEmpty()) {
+                            identification[0] = developerText(
+                                    user, "identification");
+                        }
+                        if (number[0] == null || number[0] == 0L) {
+                            number[0] = user.getLong("memberNumber");
+                        }
+                        if (photoUrl[0].isEmpty()) {
+                            photoUrl[0] = developerText(user, "photoUrl");
+                            developerSupportPhoto(photo, photoUrl[0]);
+                        }
+                        refreshInfo.run();
+                    });
+        }
+
+        Button openChat = button("💬 Abrir conversa e responder",
+                false);
+        openChat.setOnClickListener(v -> openDeveloperSupportChat(
+                chatId, name, username, identification, number,
+                detail, status));
+        rowCard.addView(openChat);
+        return rowCard;
+    }
+
+    private void openDeveloperSupportChat(String chatId,
+            String[] name, String[] username,
+            String[] identification, Long[] number,
+            LinearLayout detail, TextView status) {
+        detail.removeAllViews();
+        String who = (name[0].isEmpty() ? "Usuário" : name[0])
+                + (username[0].isEmpty() ? "" : " @" + username[0])
+                + (number[0] == null || number[0] == 0L
+                        ? "" : " • nº " + number[0]);
+        detail.addView(text("💬 Conversa com " + who,
+                "#FFFFFF", 20, true));
+        TextView detailStatus = text("Carregando mensagens…",
+                "#E8E8E8", 15, false);
+        detail.addView(detailStatus);
+        LinearLayout messagesBox = new LinearLayout(this);
+        messagesBox.setOrientation(LinearLayout.VERTICAL);
+        detail.addView(messagesBox);
+
+        EditText reply = input("Responder para o usuário…", "");
+        reply.setSingleLine(false);
+        reply.setMinLines(2);
+        reply.setGravity(Gravity.TOP);
+        detail.addView(reply);
+        Button send = button("Enviar resposta", true);
+        detail.addView(send);
+        send.setOnClickListener(v -> {
+            String body = reply.getText().toString().trim();
+            if (body.isEmpty()) {
+                Toast.makeText(this, "Escreva a resposta primeiro.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (body.length() > 4000) {
+                Toast.makeText(this, "Resposta muito longa: "
+                        + "no máximo 4000 letras.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            send.setEnabled(false);
+            detailStatus.setText("Enviando resposta…");
+            Map<String, Object> msg = new HashMap<>();
+            msg.put("from", "admin");
+            msg.put("senderName", "Marco (suporte)");
+            msg.put("text", body);
+            msg.put("type", "text");
+            msg.put("uid", chatId);
+            if (number[0] != null && number[0] != 0L) {
+                msg.put("userNumber", number[0]);
+                msg.put("memberNumber", number[0]);
+            }
+            if (!identification[0].isEmpty()) {
+                msg.put("identification", identification[0]);
+            }
+            if (!username[0].isEmpty()) {
+                msg.put("username", username[0]);
+            }
+            msg.put("createdAt", FieldValue.serverTimestamp());
+            Map<String, Object> summary = new HashMap<>();
+            summary.put("uid", chatId);
+            summary.put("lastMessage", body);
+            summary.put("lastFrom", "admin");
+            summary.put("lastMessageKind", "text");
+            summary.put("status", "open");
+            summary.put("updatedAt", FieldValue.serverTimestamp());
+            com.google.firebase.firestore.DocumentReference chatRef =
+                    FirebaseBackend.firestore()
+                            .collection("support_chats")
+                            .document(chatId);
+            com.google.firebase.firestore.WriteBatch batch =
+                    FirebaseBackend.firestore().batch();
+            batch.set(chatRef.collection("messages").document(), msg);
+            batch.set(chatRef, summary, SetOptions.merge());
+            batch.commit()
+                    .addOnSuccessListener(ignored -> {
+                        send.setEnabled(true);
+                        reply.setText("");
+                        Toast.makeText(this,
+                                "Resposta enviada ao usuário ✅",
+                                Toast.LENGTH_LONG).show();
+                        if ("player".equals(section)) {
+                            status.setText("✅ Resposta enviada para "
+                                    + who + ".");
+                            openDeveloperSupportChat(chatId, name,
+                                    username, identification, number,
+                                    detail, status);
+                        }
+                    })
+                    .addOnFailureListener(e -> {
+                        send.setEnabled(true);
+                        if ("player".equals(section)) {
+                            detailStatus.setText("Não consegui "
+                                    + "enviar agora. Confira a "
+                                    + "internet e a permissão do "
+                                    + "apoio nas regras do Firebase. "
+                                    + "Sua resposta ficou escrita.");
+                        }
+                    });
+        });
+
+        FirebaseBackend.firestore().collection("support_chats")
+                .document(chatId).collection("messages")
+                .orderBy("createdAt",
+                        com.google.firebase.firestore.Query
+                                .Direction.DESCENDING)
+                .limit(50).get()
+                .addOnSuccessListener(snap -> {
+                    if (!"player".equals(section)
+                            || detail.getParent() == null) return;
+                    messagesBox.removeAllViews();
+                    if (snap == null || snap.isEmpty()) {
+                        detailStatus.setText(
+                                "Nenhuma mensagem nesta conversa.");
+                        return;
+                    }
+                    detailStatus.setText("Últimas "
+                            + snap.size() + " mensagens, "
+                            + "mais recentes embaixo.");
+                    java.util.List<com.google.firebase.firestore
+                            .DocumentSnapshot> docs =
+                            new ArrayList<>(snap.getDocuments());
+                    Collections.reverse(docs);
+                    renderDeveloperSupportMessageBatch(
+                            messagesBox, docs, 0);
+                })
+                .addOnFailureListener(e -> {
+                    if ("player".equals(section)) {
+                        detailStatus.setText("Não consegui carregar "
+                                + "as mensagens agora.");
+                    }
+                });
+    }
+
+    private void renderDeveloperSupportMessageBatch(
+            LinearLayout box,
+            java.util.List<com.google.firebase.firestore
+                    .DocumentSnapshot> docs, int index) {
+        if (!"player".equals(section) || box.getParent() == null) {
+            return;
+        }
+        int end = Math.min(docs.size(), index + 10);
+        for (int i = index; i < end; i++) {
+            com.google.firebase.firestore.DocumentSnapshot doc =
+                    docs.get(i);
+            boolean admin = "admin".equals(
+                    developerText(doc, "from"));
+            String type = developerText(doc, "type");
+            String body = developerText(doc, "text");
+            String when = developerSupportTime(doc, "createdAt");
+            String who = admin ? "Marco (suporte)" : "Usuário";
+            String shown;
+            if ("photo".equals(type)) {
+                shown = "📷 Foto enviada ao suporte";
+            } else if ("audio".equals(type)) {
+                shown = "🎧 Áudio — toque para ouvir";
+            } else {
+                shown = body;
+            }
+            TextView view = text(who
+                    + (when.isEmpty() ? "" : " • " + when)
+                    + "\n" + shown,
+                    admin ? "#B9F6CA" : "#FFFFFF", 16, admin);
+            view.setPadding(dp(10), dp(8), dp(10), dp(8));
+            if ("audio".equals(type)) {
+                final String audioData = doc.getString("audioBase64");
+                view.setOnClickListener(v ->
+                        playSupportAudio(audioData));
+            }
+            box.addView(view);
+        }
+        if (end < docs.size()) {
+            box.postDelayed(() -> renderDeveloperSupportMessageBatch(
+                    box, docs, end), 16);
+        }
+    }
+
+    private void renderDeveloperSupportNoticeBatch(LinearLayout box,
+            java.util.List<com.google.firebase.firestore
+                    .DocumentSnapshot> docs, int index) {
+        if (!"player".equals(section) || box.getParent() == null) {
+            return;
+        }
+        int end = Math.min(docs.size(), index + 10);
+        for (int i = index; i < end; i++) {
+            com.google.firebase.firestore.DocumentSnapshot doc =
+                    docs.get(i);
+            String body = developerText(doc, "text");
+            if (body.isEmpty()) body = developerText(doc, "message");
+            String source = developerText(doc, "source");
+            String noticeStatus = developerText(doc, "status");
+            String senderName = developerText(doc, "senderName");
+            String username = developerText(doc, "username")
+                    .replace("@", "");
+            Long number = doc.getLong("memberNumber");
+            if (number == null) number = doc.getLong("userNumber");
+            String when = developerSupportTime(doc, "createdAt");
+            StringBuilder sb = new StringBuilder();
+            if (!when.isEmpty()) sb.append(when).append(" • ");
+            if (!source.isEmpty()) sb.append(source).append(" • ");
+            if (!noticeStatus.isEmpty()) sb.append(noticeStatus);
+            if (!senderName.isEmpty() || !username.isEmpty()
+                    || (number != null && number != 0L)) {
+                sb.append("\n");
+                if (!senderName.isEmpty()) sb.append(senderName);
+                if (!username.isEmpty()) {
+                    sb.append(" @").append(username);
+                }
+                if (number != null && number != 0L) {
+                    sb.append(" • nº ").append(number);
                 }
             }
-        } catch (Exception e) {
-            addText("Não deu para ler as músicas do aparelho agora. Confira a "
-                    + "permissão de áudio nas configurações do celular.",
-                    "#FF8A80", 16);
-            return;
+            if (!body.isEmpty()) sb.append("\n").append(body);
+            TextView view = text(sb.toString().trim(),
+                    "#E8E8E8", 15, false);
+            view.setPadding(dp(10), dp(8), dp(10), dp(8));
+            box.addView(view);
         }
-        if (songs.isEmpty()) {
-            addText("Nenhuma música encontrada neste aparelho. O Player só toca "
-                    + "música que já está salva no celular.", "#CFCFD8", 16);
-            return;
-        }
-        localSongUris.clear();
-        localSongUris.addAll(uris);
-        localSongInfos.clear();
-        localSongInfos.addAll(songs);
-        addSectionTitle("Músicas deste aparelho (" + songs.size() + ")");
-        for (int i = 0; i < songs.size(); i++) {
-            String[] song = songs.get(i);
-            Uri uri = uris.get(i);
-            LinearLayout card = card();
-            card.addView(text("🎵 " + song[0], "#FFFFFF", 18, true));
-            String detail = (song[1].isEmpty() ? "" : song[1] + "  ·  ") + song[2]
-                    + "  ·  toque para tocar";
-            card.addView(text(detail, "#CFCFD8", 15, false));
-            final int songIndex = i;
-            card.setOnClickListener(v -> playLocalAudio(uri, song[0], song[1], songIndex));
-            content.addView(card);
+        if (end < docs.size()) {
+            box.postDelayed(() -> renderDeveloperSupportNoticeBatch(
+                    box, docs, end), 16);
         }
     }
 
-    private String formatDuration(long millis) {
-        if (millis <= 0) return "";
-        long seconds = millis / 1000;
-        return (seconds / 60) + ":" + String.format(Locale.ROOT, "%02d", seconds % 60);
+    // Liberação de compras dentro da ViaLáxia: segunda
+    // segurança do Marco se o apoio der problema. A compra
+    // continua registrada no Firebase (diamondOrders) e o
+    // aviso continua indo ao apoio/Muse; aqui ele confere o
+    // Pix e libera/recusa pela mesma Cloud Function
+    // decideDiamondOrder, que credita uma vez só na transação
+    // e confere de novo no servidor se é Marco nº 1/apoio.
+    private long developerOrderMillis(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            String field) {
+        Object value = doc == null ? null : doc.get(field);
+        if (value instanceof com.google.firebase.Timestamp) {
+            return ((com.google.firebase.Timestamp) value)
+                    .toDate().getTime();
+        }
+        return value instanceof Number
+                ? ((Number) value).longValue() : 0L;
     }
 
-    private void playLocalAudio(Uri uri, String title, String artist, int index) {
-        stopLocalPlayer();
-        pauseCurrentVideo();
-        try {
-            localPlayer = new MediaPlayer();
-            localPlayer.setDataSource(this, uri);
-            localPlayingTitle = title;
-            localPlayingArtist = artist == null ? "" : artist;
-            localSongIndex = index;
-            localPlayerPaused = false;
-            localPlayer.setOnPreparedListener(player -> {
-                player.start();
-                Toast.makeText(this, "▶ " + title, Toast.LENGTH_SHORT).show();
-                if ("player".equals(section)) show("player");
-            });
-            localPlayer.setOnCompletionListener(player -> {
-                if (!localSongUris.isEmpty()) playLocalRelative(1);
-                else {
-                    stopLocalPlayer();
-                    if ("player".equals(section)) show("player");
-                }
-            });
-            localPlayer.setOnErrorListener((player, what, extra) -> {
-                stopLocalPlayer();
-                Toast.makeText(this, "Não deu para tocar esta música do aparelho.",
-                        Toast.LENGTH_LONG).show();
-                if ("player".equals(section)) show("player");
-                return true;
-            });
-            localPlayer.prepareAsync();
-            if ("player".equals(section)) show("player");
-        } catch (Exception e) {
-            stopLocalPlayer();
-            Toast.makeText(this, "Não deu para tocar esta música do aparelho.",
-                    Toast.LENGTH_LONG).show();
+    private double developerOrderNumber(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            String... fields) {
+        for (String field : fields) {
+            Object value = doc == null ? null : doc.get(field);
+            if (value instanceof Number) {
+                return ((Number) value).doubleValue();
+            }
         }
+        return 0d;
+    }
+
+    private void addDeveloperPurchases(LinearLayout parent) {
+        LinearLayout purchaseCard = card();
+        purchaseCard.addView(text("💎 Compras aguardando liberação",
+                "#FFFFFF", 22, true));
+        purchaseCard.addView(text("Segunda segurança: confira se "
+                + "o Pix caiu e libere por aqui mesmo. Sem "
+                + "pagamento, recuse e nada é creditado.",
+                "#E8E8E8", 16, false));
+        Button open = button("💎 Ver compras aguardando", true);
+        purchaseCard.addView(open);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setVisibility(View.GONE);
+        purchaseCard.addView(panel);
+        TextView status = text("", "#E8E8E8", 16, false);
+        status.setPadding(0, dp(12), 0, 0);
+        panel.addView(status);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(list);
+        Button refresh = button("Atualizar compras", false);
+        panel.addView(refresh);
+
+        final boolean[] loading = {false};
+        final boolean[] started = {false};
+        Runnable load = () -> {
+            if (loading[0]) return;
+            loading[0] = true;
+            refresh.setEnabled(false);
+            status.setText("Buscando compras aguardando…");
+            FirebaseBackend.firestore().collection("diamondOrders")
+                    .whereEqualTo("status", "aguardando")
+                    .limit(50).get()
+                    .addOnSuccessListener(snapshot -> {
+                        loading[0] = false;
+                        refresh.setEnabled(true);
+                        if (!"player".equals(section)) return;
+                        list.removeAllViews();
+                        java.util.List<com.google.firebase.firestore
+                                .DocumentSnapshot> docs =
+                                snapshot == null
+                                        ? java.util.Collections
+                                                .emptyList()
+                                        : new java.util.ArrayList<>(
+                                                snapshot.getDocuments());
+                        docs.sort((a, b) -> Long.compare(
+                                developerOrderMillis(b, "createdAt"),
+                                developerOrderMillis(a, "createdAt")));
+                        if (docs.isEmpty()) {
+                            status.setText("Nenhuma compra "
+                                    + "aguardando liberação.");
+                            return;
+                        }
+                        status.setText(docs.size() + " compra(s) "
+                                + "aguardando sua conferência do Pix"
+                                + (docs.size() >= 50
+                                        ? " (primeiras 50; decida e "
+                                                + "atualize para ver mais)."
+                                        : "."));
+                        renderDeveloperPurchaseBatch(
+                                list, docs, 0, status);
+                    })
+                    .addOnFailureListener(e -> {
+                        loading[0] = false;
+                        refresh.setEnabled(true);
+                        if ("player".equals(section)) {
+                            status.setText("Não consegui buscar as "
+                                    + "compras agora. Confira a "
+                                    + "internet e se as regras do "
+                                    + "Firebase já foram publicadas.");
+                        }
+                    });
+        };
+        refresh.setOnClickListener(v -> load.run());
+        open.setOnClickListener(v -> {
+            boolean showPanel = panel.getVisibility() != View.VISIBLE;
+            panel.setVisibility(showPanel ? View.VISIBLE : View.GONE);
+            if (showPanel && !started[0]) {
+                started[0] = true;
+                load.run();
+            }
+        });
+        parent.addView(purchaseCard);
+    }
+
+    private void renderDeveloperPurchaseBatch(LinearLayout list,
+            java.util.List<com.google.firebase.firestore
+                    .DocumentSnapshot> docs, int index,
+            TextView status) {
+        if (!"player".equals(section) || list.getParent() == null) {
+            return;
+        }
+        int end = Math.min(docs.size(), index + 10);
+        for (int i = index; i < end; i++) {
+            list.addView(developerPurchaseRow(
+                    list, docs.get(i), status));
+        }
+        if (end < docs.size()) {
+            list.postDelayed(() -> renderDeveloperPurchaseBatch(
+                    list, docs, end, status), 16);
+        }
+    }
+
+    private LinearLayout developerPurchaseRow(LinearLayout list,
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            TextView status) {
+        String orderId = doc.getId();
+        String name = developerText(doc, "userName");
+        if (name.isEmpty()) name = developerText(doc, "displayName");
+        if (name.isEmpty()) name = developerText(doc, "name");
+        String username = developerText(doc, "username")
+                .replace("@", "");
+        String identification = developerText(doc, "identification");
+        long number = Math.round(developerOrderNumber(
+                doc, "memberNumber", "userNumber"));
+        long diamonds = Math.round(developerOrderNumber(
+                doc, "diamonds", "diamantes"));
+        double amount = developerOrderNumber(
+                doc, "amountReais", "valorReais", "amount", "valor");
+        String created = developerSupportTime(doc, "createdAt");
+        String expires = developerSupportTime(doc, "expiresAt");
+
+        StringBuilder info = new StringBuilder();
+        info.append(name.isEmpty() ? "(sem nome)" : name);
+        if (!username.isEmpty()) info.append("  @").append(username);
+        info.append("\nNº ").append(number > 0 ? number : "—")
+                .append(" • Identificação: ")
+                .append(identification.isEmpty()
+                        ? "—" : identification);
+        info.append("\n💎 ").append(diamonds)
+                .append(" diamantes = ")
+                .append(String.format(new Locale("pt", "BR"),
+                        "R$ %.2f", amount));
+        if (!created.isEmpty()) {
+            info.append("\nPedido em ").append(created);
+        }
+        if (!expires.isEmpty()) {
+            info.append(" • validade até ").append(expires);
+        }
+        info.append("\nPedido: ").append(orderId);
+
+        LinearLayout rowCard = card();
+        rowCard.addView(text(info.toString(), "#FFFFFF", 16, false));
+        String who = (name.isEmpty() ? "usuário" : name)
+                + (number > 0 ? " (nº " + number + ")" : "");
+        Button approve = button(
+                "✅ Liberar — permissão concedida", true);
+        Button reject = button("Recusar (sem pagamento)", false);
+        approve.setOnClickListener(v -> confirmDeveloperPurchase(
+                list, rowCard, orderId, true, who, diamonds,
+                amount, approve, reject, status));
+        reject.setOnClickListener(v -> confirmDeveloperPurchase(
+                list, rowCard, orderId, false, who, diamonds,
+                amount, approve, reject, status));
+        rowCard.addView(approve);
+        rowCard.addView(reject);
+        return rowCard;
+    }
+
+    private void confirmDeveloperPurchase(LinearLayout list,
+            LinearLayout rowCard, String orderId, boolean approve,
+            String who, long diamonds, double amount,
+            Button approveButton, Button rejectButton,
+            TextView status) {
+        String money = String.format(new Locale("pt", "BR"),
+                "R$ %.2f", amount);
+        new AlertDialog.Builder(this)
+                .setTitle(approve ? "Liberar compra?"
+                        : "Recusar compra?")
+                .setMessage(approve
+                        ? "O Pix de " + money + " de " + who
+                                + " caiu? Liberar " + diamonds
+                                + " diamantes agora?"
+                        : "Recusar a compra de " + who + " ("
+                                + diamonds + " diamantes = " + money
+                                + ") por falta de pagamento? "
+                                + "Nada será creditado.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton(approve
+                                ? "Liberar — permissão concedida"
+                                : "Recusar",
+                        (dialog, which) -> decideDeveloperPurchase(
+                                list, rowCard, orderId, approve,
+                                who, diamonds, approveButton,
+                                rejectButton, status))
+                .show();
+    }
+
+    private void decideDeveloperPurchase(LinearLayout list,
+            LinearLayout rowCard, String orderId, boolean approve,
+            String who, long diamonds, Button approveButton,
+            Button rejectButton, TextView status) {
+        approveButton.setEnabled(false);
+        rejectButton.setEnabled(false);
+        status.setText(approve
+                ? "Liberando diamantes para " + who + "…"
+                : "Recusando compra de " + who + "…");
+        Map<String, Object> data = new HashMap<>();
+        data.put("orderId", orderId);
+        data.put("approve", approve);
+        HttpsCallableReference ref = FirebaseFunctions
+                .getInstance("southamerica-east1")
+                .getHttpsCallable("decideDiamondOrder");
+        ref.setTimeout(60L, TimeUnit.SECONDS);
+        ref.call(data)
+                .addOnSuccessListener(result -> {
+                    Object raw = result == null ? null : result.getData();
+                    boolean already = false;
+                    String decidedStatus = "";
+                    long balance = -1L;
+                    if (raw instanceof Map) {
+                        Map<?, ?> map = (Map<?, ?>) raw;
+                        already = Boolean.TRUE.equals(
+                                map.get("alreadyDecided"));
+                        Object value = map.get("status");
+                        decidedStatus = value == null
+                                ? "" : String.valueOf(value);
+                        Object balanceValue = map.get("balance");
+                        if (balanceValue instanceof Number) {
+                            balance = ((Number) balanceValue)
+                                    .longValue();
+                        }
+                    }
+                    String done;
+                    if (already) {
+                        done = "Esta compra já tinha sido decidida"
+                                + (decidedStatus.isEmpty() ? "."
+                                        : " (" + decidedStatus + ").")
+                                + " Nada foi creditado de novo.";
+                    } else if (approve) {
+                        done = "✅ Permissão concedida: " + diamonds
+                                + " diamantes liberados para " + who
+                                + (balance >= 0
+                                        ? ". Saldo agora: " + balance
+                                                + "."
+                                        : ".");
+                    } else {
+                        done = "Compra de " + who + " recusada. "
+                                + "Nada foi creditado.";
+                    }
+                    Toast.makeText(this, done,
+                            Toast.LENGTH_LONG).show();
+                    if ("player".equals(section)) {
+                        status.setText(done);
+                        if (rowCard.getParent() == list) {
+                            list.removeView(rowCard);
+                        }
+                        if (list.getChildCount() == 0) {
+                            status.setText(done + "\nNenhuma outra "
+                                    + "compra aguardando nesta lista.");
+                        }
+                    }
+                })
+                .addOnFailureListener(e -> {
+                    approveButton.setEnabled(true);
+                    rejectButton.setEnabled(true);
+                    String fail = "Não consegui decidir agora. "
+                            + "Confira a internet e se a função do "
+                            + "servidor já foi publicada. Nada foi "
+                            + "alterado nesta tentativa.";
+                    Toast.makeText(this, fail,
+                            Toast.LENGTH_LONG).show();
+                    if ("player".equals(section)) {
+                        status.setText(fail);
+                    }
+                });
+    }
+
+    // Busca por número para denúncia: acha a conta, mostra o
+    // que está acontecendo e permite suspender/bloquear pela
+    // moderação existente (moderation/{uid}). Só chega aqui
+    // quem passou na conferência Marco nº 1/supportAdmins.
+    private void addDeveloperUserSearch(LinearLayout parent) {
+        LinearLayout searchCard = card();
+        searchCard.addView(text("🔎 Buscar usuário por número",
+                "#FFFFFF", 22, true));
+        searchCard.addView(text("Para denúncia: digite o número "
+                + "do usuário, veja a conta e tome a providência.",
+                "#E8E8E8", 16, false));
+        EditText numberInput = input("Número do usuário (ex.: 4)", "");
+        numberInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        searchCard.addView(numberInput);
+        TextView result = text("", "#E8E8E8", 16, false);
+        result.setPadding(0, dp(12), 0, 0);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        Button search = button("Buscar pelo número", true);
+        search.setOnClickListener(v -> {
+            String typed = numberInput.getText().toString().trim();
+            long number;
+            try {
+                number = Long.parseLong(typed);
+            } catch (Exception e) {
+                result.setText("Digite só o número do usuário.");
+                return;
+            }
+            if (number <= 0) {
+                result.setText("Digite um número maior que zero.");
+                return;
+            }
+            result.setText("Procurando usuário nº " + number + "…");
+            actions.removeAllViews();
+            com.google.firebase.firestore.FirebaseFirestore
+                    .getInstance().collection("users")
+                    .whereEqualTo("memberNumber", number)
+                    .limit(2).get()
+                    .addOnSuccessListener(snapshot -> {
+                        if (!"player".equals(section)) return;
+                        if (snapshot == null || snapshot.isEmpty()) {
+                            result.setText("Não achei usuário com o nº "
+                                    + number + ".");
+                            return;
+                        }
+                        if (snapshot.size() > 1) {
+                            result.setText("Atenção: mais de uma conta "
+                                    + "com o nº " + number
+                                    + ". Confira no apoio antes de agir.");
+                            return;
+                        }
+                        com.google.firebase.firestore.DocumentSnapshot doc =
+                                snapshot.getDocuments().get(0);
+                        showDeveloperFoundUser(doc, number,
+                                result, actions);
+                    })
+                    .addOnFailureListener(e -> {
+                        if ("player".equals(section)) {
+                            result.setText("Não consegui buscar agora. "
+                                    + "Confira a internet e tente de novo.");
+                        }
+                    });
+        });
+        searchCard.addView(search);
+        searchCard.addView(result);
+        searchCard.addView(actions);
+        parent.addView(searchCard);
+    }
+
+    private String developerText(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            String field) {
+        String value = doc == null ? null : doc.getString(field);
+        return value == null ? "" : value.trim();
+    }
+
+    private void showDeveloperFoundUser(
+            com.google.firebase.firestore.DocumentSnapshot doc,
+            long number, TextView result, LinearLayout actions) {
+        String uid = doc.getId();
+        String name = developerText(doc, "displayName");
+        String username = developerText(doc, "username");
+        String identification = developerText(doc, "identification");
+        Boolean online = doc.getBoolean("online");
+        String vip = developerText(doc, "vipTier");
+        StringBuilder info = new StringBuilder();
+        info.append("Usuário nº ").append(number).append("\n");
+        info.append(name.isEmpty() ? "(sem nome)" : name);
+        if (!username.isEmpty()) info.append("  @").append(username);
+        info.append("\nIdentificação: ")
+                .append(identification.isEmpty()
+                        ? "(sem identificação)" : identification);
+        info.append("\nAgora: ")
+                .append(Boolean.TRUE.equals(online)
+                        ? "online" : "offline");
+        if (!vip.isEmpty()) info.append("\nPlano: ").append(vip);
+        result.setText(info.toString());
+        actions.removeAllViews();
+
+        Button profile = button("Ver perfil", false);
+        profile.setOnClickListener(v -> {
+            PublicProfileSearch.PublicProfile found =
+                    new PublicProfileSearch.PublicProfile();
+            found.uid = uid;
+            found.displayName = name;
+            found.username = username;
+            found.identification = identification;
+            found.memberNumber = number;
+            found.bio = developerText(doc, "bio");
+            found.photoUrl = developerText(doc, "photoUrl");
+            found.online = Boolean.TRUE.equals(online);
+            openRemoteProfile(found, "player");
+        });
+        actions.addView(profile);
+
+        Button suspend = button("Suspender por 7 dias", false);
+        suspend.setOnClickListener(v -> confirmDeveloperModeration(
+                uid, number, name, false, result));
+        actions.addView(suspend);
+
+        Button block = button("Bloquear conta", true);
+        block.setOnClickListener(v -> confirmDeveloperModeration(
+                uid, number, name, true, result));
+        actions.addView(block);
+
+        // O que está acontecendo: moderação atual, live e
+        // publicações recentes. Leituras assíncronas e limitadas.
+        com.google.firebase.firestore.FirebaseFirestore db =
+                com.google.firebase.firestore.FirebaseFirestore
+                        .getInstance();
+        db.collection("moderation").document(uid).get()
+                .addOnSuccessListener(mod -> {
+                    if (!"player".equals(section)) return;
+                    String state;
+                    if (mod == null || !mod.exists()) {
+                        state = "Moderação: nenhuma suspensão/bloqueio.";
+                    } else {
+                        Boolean banned = mod.getBoolean("banned");
+                        Long until = mod.getLong("suspendedUntil");
+                        Long warnings = mod.getLong("warnings");
+                        Long reports = mod.getLong("reportCount");
+                        state = "Moderação: "
+                                + (Boolean.TRUE.equals(banned)
+                                        ? "conta bloqueada"
+                                        : until != null && until
+                                                > System.currentTimeMillis()
+                                                ? "suspenso até "
+                                                        + new java.text
+                                                                .SimpleDateFormat(
+                                                                "dd/MM/yyyy HH:mm",
+                                                                Locale.getDefault())
+                                                                .format(new java.util.Date(until))
+                                                : "sem suspensão ativa")
+                                + " • advertências "
+                                + (warnings == null ? 0 : warnings)
+                                + " • denúncias "
+                                + (reports == null ? 0 : reports);
+                    }
+                    result.setText(result.getText() + "\n" + state);
+                })
+                .addOnFailureListener(e -> {
+                    if ("player".equals(section)) {
+                        result.setText(result.getText()
+                                + "\nModeração: não consegui ler agora.");
+                    }
+                });
+        db.collection("liveSessions").document(uid).get()
+                .addOnSuccessListener(live -> {
+                    if (!"player".equals(section)
+                            || live == null || !live.exists()) return;
+                    Boolean active = live.getBoolean("active");
+                    if (Boolean.TRUE.equals(active)) {
+                        result.setText(result.getText()
+                                + "\n🔴 Está em live agora.");
+                    }
+                });
+        db.collection("videos")
+                .whereEqualTo("ownerUid", uid)
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("status", "approved")
+                .limit(5).get()
+                .addOnSuccessListener(videos -> {
+                    if (!"player".equals(section)
+                            || videos == null || videos.isEmpty()) return;
+                    StringBuilder recent = new StringBuilder(
+                            "\nPublicações públicas recentes:");
+                    for (com.google.firebase.firestore
+                            .DocumentSnapshot video
+                            : videos.getDocuments()) {
+                        String caption = developerText(video, "caption");
+                        if (caption.isEmpty()) {
+                            caption = developerText(video, "title");
+                        }
+                        String status = developerText(video, "status");
+                        recent.append("\n• ")
+                                .append(caption.isEmpty()
+                                        ? "(sem legenda)" : caption)
+                                .append(status.isEmpty()
+                                        ? "" : " [" + status + "]");
+                    }
+                    result.setText(result.getText()
+                            + recent.toString());
+                });
+    }
+
+    private void confirmDeveloperModeration(String uid, long number,
+            String name, boolean block, TextView result) {
+        String who = (name == null || name.isEmpty()
+                ? "usuário" : name) + " (nº " + number + ")";
+        new AlertDialog.Builder(this)
+                .setTitle(block ? "Bloquear conta?" : "Suspender por 7 dias?")
+                .setMessage(block
+                        ? "Bloquear a conta de " + who + "? "
+                                + "Ela não publica nem faz live."
+                        : "Suspender " + who + " por 7 dias? "
+                                + "Nesse período não publica nem faz live.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton(block ? "Bloquear" : "Suspender",
+                        (dialog, which) -> {
+                            long now = System.currentTimeMillis();
+                            Map<String, Object> data = new HashMap<>();
+                            data.put("memberNumber", number);
+                            data.put("updatedAt", now);
+                            data.put("suspensionReason",
+                                    "Denúncia analisada pelo desenvolvedor");
+                            if (block) {
+                                data.put("banned", true);
+                            } else {
+                                data.put("suspendedFrom", now);
+                                data.put("suspendedUntil",
+                                        now + 7L * 24 * 60 * 60 * 1000);
+                            }
+                            com.google.firebase.firestore
+                                    .FirebaseFirestore.getInstance()
+                                    .collection("moderation")
+                                    .document(uid)
+                                    .set(data, SetOptions.merge())
+                                    .addOnSuccessListener(done -> {
+                                        Toast.makeText(this,
+                                                block ? "Conta bloqueada."
+                                                        : "Usuário suspenso por 7 dias.",
+                                                Toast.LENGTH_LONG).show();
+                                        if ("player".equals(section)) {
+                                            result.setText(result.getText()
+                                                    + "\n✅ "
+                                                    + (block
+                                                            ? "Conta bloqueada agora."
+                                                            : "Suspenso por 7 dias agora."));
+                                        }
+                                    })
+                                    .addOnFailureListener(e ->
+                                            Toast.makeText(this,
+                                                    "Não consegui aplicar agora. "
+                                                            + "Confira a internet/permissão do apoio.",
+                                                    Toast.LENGTH_LONG).show());
+                        })
+                .show();
+    }
+
+    private void showDeveloperWorkspace(TextView status) {
+        status.setText("✅ Acesso liberado, Marco Lopes.");
+        LinearLayout card = card();
+        card.addView(text("🛠️ Área de trabalho", "#FFFFFF", 22, true));
+        card.addView(text("Espaço só seu para anotações e comandos de trabalho. Nada do antigo Player ficou aqui.", "#E8E8E8", 16, false));
+        content.addView(card);
+        addDeveloperCommands(content);
+        SharedPreferences prefs = VideoStore.prefs(this);
+        EditText notes = input("Anotações de trabalho do Marco",
+                prefs.getString("developer_notes", ""));
+        notes.setMinLines(5);
+        notes.setGravity(Gravity.TOP);
+        content.addView(notes);
+        Button save = button("Salvar anotações", true);
+        save.setOnClickListener(v -> {
+            prefs.edit().putString("developer_notes",
+                    notes.getText().toString()).apply();
+            Toast.makeText(this, "Anotações salvas.", Toast.LENGTH_SHORT).show();
+        });
+        content.addView(save);
+        Button support = button("Abrir apoio", false);
+        support.setOnClickListener(v -> show("support"));
+        content.addView(support);
+        Button update = button("Conferir atualização", false);
+        update.setOnClickListener(v -> checkForUpdate(false));
+        content.addView(update);
     }
 
     private void stopLocalPlayer() {
@@ -16894,95 +18735,6 @@ public class MainActivity extends Activity {
         localPlayingTitle = "";
         localPlayingArtist = "";
         localPlayerPaused = false;
-    }
-
-    private void playLocalRelative(int step) {
-        if (localSongUris.isEmpty()) {
-            Toast.makeText(this, "Escolha uma música da lista primeiro.",
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        int next = localSongIndex + step;
-        if (next < 0) next = localSongUris.size() - 1;
-        if (next >= localSongUris.size()) next = 0;
-        String[] info = localSongInfos.get(next);
-        playLocalAudio(localSongUris.get(next), info[0], info[1], next);
-    }
-
-    private void adjustPlayerVolume(boolean up) {
-        AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        if (audio != null) {
-            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
-                    up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
-                    AudioManager.FLAG_SHOW_UI);
-        }
-    }
-
-    // Botão do meio da barrinha de volume: um toque deixa o volume
-    // bem no meio (metade do máximo do celular).
-    private void setPlayerVolumeMedium() {
-        AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        if (audio != null) {
-            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC,
-                    Math.max(1, max / 2), AudioManager.FLAG_SHOW_UI);
-        }
-    }
-
-    // Botão redondo de gelatina do Player: brilho claro em cima,
-    // cor viva no meio, sombra embaixo e borda brilhante, igual à
-    // imagem enviada. Tamanho fixo em dp para os três caberem lado
-    // a lado na mesma barrinha.
-    private Button jellyButton(String label, int sizeDp,
-                               String light, String middle, String dark) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setTextSize(sizeDp >= 90 ? 34 : 28);
-        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        button.setTextColor(Color.WHITE);
-        button.setShadowLayer(dp(2), 0, dp(1), Color.parseColor(dark));
-        button.setPadding(0, 0, 0, 0);
-        button.setMinWidth(0);
-        button.setMinHeight(0);
-        GradientDrawable gel = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.parseColor(light), Color.parseColor(middle),
-                        Color.parseColor(dark)});
-        gel.setShape(GradientDrawable.OVAL);
-        gel.setStroke(dp(3), Color.parseColor(light));
-        button.setBackground(gel);
-        button.setElevation(dp(6));
-        LinearLayout.LayoutParams params =
-                new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
-        params.setMargins(dp(10), dp(14), dp(10), 0);
-        button.setLayoutParams(params);
-        return button;
-    }
-
-    private void tickPlayerProgress() {
-        if (playerTickRunning) return;
-        playerTickRunning = true;
-        handler.postDelayed(new Runnable() {
-            @Override public void run() {
-            if (!"player".equals(section)) {
-                playerTickRunning = false;
-                return;
-            }
-            if (localPlayer != null && playerSeekBar != null) {
-                try {
-                    int duration = localPlayer.getDuration();
-                    int position = localPlayer.getCurrentPosition();
-                    if (duration > 0) {
-                        playerSeekBar.setProgress(position * 1000 / duration);
-                        playerTimeCurrent.setText(formatDuration(position));
-                        playerTimeTotal.setText(formatDuration(duration));
-                    }
-                } catch (Exception ignored) {}
-            }
-            handler.postDelayed(this, 500);
-            }
-        }, 500);
     }
 
     private void showHelpCenter() {
