@@ -286,6 +286,51 @@ public class MainActivity extends Activity {
         });
         root.addView(compartilharConvite, Ui.lp());
 
+        // Compras de diamantes aguardando validação: liberar só se
+        // o Pix caiu; sem pagamento, recusar (não credita nada).
+        LinearLayout compras = new LinearLayout(this);
+        compras.setOrientation(LinearLayout.VERTICAL);
+        compras.setGravity(Gravity.CENTER_HORIZONTAL);
+        Button verCompras = Ui.button(this, "Compras aguardando validação");
+        verCompras.setOnClickListener(v -> {
+            if (!ApoioApp.unlocked) { route(); return; }
+            status.setText("Buscando compras aguardando...");
+            io.execute(() -> {
+                try {
+                    java.util.List<Rest.Msg> pendentes =
+                        Rest.pendingPurchases(this);
+                    ui.post(() -> {
+                        compras.removeAllViews();
+                        if (pendentes.isEmpty()) {
+                            status.setText("Nenhuma compra aguardando validação.");
+                            return;
+                        }
+                        status.setText(pendentes.size()
+                            + " compra(s) aguardando sua validação.");
+                        for (Rest.Msg m : pendentes) {
+                            compras.addView(Ui.label(this, m.text, 15,
+                                Color.rgb(255, 240, 200)), Ui.lp());
+                            Button liberar = Ui.button(this,
+                                "Liberar diamantes (Pix caiu)");
+                            liberar.setOnClickListener(x ->
+                                decidirCompra(m.id, true, verCompras));
+                            compras.addView(liberar, Ui.lp());
+                            Button recusar = Ui.button(this,
+                                "Recusar (sem pagamento)");
+                            recusar.setOnClickListener(x ->
+                                decidirCompra(m.id, false, verCompras));
+                            compras.addView(recusar, Ui.lp());
+                        }
+                    });
+                } catch (Throwable t) {
+                    ui.post(() -> status.setText(
+                        "Não consegui buscar compras: " + Rest.friendly(t)));
+                }
+            });
+        });
+        root.addView(verCompras, Ui.lp());
+        root.addView(compras, Ui.lp());
+
         Button permitir = Ui.button(this, "Permitir notificações");
         permitir.setOnClickListener(v -> {
             if (Build.VERSION.SDK_INT >= 33 && !Notify.temPermissao(this))
@@ -323,6 +368,26 @@ public class MainActivity extends Activity {
         if (Rest.loggedIn(this))
             uidView.setText("Seu código: " + Rest.uid(this));
         prepararIdentidade();
+    }
+
+    private void decidirCompra(String orderId, boolean approve,
+                               Button recarregar) {
+        status.setText(approve ? "Liberando diamantes..."
+            : "Recusando compra sem pagamento...");
+        io.execute(() -> {
+            try {
+                Rest.decideDiamondOrder(this, orderId, approve);
+                ui.post(() -> {
+                    status.setText(approve
+                        ? "Diamantes liberados na conta do comprador."
+                        : "Compra recusada. Nada foi creditado.");
+                    recarregar.performClick();
+                });
+            } catch (Throwable t) {
+                ui.post(() -> status.setText(
+                    "Não consegui decidir: " + Rest.friendly(t)));
+            }
+        });
     }
 
     /** Identidade anônima do aparelho no Firebase (por trás, sem

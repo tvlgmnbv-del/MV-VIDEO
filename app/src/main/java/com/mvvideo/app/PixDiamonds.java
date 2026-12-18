@@ -86,6 +86,7 @@ final class PixDiamonds {
     }
 
     static void createOrder(String uid, long memberNumber, String userName,
+                            String username, String identification,
                             String userEmail,
                             int diamonds, String clientOrderId,
                             OrderCallback callback) {
@@ -94,6 +95,10 @@ final class PixDiamonds {
         order.put("uid", uid);
         order.put("memberNumber", memberNumber);
         order.put("userName", userName == null ? "" : userName);
+        order.put("username", username == null ? ""
+                : username.replace("@", "").trim());
+        order.put("identification",
+                identification == null ? "" : identification);
         // E-mail do comprador: vai na mensagem Muse/Firebase do
         // Apoio ("tal e-mail comprou R$ X = Y diamantes").
         order.put("userEmail", userEmail == null ? "" : userEmail.trim());
