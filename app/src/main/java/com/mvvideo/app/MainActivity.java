@@ -10112,8 +10112,6 @@ public class MainActivity extends Activity {
             });
         }
         int likes = receivedLikesCount(mine);
-        int badgeLevel = ProfileStore.badgeLevelFor(published, likes, followers);
-        String badge = ProfileStore.badgeNameForLevel(badgeLevel);
 
         // Perfil estilo Kwai (0.47.5): foto redonda com anel verde à
         // esquerda, nome + selo + @ + bio à direita, estatísticas em 3
@@ -10128,6 +10126,17 @@ public class MainActivity extends Activity {
         topName.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         top.addView(topName);
+        // 0.47.78 (Marco): setinha de encaminhar o perfil no topo.
+        TextView topShare = text("➦", "#FFFFFF", 30, true);
+        topShare.setGravity(Gravity.CENTER);
+        topShare.setContentDescription("Encaminhar perfil");
+        topShare.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
+        final String topShareName = name;
+        final String topShareUsername = username;
+        final String topShareBio = bio;
+        topShare.setOnClickListener(v -> shareProfile(
+                topShareName, topShareUsername, topShareBio));
+        top.addView(topShare);
         TextView topDots = text("⋮", "#FFFFFF", 34, true);
         topDots.setGravity(Gravity.CENTER);
         topDots.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(52)));
@@ -10205,39 +10214,54 @@ public class MainActivity extends Activity {
         photoFrame.setOnClickListener(v -> chooseProfilePhoto());
         header.addView(photoFrame);
 
-        // Nome + selo de verificado + @ + bio, à direita da foto.
-        LinearLayout idBox = new LinearLayout(this);
-        idBox.setOrientation(LinearLayout.VERTICAL);
-        idBox.setPadding(dp(14), 0, 0, 0);
-        idBox.setLayoutParams(new LinearLayout.LayoutParams(
+        // 0.47.78 (Marco): ao lado da foto, Seguidores / Seguindo /
+        // Curtidas com os numeros, no formato da foto de referencia.
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        stats.setGravity(Gravity.CENTER_VERTICAL);
+        stats.setPadding(dp(8), 0, 0, 0);
+        stats.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        LinearLayout nameRow = new LinearLayout(this);
-        nameRow.setOrientation(LinearLayout.HORIZONTAL);
-        nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        nameRow.addView(text(name, "#FFFFFF", 22, true));
-        if (ProfileStore.isQualifiedUser(followers)) {
-            nameRow.addView(text(" ✓", "#2196F3", 22, true));
-        }
-        idBox.addView(nameRow);
-        long memberNumber = prefs.getLong("profile_member_number", 0);
-        // 0.47.42: embaixo do nome completo, a numeração do
-        // usuário no lugar do arroba: "nº 7 · meunome".
-        TextView handleView = text(memberNumber > 0
-                        ? "nº " + memberNumber + "  ·  "
-                                + username.replace("@", "")
-                        : username,
-                "#CFCFD8", 16, false);
-        handleView.setPadding(0, dp(2), 0, 0);
-        idBox.addView(handleView);
-        TextView bioView = text(bio.isEmpty() ? "Adicione uma biografia  ›" : bio,
-                bio.isEmpty() ? "#CFCFD8" : "#FFFFFF", 16, false);
-        bioView.setMaxLines(2);
-        bioView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        bioView.setPadding(0, dp(6), 0, 0);
-        bioView.setOnClickListener(v -> showEditProfile());
-        idBox.addView(bioView);
-        header.addView(idBox);
+        final String ownUid = myUid;
+        final String ownName = name;
+        stats.addView(profileStatClickable(formatCount(followers), "Seguidores",
+                v -> showPeopleList(ownUid, ownName, true)));
+        stats.addView(profileStatClickable(formatCount(following), "Seguindo",
+                v -> showPeopleList(ownUid, ownName, false)));
+        stats.addView(profileStat(formatCount(likes), "Curtidas"));
+        header.addView(stats);
         content.addView(header);
+
+        // Embaixo, sem "Distintivo": nome de identificacao sempre
+        // acompanhado do numero do usuario, genero e signo.
+        long memberNumber = prefs.getLong("profile_member_number", 0);
+        String identification = prefs.getString(
+                "profile_identification", "").trim();
+        if (identification.isEmpty()) {
+            identification = username.replace("@", "");
+        }
+        StringBuilder idLine = new StringBuilder(identification);
+        if (memberNumber > 0) {
+            idLine.append("  ·  nº ").append(memberNumber);
+        }
+        idLine.append("   ＋ ")
+                .append(gender.isEmpty() ? "Gênero" : gender)
+                .append("  ·  ")
+                .append(sign.isEmpty() ? "Signo" : sign);
+        TextView idView = text(idLine.toString(), "#CFCFD8", 16, false);
+        idView.setPadding(0, dp(4), 0, 0);
+        idView.setOnClickListener(v -> showEditProfile());
+        content.addView(idView);
+        // Sem "Adicione uma biografia...": a bio so aparece se a
+        // pessoa ja tiver escrito uma.
+        if (!bio.isEmpty()) {
+            TextView bioView = text(bio, "#FFFFFF", 16, false);
+            bioView.setMaxLines(2);
+            bioView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            bioView.setPadding(0, dp(6), 0, 0);
+            bioView.setOnClickListener(v -> showEditProfile());
+            content.addView(bioView);
+        }
 
         // Loja e Mochila no meio do perfil (Marco): quadradinho
         // "Loja" em cima, "Mochila" embaixo. Compra na Loja
@@ -10288,52 +10312,28 @@ public class MainActivity extends Activity {
         });
         content.addView(shopBackpack);
 
-        // Estatísticas em 3 colunas, com os números reais do usuário.
-        LinearLayout stats = new LinearLayout(this);
-        stats.setOrientation(LinearLayout.HORIZONTAL);
-        stats.setPadding(0, dp(10), 0, dp(4));
-        final String ownUid = myUid;
-        final String ownName = name;
-        stats.addView(profileStatClickable(formatCount(followers), "Seguidores",
-                v -> showPeopleList(ownUid, ownName, true)));
-        stats.addView(profileStatClickable(formatCount(following), "Seguindo",
-                v -> showPeopleList(ownUid, ownName, false)));
-        stats.addView(profileStat(formatCount(likes), "Curtidas"));
-        content.addView(stats);
-
         LinearLayout shortcuts = new LinearLayout(this);
         shortcuts.setOrientation(LinearLayout.HORIZONTAL);
         shortcuts.setPadding(0, dp(18), 0, dp(4));
+        // 0.47.78 (Marco): Central do Criador e Shop ViaLaxia,
+        // sem credito. A Atualizacao (setinha) fica junto para a
+        // pessoa continuar recebendo as versoes novas.
         shortcuts.addView(profileShortcut("⚡\nCentral do\nCriador", v -> { creatorReturn = "profile"; show("creator"); }));
-        shortcuts.addView(profileShortcut("🛍\nShopping", v -> show("mv_shop")));
-        shortcuts.addView(profileShortcut("💎\nDiamantes", v -> show("gifts")));
+        shortcuts.addView(profileShortcut("🛍\nShop\nViaLáxia", v -> show("mv_shop")));
         shortcuts.addView(updateShortcut());
-        shortcuts.addView(profileShortcut("◷\nHistórico de\nvisualização", v -> show("history")));
         content.addView(shortcuts);
 
-        // Botões estilo Kwai: Editar perfil + Compartilhar perfil. A
-        // Loja virtual continua no atalho Shopping acima (mesmo destino).
+        // 0.47.78 (Marco): Editar perfil + Adicionar amigos.
+        // Encaminhar o perfil foi para a setinha do topo.
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setPadding(0, dp(14), 0, dp(8));
-        Button edit = profileButton("✎ Editar perfil");
+        Button edit = profileButton("Editar perfil");
         edit.setOnClickListener(v -> showEditProfile());
         buttons.addView(edit);
-        // 0.47.15 (pedido do Marco): no meio, entre Editar e
-        // Compartilhar perfil, o link do aplicativo para divulgar.
-        Button shareApp = profileButton("Compartilhar link do aplicativo");
-        shareApp.setTextSize(14);
-        shareApp.setMaxLines(2);
-        shareApp.setOnClickListener(v -> shareAppLink());
-        buttons.addView(shareApp);
-        Button share = profileButton("➦ Compartilhar perfil");
-        // "username" é reatribuído acima, por isso não pode ir direto
-        // para dentro do clique: usam-se cópias finais dele e dos outros.
-        final String shareName = name;
-        final String shareUsername = username;
-        final String shareBio = bio;
-        share.setOnClickListener(v -> shareProfile(shareName, shareUsername, shareBio));
-        buttons.addView(share);
+        Button addFriends = profileButton("Adicionar amigos");
+        addFriends.setOnClickListener(v -> show("friends"));
+        buttons.addView(addFriends);
         content.addView(buttons);
 
         // 0.47.50 (Marco): botão verde do perfil oficial removido
@@ -10568,7 +10568,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView view = text(label, selected ? "#FFFFFF" : "#8E8E99", 16, selected);
+        TextView view = text(label, selected ? "#FFFFFF" : "#8E8E99", 22, selected);
         view.setGravity(Gravity.CENTER);
         view.setPadding(0, dp(10), 0, dp(8));
         box.addView(view);
@@ -10590,10 +10590,10 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(12), 0, dp(2));
-        row.addView(profileTabButton("▦ Publicações", "videos", refresh));
-        row.addView(profileTabButton("🔒 Privado", "private", refresh));
-        row.addView(profileTabButton("♡ Curtidos", "liked", refresh));
-        row.addView(profileTabButton("🔖 Salvos", "saved", refresh));
+        row.addView(profileTabButton("▦", "videos", refresh));
+        row.addView(profileTabButton("🔒", "private", refresh));
+        row.addView(profileTabButton("♡", "liked", refresh));
+        row.addView(profileTabButton("🔖", "saved", refresh));
         return row;
     }
 
