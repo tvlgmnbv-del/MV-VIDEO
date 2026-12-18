@@ -28,10 +28,24 @@ final class MarketBackpack {
     }
 
     static void buy(GiftShop.Gift gift, int quantity, Callback callback) {
+        buy(gift, quantity, "", callback);
+    }
+
+    /** Níquel compra tudo: consome o níquel da mochila no servidor. */
+    static void buyWithNickel(GiftShop.Gift gift, int quantity,
+                              String nickelItemId, Callback callback) {
+        buy(gift, quantity, nickelItemId, callback);
+    }
+
+    private static void buy(GiftShop.Gift gift, int quantity,
+                            String paymentItemId, Callback callback) {
         Map<String, Object> data = new HashMap<>();
         data.put("giftName", gift.name);
         data.put("quantity", Math.max(1, quantity));
         data.put("requestId", UUID.randomUUID().toString());
+        if (paymentItemId != null && !paymentItemId.isEmpty()) {
+            data.put("paymentItemId", paymentItemId);
+        }
         functions().getHttpsCallable("buyBackpackGift").call(data)
                 .addOnSuccessListener(result -> {
                     String remaining = "";
@@ -40,11 +54,18 @@ final class MarketBackpack {
                         remaining = " Saldo restante: 💎 "
                                 + ((Number) balance).longValue() + ".";
                     }
+                    String vip = "";
+                    Object tier = resultData(result).get("vipTier");
+                    if ("vip_pro".equals(tier)) {
+                        vip = " Sua conta virou VIP Pro 💎";
+                    } else if ("vip".equals(tier)) {
+                        vip = " Seu perfil virou VIP 💜";
+                    }
                     callback.onSuccess(
                             gift.emoji + " " + gift.name + " x"
                                     + Math.max(1, quantity)
                                     + " guardado na sua mochila 🎒"
-                                    + remaining);
+                                    + remaining + vip);
                 })
                 .addOnFailureListener(e -> callback.onError(message(e,
                         "Não consegui comprar agora. Seu saldo não "

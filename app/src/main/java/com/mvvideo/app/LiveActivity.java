@@ -523,7 +523,7 @@ public class LiveActivity extends Activity {
                 for (int i = 0; i < GiftShop.CATALOG.length; i++) {
                     GiftShop.Gift g = GiftShop.CATALOG[i];
                     labels[i] = g.emoji + " " + g.name + " — "
-                            + GiftShop.priceLabel(g.price)
+                            + GiftShop.priceLabel(g)
                             + (balance >= g.price
                                     ? "" : " (sem saldo)");
                 }
@@ -547,7 +547,7 @@ public class LiveActivity extends Activity {
                                     .setTitle("Comprar " + gift.emoji
                                             + " " + gift.name + "?")
                                     .setMessage("Custa "
-                                            + GiftShop.priceLabel(gift.price)
+                                            + GiftShop.priceLabel(gift)
                                             + ". Seu saldo: 💎 "
                                             + balance
                                             + ". Vai restar: 💎 "
@@ -702,7 +702,7 @@ public class LiveActivity extends Activity {
             for (int i = 0; i < GiftShop.CATALOG.length; i++) {
                 GiftShop.Gift g = GiftShop.CATALOG[i];
                 labels[i] = g.emoji + " " + g.name + " — "
-                        + GiftShop.priceLabel(g.price)
+                        + GiftShop.priceLabel(g)
                         + (balance >= g.price ? "" : " (sem saldo)");
             }
             new AlertDialog.Builder(this)
@@ -770,6 +770,10 @@ public class LiveActivity extends Activity {
                 data.put("startedAt", liveStartedAt);
             }
             data.put("desejoMeta", desejoMeta);
+            if ("vip_pro".equals(VideoStore.prefs(this)
+                    .getString("profile_vip_tier", ""))) {
+                data.put("distributionBoost", 2);
+            }
             data.put("updatedAt", System.currentTimeMillis());
             com.google.firebase.firestore.FirebaseFirestore.getInstance()
                     .collection("liveSessions").document(uid)

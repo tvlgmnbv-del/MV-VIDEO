@@ -649,6 +649,9 @@ final class AccountSync {
                         copyIfPresent(existingUser, profile, "followingCount");
                         copyIfPresent(existingUser, profile, "likeCount");
                         copyIfPresent(existingUser, profile, "createdAt");
+                        copyIfPresent(existingUser, profile, "vipTier");
+                        copyIfPresent(existingUser, profile, "vipSince");
+                        copyIfPresent(existingUser, profile, "distributionBoost");
                         oldUsername = textField(existingUser, "username");
                         existingIdentification = textField(existingUser, "identification");
                         Long number = null;

@@ -2742,6 +2742,7 @@ public class MainActivity extends Activity {
                         .addOnSuccessListener(snap -> {
                             java.util.List<String> labels = new java.util.ArrayList<>();
                             java.util.List<String[]> hosts = new java.util.ArrayList<>();
+                            java.util.List<Long> boosts = new java.util.ArrayList<>();
                             long cutoff = System.currentTimeMillis() - 10 * 60_000L;
                             for (com.google.firebase.firestore.QueryDocumentSnapshot doc : snap) {
                                 String uid = doc.getString("uid");
@@ -2753,7 +2754,25 @@ public class MainActivity extends Activity {
                                 labels.add("🔴 " + (name == null || name.isEmpty() ? "Live" : name)
                                         + " (@" + (username == null ? "" : username) + ")");
                                 hosts.add(new String[]{uid, username == null ? "" : username});
+                                Long boost = doc.getLong("distributionBoost");
+                                boosts.add(boost == null ? 0L : boost);
                             }
+                            // VIP Pro: live com entrega maior primeiro.
+                            java.util.List<Integer> order =
+                                    new java.util.ArrayList<>();
+                            for (int i = 0; i < hosts.size(); i++) order.add(i);
+                            order.sort((a, b) -> Long.compare(
+                                    boosts.get(b), boosts.get(a)));
+                            java.util.List<String> sortedLabels =
+                                    new java.util.ArrayList<>();
+                            java.util.List<String[]> sortedHosts =
+                                    new java.util.ArrayList<>();
+                            for (int i : order) {
+                                sortedLabels.add(labels.get(i));
+                                sortedHosts.add(hosts.get(i));
+                            }
+                            labels = sortedLabels;
+                            hosts = sortedHosts;
                             if (labels.isEmpty()) {
                                 showSimpleFeedMessage("Live", "Nenhuma live ao vivo agora.\n\nToque no + e escolha Ao Vivo para iniciar a sua. Live só para maiores de 18 anos, idade conferida pela data de nascimento, sem facial.");
                                 return;
@@ -3734,6 +3753,10 @@ public class MainActivity extends Activity {
         List<VideoStore.VideoItem> catalog = buildCatalogForFeed();
         if (searchQuery.isEmpty()) {
             Collections.shuffle(catalog, new Random());
+            // VIP Pro: vídeos com entrega maior vêm antes,
+            // mantendo a mistura dentro de cada grupo.
+            catalog.sort((a, b) -> Integer.compare(
+                    b.distributionBoost, a.distributionBoost));
         }
         List<VideoStore.VideoItem> filtered =
                 filterFeedItems(catalog, false);
@@ -10252,6 +10275,35 @@ public class MainActivity extends Activity {
         idView.setPadding(0, dp(4), 0, 0);
         idView.setOnClickListener(v -> showEditProfile());
         content.addView(idView);
+        // VIP (Alexandrita) / VIP Pro (Diamante), gravado pelo
+        // servidor na compra; aqui só mostra e atualiza o cache.
+        final TextView vipView = text("", "#FFD700", 16, true);
+        vipView.setPadding(0, dp(4), 0, 0);
+        String cachedVip = prefs.getString("profile_vip_tier", "");
+        if ("vip_pro".equals(cachedVip)) {
+            vipView.setText("💎 VIP Pro — entrega maior de vídeos e lives");
+        } else if ("vip".equals(cachedVip)) {
+            vipView.setText("💜 VIP — compras liberadas");
+        }
+        content.addView(vipView);
+        if (AccountSync.isSignedIn()) {
+            com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                    .collection("users").document(myUid).get()
+                    .addOnSuccessListener(doc -> {
+                        if (vipView.getParent() == null || doc == null
+                                || !doc.exists()) return;
+                        String tier = doc.getString("vipTier");
+                        prefs.edit().putString("profile_vip_tier",
+                                tier == null ? "" : tier).apply();
+                        if ("vip_pro".equals(tier)) {
+                            vipView.setText("💎 VIP Pro — entrega maior de vídeos e lives");
+                        } else if ("vip".equals(tier)) {
+                            vipView.setText("💜 VIP — compras liberadas");
+                        } else {
+                            vipView.setText("");
+                        }
+                    });
+        }
         // Sem "Adicione uma biografia...": a bio so aparece se a
         // pessoa ja tiver escrito uma.
         if (!bio.isEmpty()) {
@@ -13644,6 +13696,38 @@ public class MainActivity extends Activity {
     private int giftQuantity = 1;
 
 
+    private void doBuyGift(GiftShop.Gift gift, int quantity,
+                           String nickelItemId, Button buy,
+                           TextView announce) {
+        buy.setEnabled(false);
+        MarketBackpack.Callback callback = new MarketBackpack.Callback() {
+            @Override public void onSuccess(String message) {
+                buy.setEnabled(true);
+                if ("Alexandrita".equals(gift.name)) {
+                    VideoStore.prefs(MainActivity.this).edit()
+                            .putString("profile_vip_tier", "vip").apply();
+                } else if ("Diamante".equals(gift.name)) {
+                    VideoStore.prefs(MainActivity.this).edit()
+                            .putString("profile_vip_tier", "vip_pro")
+                            .apply();
+                }
+                announce.setText(message);
+                Toast.makeText(MainActivity.this, message,
+                        Toast.LENGTH_LONG).show();
+            }
+            @Override public void onError(String message) {
+                buy.setEnabled(true);
+                announce.setText(message);
+            }
+        };
+        if (nickelItemId == null || nickelItemId.isEmpty()) {
+            MarketBackpack.buy(gift, quantity, callback);
+        } else {
+            MarketBackpack.buyWithNickel(gift, quantity,
+                    nickelItemId, callback);
+        }
+    }
+
     private void showGiftShop(final String myUid, final String tab) {
         content.removeAllViews();
         contentScroll.scrollTo(0, 0);
@@ -13871,7 +13955,7 @@ public class MainActivity extends Activity {
                 name.setGravity(Gravity.CENTER);
                 name.setMaxLines(2);
                 cell.addView(name);
-                TextView price = text(GiftShop.priceLabel(gift.price),
+                TextView price = text(GiftShop.priceLabel(gift),
                         "#FFD54F", 11, true);
                 price.setGravity(Gravity.CENTER);
                 cell.addView(price);
@@ -13956,48 +14040,75 @@ public class MainActivity extends Activity {
             DiamondStore.fetchBalance(new DiamondStore.WalletCallback() {
                 @Override public void onResult(long balance,
                                                long received) {
-                    buy.setEnabled(true);
-                    if (balance < cost) {
-                        announce.setText("Saldo insuficiente: "
-                                + gift.name + " custa 💎 " + cost
-                                + " e seu saldo é 💎 " + balance + ".");
-                        return;
-                    }
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("Comprar para a mochila")
-                            .setMessage(gift.emoji + " " + gift.name
-                                    + " x" + quantity
-                                    + "\nPreço: "
-                                    + GiftShop.priceLabel(gift.price)
-                                    + "\n\nCusto: 💎 " + cost
-                                    + "\nSeu saldo: 💎 " + balance
-                                    + "\nVai restar: 💎 "
-                                    + (balance - cost)
-                                    + "\n\nO presente vai para a sua "
-                                    + "mochila e você envia quando "
-                                    + "quiser, sem pagar de novo.")
-                            .setPositiveButton("Comprar", (d, w) -> {
-                                buy.setEnabled(false);
-                                MarketBackpack.buy(gift, quantity,
-                                        new MarketBackpack.Callback() {
-                                    @Override public void onSuccess(
-                                            String message) {
-                                        buy.setEnabled(true);
-                                        announce.setText(message);
-                                        Toast.makeText(
-                                                MainActivity.this,
-                                                message,
-                                                Toast.LENGTH_LONG).show();
+                    // Níquel compra tudo: procura níquel na mochila.
+                    com.google.firebase.firestore.FirebaseFirestore
+                            .getInstance().collection("backpackItems")
+                            .whereEqualTo("ownerUid", myUid)
+                            .whereEqualTo("giftName", "Níquel")
+                            .limit(20).get()
+                            .addOnSuccessListener(bag -> {
+                                String nickelId = "";
+                                for (com.google.firebase.firestore
+                                        .QueryDocumentSnapshot doc : bag) {
+                                    Long qty = doc.getLong("quantity");
+                                    if (qty != null && qty >= quantity) {
+                                        nickelId = doc.getId();
+                                        break;
                                     }
-                                    @Override public void onError(
-                                            String message) {
-                                        buy.setEnabled(true);
-                                        announce.setText(message);
-                                    }
-                                });
+                                }
+                                buy.setEnabled(true);
+                                boolean canNickel = !nickelId.isEmpty()
+                                        && !"Níquel".equals(gift.name);
+                                if (balance < cost && !canNickel) {
+                                    announce.setText("Saldo insuficiente: "
+                                            + gift.name + " custa 💎 "
+                                            + cost + " e seu saldo é 💎 "
+                                            + balance + ".");
+                                    return;
+                                }
+                                final String nickelItemId = nickelId;
+                                AlertDialog.Builder dialog =
+                                        new AlertDialog.Builder(
+                                                MainActivity.this)
+                                        .setTitle("Comprar para a mochila")
+                                        .setMessage(gift.emoji + " "
+                                                + gift.name + " x"
+                                                + quantity
+                                                + "\nPreço: "
+                                                + GiftShop.priceLabel(gift)
+                                                + "\n\nCusto: 💎 " + cost
+                                                + "\nSeu saldo: 💎 "
+                                                + balance
+                                                + (balance >= cost
+                                                        ? "\nVai restar: 💎 "
+                                                                + (balance - cost)
+                                                        : "")
+                                                + "\n\nO presente vai "
+                                                + "para a sua mochila e "
+                                                + "você envia quando "
+                                                + "quiser, sem pagar de "
+                                                + "novo.")
+                                        .setNegativeButton("Cancelar", null);
+                                if (balance >= cost) {
+                                    dialog.setPositiveButton("Comprar",
+                                            (d, w) -> doBuyGift(gift,
+                                                    quantity, "", buy,
+                                                    announce));
+                                }
+                                if (canNickel) {
+                                    dialog.setNeutralButton(
+                                            "Usar níquel 🪙",
+                                            (d, w) -> doBuyGift(gift,
+                                                    quantity, nickelItemId,
+                                                    buy, announce));
+                                }
+                                dialog.show();
                             })
-                            .setNegativeButton("Cancelar", null)
-                            .show();
+                            .addOnFailureListener(e -> {
+                                buy.setEnabled(true);
+                                announce.setText("Não consegui conferir "
+                                        + "sua mochila agora. Tente de novo.");
+                            });
                 }
                 @Override public void onError(String message) {
                     buy.setEnabled(true);

@@ -109,6 +109,11 @@ final class RemoteVideos {
         if (!payload.containsKey("randomOrder")) {
             payload.put("randomOrder", Math.random());
         }
+        // VIP Pro (Diamante): entrega maior de vídeos/lives.
+        if ("vip_pro".equals(VideoStore.prefs(context)
+                .getString("profile_vip_tier", ""))) {
+            payload.put("distributionBoost", 2);
+        }
         payload.put("allowAudioDownload", item.allowAudioDownload);
         payload.put("allowVideoOnlyDownload", item.allowVideoOnlyDownload);
         payload.put("aiInterference", item.aiInterference);
@@ -157,6 +162,7 @@ final class RemoteVideos {
                         payload.remove("searchTitle");
                         payload.remove("durationSeconds");
                         payload.remove("randomOrder");
+                        payload.remove("distributionBoost");
                         FirebaseBackend.videoDocument(item.id).set(payload)
                             .addOnSuccessListener(unused2 -> {
                                 VideoStore.updateSyncState(context, item.id, "synced");
@@ -963,6 +969,9 @@ final class RemoteVideos {
         Long durationSeconds = doc.getLong("durationSeconds");
         if (durationSeconds != null) video.durationSeconds = durationSeconds;
         video.thumbnailUrl = text(doc, "thumbnailUrl");
+        Long boost = doc.getLong("distributionBoost");
+        video.distributionBoost = boost == null ? 0
+                : (int) Math.max(0, Math.min(2, boost));
         video.remote = true;
         video.filePending = playbackUrl.isEmpty();
         video.status = text(doc, "status");
