@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("com.google.gms.google-services")
+    id("com.google.firebase.crashlytics")
 }
 
 android {
@@ -15,8 +16,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 146
-        versionName = "0.47.80"
+        versionCode = 147
+        versionName = "0.47.81"
         // Chaves lidas de variáveis de ambiente na hora de compilar; sem
         // valor por omissão e sem chave no código. Sem YOUTUBE_API_KEY a
         // busca fica só no Firebase (fallback desactivado).
@@ -94,8 +95,9 @@ dependencies {
     // ANR (Marco): Crashlytics registra crash e ANR
     // ("ViaLaxia nao esta respondendo") com a linha do
     // codigo, visivel no Firebase Console > Crashlytics.
-    // Versao vem do BOM acima; sem plugin de mapeamento
-    // porque a release nao minifica (isMinifyEnabled=false).
+    // Versao vem do BOM acima. O plugin do Crashlytics
+    // (topo deste arquivo) e obrigatorio: sem ele falta o
+    // mapping_file_id e o app fecha ao entrar (0.47.80).
     implementation("com.google.firebase:firebase-crashlytics")
     // 0.47.6 — Google Play Billing: compra de diamantes dentro do app.
     // O preço e os produtos vivem no Play Console; aqui só se vende.
