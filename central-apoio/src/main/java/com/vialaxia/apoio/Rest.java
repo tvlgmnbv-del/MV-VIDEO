@@ -120,6 +120,49 @@ public final class Rest {
         } catch (Throwable t) { return false; }
     }
 
+    /** Compras aguardando validação do Marco (admin_messages). */
+    public static List<Msg> pendingPurchases(Context c) throws Exception {
+        ensureAnonymous(c);
+        String json = fs(c, "GET", "admin_messages?pageSize=100", null);
+        List<Msg> out = new ArrayList<>();
+        JSONArray docs = new JSONObject(json).optJSONArray("documents");
+        if (docs != null) for (int i = 0; i < docs.length(); i++) {
+            JSONObject f = docs.getJSONObject(i).optJSONObject("fields");
+            if (f == null) continue;
+            if (!"compra-diamantes".equals(str(f, "source"))) continue;
+            if (!"aguardando_validacao".equals(str(f, "status"))) continue;
+            Msg m = new Msg();
+            m.id = str(f, "orderId");
+            m.text = str(f, "text");
+            m.when = time(f, "createdAt");
+            out.add(m);
+        }
+        out.sort((a, b) -> Long.compare(b.when, a.when));
+        return out;
+    }
+
+    /** Comando do Marco: liberar (credita uma vez) ou recusar
+     *  (não credita). O servidor confere supportAdmins. */
+    public static void decideDiamondOrder(Context c, String orderId,
+                                          boolean approve) throws Exception {
+        ensureAnonymous(c);
+        String token = ApoioApp.prefs(c).getString("id_token", "");
+        String url = "https://southamerica-east1-"
+            + BuildConfig.FIREBASE_PROJECT_ID
+            + ".cloudfunctions.net/decideDiamondOrder";
+        JSONObject data = new JSONObject();
+        data.put("orderId", orderId); data.put("approve", approve);
+        JSONObject body = new JSONObject(); body.put("data", data);
+        try {
+            http("POST", url, body.toString(), token, "application/json");
+        } catch (HttpError e) {
+            if (e.code != 401) throw e;
+            refresh(c);
+            token = ApoioApp.prefs(c).getString("id_token", "");
+            http("POST", url, body.toString(), token, "application/json");
+        }
+    }
+
     public static List<Doc> chats(Context c) throws Exception {
         return parseDocs(fs(c, "GET", "support_chats?pageSize=100", null), true);
     }
