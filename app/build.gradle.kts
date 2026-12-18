@@ -15,8 +15,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 145
-        versionName = "0.47.79"
+        versionCode = 146
+        versionName = "0.47.80"
         // Chaves lidas de variáveis de ambiente na hora de compilar; sem
         // valor por omissão e sem chave no código. Sem YOUTUBE_API_KEY a
         // busca fica só no Firebase (fallback desactivado).
@@ -69,6 +69,15 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // 0.47.80 Multi Engine Player Fallback Router: WebRTC e
+    // libVLC trazem o mesmo libc++_shared.so por ABI; sem
+    // pickFirst a compilacao para em arquivo duplicado.
+    packaging {
+        jniLibs {
+            pickFirsts.add("**/libc++_shared.so")
+        }
+    }
 }
 
 apply(from = "launcher-icon.gradle")
@@ -113,6 +122,24 @@ dependencies {
     // +14 MB no APK — conferir o tamanho real no GitHub Actions
     // antes de lançar na setinha.
     implementation("io.getstream:stream-webrtc-android:1.3.10")
+    // 0.47.80 (Marco: Multi Engine Player Fallback Router):
+    // libVLC e a reserva 1 quando o Media3 trava/da erro/nao
+    // carrega (um motor de cada vez, gerente em
+    // MultiEnginePlayerRouter). Licenca LGPL-2.1: mostrar a
+    // licenca e oferecer a fonte da biblioteca antes da Play
+    // Store (ver THIRD_PARTY_NOTICES.md). Tamanho: o AAR
+    // oficial tem ~88 MB com 4 ABIs; os abiFilters ARM acima
+    // cortam x86/x86_64, mas o APK ainda cresce dezenas de MB
+    // (conferir no GitHub Actions). Split por ABI cortaria
+    // esse peso quase pela metade, mas geraria varios APKs e
+    // quebraria a atualizacao por um APK unico na setinha -
+    // decisao do Marco antes de lancar. Versao 3.6.5 de
+    // proposito: estavel conhecida com compileSdk 35/AGP
+    // 8.7.3 deste projeto; subir depois de compilar/testar.
+    // libmpv (reserva 2) NAO entra: AAR exige minSdk 26
+    // (app e 24), wrapper Kotlin/coroutines e GPL-3.0-or-
+    // later; adaptador pronto no gerente, sem dependencia.
+    implementation("org.videolan.android:libvlc-all:3.6.5")
 }
 
 // 0.47.44
