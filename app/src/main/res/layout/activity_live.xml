@@ -205,7 +205,7 @@
             android:layout_height="wrap_content"
             android:gravity="center"
             android:padding="12dp"
-            android:text="⚠️ AVISO: Live somente para maiores de 18 anos. A verificação facial é obrigatória: se for detectado menor de idade, a live fica bloqueada permanentemente nesta conta (o resto da conta continua normal). Durante a live, gesto ou objeto sexual ou mostrar partes íntimas bloqueia a live na hora e permanentemente nesta conta."
+            android:text="⚠️ AVISO: Live somente para maiores de 18 anos. Sem facial: a idade é conferida pela data de nascimento ao iniciar, sem guardar a data completa. Menor tem só a live bloqueada nesta conta. Gesto ou objeto sexual ou partes íntimas também bloqueia a live nesta conta."
             android:textColor="#FFD54F"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -216,7 +216,7 @@
             android:layout_height="60dp"
             android:layout_marginTop="16dp"
             android:background="@drawable/bg_live_green"
-            android:text="Iniciar teste para live"
+            android:text="Conferir idade e iniciar live"
             android:textAllCaps="false"
             android:textColor="#FFFFFF"
             android:textSize="18sp"

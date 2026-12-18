@@ -5,9 +5,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.PointF;
 import android.graphics.SurfaceTexture;
-import android.media.FaceDetector;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -30,12 +28,12 @@ import android.widget.Toast;
 import com.google.firebase.firestore.FieldValue;
 import com.google.firebase.firestore.ListenerRegistration;
 
-import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Calendar;
 
 public class LiveActivity extends Activity {
     private static final int REQ_LIVE_PERMISSION = 61;
@@ -62,59 +60,26 @@ public class LiveActivity extends Activity {
     private HandlerThread thread;
     private Handler handler;
     private boolean live;
-    // Para que a câmera abriu: teste facial NÃO é live. Só o
-    // botão "Começar live" (depois de aprovado) marca ao vivo.
-    private boolean previewForFaceTest;
-    private boolean faceTestPassed;
-    private boolean faceTestRunning;
-    // 0.47.38: foto do Marco no meio da tela da live. Some assim
-    // que o teste facial começa e não fica durante a live.
-    private ImageView marcoPhoto;
-    // 0.47.39: aviso amarelo (só antes do teste), quadradinho de
-    // espectadores perto do LIVE e estado do teste facial guiado.
-    private TextView warning;
-    private TextView viewerCount;
-    private int viewerTotal;
-    // 0.47.56 (Marco, 2026-12-17): verificação da live SEM virar
-    // para os lados. Só a cabeça dentro do círculo, olhando para a
-    // câmera: o app tira automaticamente 2 ou 3 fotos sequenciais
-    // do rosto e manda pelo Firebase para o Marco conferir no
-    // Apoio (só admin vê, nada público). A pessoa pode começar e
-    // continuar a live pendente de avaliação (cantar, violão...);
-    // se o Marco concluir que é menor, o comando dele no Apoio
-    // bloqueia/cancela a live desta conta e impede novas. Maior
-    // aprovado fica aprovado. Dúvida/sem decisão = continua
-    // pendente, sem punição. Idade NÃO é automática: quem decide
-    // é o Marco olhando as fotos.
-    private static final int PHOTOS_MIN = 2;
-    private static final int PHOTOS_TARGET = 3;
-    private static final long PHOTO_INTERVAL_MS = 700L;
-    private static final long FACE_TEST_TIMEOUT_MS = 25_000L;
-    // Prazo curto da foto: 24 horas (esquema único com o Apoio
-    // 3.9.0). Sem decisão nesse prazo, as fotos são apagadas e
-    // a próxima live pede fotos novas, sem punição.
-    private static final long VERIFICATION_TTL_MS =
-            24L * 60L * 60L * 1000L;
-    private static final int MAX_PHOTO_BASE64_CHARS = 110_000;
-    // "none" | "pending" | "approved" | "blocked"
-    private String verificationState = "none";
-    private long verificationExpiresAtMillis;
-    private long verificationSubmittedAtMillis;
-    private final List<String> verificationPhotos =
-            Collections.synchronizedList(new ArrayList<>());
-    private int photoCapturesInFlight;
-    private long faceTestStartedAt;
-    private long lastPhotoAt;
-    private boolean verificationUploadResolved;
+    // 0.47.75 (Marco): SEM facial na live. Idade conferida pela
+    // data de nascimento digitada ao iniciar; a data completa
+    // NÃO é guardada — só maioridade + data da conferência.
+    private boolean ageVerified;
+    private String hostUid = "";
+    private String hostUsername = "";
+    private boolean viewerMode;
+    private Button giftButton;
+    private boolean giftSending;
+    private ListenerRegistration presenceListener;
+    private final Handler presenceHandler = new Handler();
+    private boolean presenceActive;
     private ListenerRegistration liveBlockListener;
-    private ListenerRegistration liveApprovalListener;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_live);
         preview = findViewById(R.id.live_preview);
-        installFaceOval();
+        installGiftButton();
         status = findViewById(R.id.live_status);
         viewers = findViewById(R.id.live_viewers);
         followersView = findViewById(R.id.live_followers);
@@ -125,23 +90,19 @@ public class LiveActivity extends Activity {
         warning = findViewById(R.id.live_warning);
         if (warning != null) {
             warning.setText("⚠️ AVISO: Live somente para maiores de "
-                    + "18 anos. Na verificação, coloque só a cabeça "
-                    + "dentro do círculo, olhando para a câmera — "
-                    + "não precisa virar para os lados. Serão "
-                    + "tiradas automaticamente 2 ou 3 fotos do seu "
-                    + "rosto e enviadas pelo Firebase para o Marco "
-                    + "conferir no Apoio (só ele vê, não é público). "
-                    + "Você pode fazer sua live enquanto ele avalia; "
-                    + "se ele concluir que é menor de idade, a live "
-                    + "é bloqueada/cancelada nesta conta (o resto da "
-                    + "conta continua normal). Gesto ou objeto "
+                    + "18 anos. Sem facial: ao iniciar, informe sua "
+                    + "data de nascimento para conferir a idade. "
+                    + "A data completa não fica guardada. Menor de "
+                    + "idade tem só a live bloqueada nesta conta "
+                    + "(o resto continua normal). Gesto ou objeto "
                     + "sexual ou mostrar partes íntimas durante a "
-                    + "live também bloqueia a live permanentemente "
-                    + "nesta conta. As fotos são apagadas após a "
-                    + "decisão ou no fim do prazo de validade.");
+                    + "live também bloqueia a live nesta conta.");
         }
         viewerCount = findViewById(R.id.live_viewer_count);
         setViewerCount(0);
+        hostUid = getIntent().getStringExtra("hostUid") == null ? "" : getIntent().getStringExtra("hostUid");
+        hostUsername = getIntent().getStringExtra("hostUsername") == null ? "" : getIntent().getStringExtra("hostUsername");
+        viewerMode = !hostUid.isEmpty() && !hostUid.equals(AccountSync.currentUid());
         followers = Math.max(0, VideoStore.prefs(this).getInt("profile_followers", 0));
         likes = 0;
         for (VideoStore.VideoItem video : VideoStore.loadForAccount(
@@ -157,12 +118,21 @@ public class LiveActivity extends Activity {
         loadCachedVerificationState();
         updateLiveGate(false);
         attachLiveListeners();
+        if (viewerMode) {
+            hideMarcoPhoto();
+            toggle.setText("🎁 Abrir minha Mochila");
+            status.setVisibility(android.view.View.VISIBLE);
+            status.setText("Você entrou na live de @" + hostUsername
+                    + ". Toque em 🎁 Mochila para enviar um presente ao dono da live.");
+            startPresence();
+        }
         findViewById(R.id.live_close).setOnClickListener(v -> finish());
         setupLiveControls();
         toggle.setOnClickListener(v -> {
-            if (live) stopLive();
-            else if (faceTestPassed) startLive();
-            else startFaceTest();
+            if (viewerMode) openBackpack();
+            else if (live) stopLive();
+            else if (ageVerified) startLive();
+            else askBirthDate();
         });
         toggle.setOnLongClickListener(v -> {
             if (live) {
@@ -177,45 +147,266 @@ public class LiveActivity extends Activity {
     }
 
 
-    // 0.47.38: ao iniciar o teste para live, a foto do meio some
-    // imediatamente, deixando o espaço limpo para a câmera/rosto
-    // da pessoa durante a verificação facial e a live. Se voltar
-    // ou cancelar sem live, a foto volta como era.
-    // 0.47.39: assim que o teste começa, foto E aviso amarelo
-    // somem e não voltam em nenhum estado do teste/live — a
-    // câmera da pessoa aparece limpa. Só voltam se cancelar,
-    // negar permissão ou o teste ficar inconclusivo sem live.
-    // Marco: é SÓ A CABEÇA dentro do círculo certinho — não o
-    // corpo inteiro e SEM virar para os lados. Cabeça no centro e
-    // tamanho certos dispara as fotos automáticas da verificação.
-    // Fora do círculo não tira foto e não pune: inconclusivo, sem
-    // bloqueio.
-    private void installFaceOval() {
+    // Botão 🎁 Mochila no lado superior, perto do contador de
+    // pessoas entrando (👤 + quadradinho no topo da tela).
+    private void installGiftButton() {
         android.view.ViewGroup parent =
                 (android.view.ViewGroup) preview.getParent();
-        faceOval = new android.view.View(this);
-        android.graphics.drawable.GradientDrawable oval =
-                new android.graphics.drawable.GradientDrawable();
-        oval.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        oval.setColor(android.graphics.Color.TRANSPARENT);
-        oval.setStroke(6, android.graphics.Color.rgb(34, 197, 94));
-        faceOval.setBackground(oval);
-        float density = getResources().getDisplayMetrics().density;
+        giftButton = new Button(this);
+        giftButton.setText("🎁 Mochila");
+        giftButton.setAllCaps(false);
+        giftButton.setTextColor(android.graphics.Color.WHITE);
+        giftButton.setTextSize(15);
+        giftButton.setBackgroundColor(android.graphics.Color.rgb(229, 57, 53));
+        float d = getResources().getDisplayMetrics().density;
         android.widget.FrameLayout.LayoutParams params =
                 new android.widget.FrameLayout.LayoutParams(
-                        (int) (250 * density), (int) (330 * density),
-                        android.view.Gravity.CENTER);
-        faceOval.setLayoutParams(params);
-        faceOval.setVisibility(android.view.View.GONE);
-        parent.addView(faceOval, 1);
+                        (int) (118 * d), (int) (48 * d),
+                        android.view.Gravity.TOP | android.view.Gravity.END);
+        params.topMargin = (int) (118 * d);
+        params.rightMargin = (int) (14 * d);
+        giftButton.setLayoutParams(params);
+        giftButton.setOnClickListener(v -> openBackpack());
+        parent.addView(giftButton);
     }
 
-    private void setFaceOvalVisible(boolean visible) {
-        if (faceOval != null) {
-            faceOval.setVisibility(visible
-                    ? android.view.View.VISIBLE
-                    : android.view.View.GONE);
+    // Mochila de quem entrou na live: mostra os presentes que a
+    // pessoa tem como enviar com o saldo dela (💎). Clicar num
+    // presente envia NA HORA para o dono da live, uma vez só:
+    // GiftShop.send é transação única (debita remetente, credita
+    // received do dono, registra giftEvents). Sem saldo, não
+    // envia. Trava giftSending impede toque duplo/duplicar.
+    private void openBackpack() {
+        if (!viewerMode) {
+            Toast.makeText(this, "A Mochila é para quem entra na live de outra pessoa presentear o dono da live.",
+                    Toast.LENGTH_LONG).show();
+            return;
         }
+        String myUid = AccountSync.currentUid();
+        if (myUid.isEmpty()) {
+            Toast.makeText(this, "Entre na sua conta para presentear.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                .collection("diamondWallets").document(myUid).get()
+                .addOnSuccessListener(wallet -> {
+            long balance = wallet.exists() && wallet.getLong("balance") != null
+                    ? wallet.getLong("balance") : 0L;
+            String[] labels = new String[GiftShop.CATALOG.length];
+            for (int i = 0; i < GiftShop.CATALOG.length; i++) {
+                GiftShop.Gift g = GiftShop.CATALOG[i];
+                labels[i] = g.emoji + " " + g.name + " — 💎 " + g.price
+                        + (balance >= g.price ? "" : " (sem saldo)");
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("🎁 Minha Mochila — saldo 💎 " + balance)
+                    .setItems(labels, (dialog, which) -> {
+                        GiftShop.Gift gift = GiftShop.CATALOG[which];
+                        if (giftSending) return;
+                        if (balance < gift.price) {
+                            Toast.makeText(this, "Sem saldo para esse presente. Compre diamantes pelo Pix para presentear.",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        giftSending = true;
+                        String fromName = VideoStore.prefs(this)
+                                .getString("profile_name", "");
+                        long fromNumber = VideoStore.prefs(this)
+                                .getLong("profile_member_number", 0L);
+                        GiftShop.send(myUid, fromName, fromNumber,
+                                hostUid, hostUsername, gift, 1,
+                                new GiftShop.SendCallback() {
+                            @Override public void onSent(long newBalance) {
+                                giftSending = false;
+                                status.setVisibility(android.view.View.VISIBLE);
+                                status.setText("🎉 Você enviou " + gift.emoji + " "
+                                        + gift.name + " para o dono da live! "
+                                        + "Saldo agora: 💎 " + newBalance);
+                                Toast.makeText(LiveActivity.this,
+                                        "Presente enviado 🎁", Toast.LENGTH_LONG).show();
+                            }
+                            @Override public void onError(String message) {
+                                giftSending = false;
+                                Toast.makeText(LiveActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    })
+                    .setNegativeButton("Fechar", null)
+                    .show();
+                })
+                .addOnFailureListener(e -> Toast.makeText(this,
+                        "Não consegui abrir sua Mochila agora. Verifique a internet.",
+                        Toast.LENGTH_LONG).show());
+    }
+
+    // Presença honesta no Firebase: dono grava liveSessions/{uid}
+    // ativa; quem entra grava viewers/{seuUid} com sinal a cada
+    // 30s e marca saída ao fechar. Contador do topo conta só
+    // quem está ativo com sinal recente (90s) — sobe ao entrar,
+    // desce ao sair. Sem servidor de transmissão ainda, isto
+    // conta presença real registrada, não inventa gente.
+    private void publishLiveSession(boolean active) {
+        String uid = AccountSync.currentUid();
+        if (uid.isEmpty() || viewerMode) return;
+        try {
+            Map<String, Object> data = new HashMap<>();
+            data.put("uid", uid);
+            data.put("username", VideoStore.prefs(this)
+                    .getString("profile_username", ""));
+            data.put("name", VideoStore.prefs(this)
+                    .getString("profile_name", ""));
+            data.put("active", active);
+            data.put("updatedAt", System.currentTimeMillis());
+            com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                    .collection("liveSessions").document(uid).set(data);
+        } catch (Exception ignored) { }
+    }
+
+    private void startPresence() {
+        String uid = AccountSync.currentUid();
+        if (uid.isEmpty()) return;
+        presenceActive = true;
+        if (viewerMode) {
+            Runnable beat = new Runnable() {
+                @Override public void run() {
+                    if (!presenceActive) return;
+                    writeViewerPresence(true);
+                    presenceHandler.postDelayed(this, 30_000L);
+                }
+            };
+            presenceHandler.post(beat);
+        } else {
+            // Dono: ouve quem entrou/saiu e atualiza o contador.
+            try {
+                presenceListener = com.google.firebase.firestore
+                        .FirebaseFirestore.getInstance()
+                        .collection("liveSessions").document(uid)
+                        .collection("viewers")
+                        .addSnapshotListener((snap, error) -> {
+                            if (snap == null) return;
+                            long cutoff = System.currentTimeMillis() - 90_000L;
+                            int count = 0;
+                            for (com.google.firebase.firestore
+                                    .QueryDocumentSnapshot doc : snap) {
+                                Long seen = doc.getLong("lastSeenAt");
+                                if (Boolean.TRUE.equals(doc.getBoolean("active"))
+                                        && seen != null && seen >= cutoff) count++;
+                            }
+                            setViewerCount(count);
+                        });
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void writeViewerPresence(boolean active) {
+        String uid = AccountSync.currentUid();
+        if (uid.isEmpty() || hostUid.isEmpty()) return;
+        try {
+            Map<String, Object> data = new HashMap<>();
+            data.put("uid", uid);
+            data.put("username", VideoStore.prefs(this)
+                    .getString("profile_username", ""));
+            data.put("active", active);
+            data.put("lastSeenAt", System.currentTimeMillis());
+            com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                    .collection("liveSessions").document(hostUid)
+                    .collection("viewers").document(uid).set(data);
+        } catch (Exception ignored) { }
+    }
+
+    private void stopPresence() {
+        presenceActive = false;
+        presenceHandler.removeCallbacksAndMessages(null);
+        if (viewerMode) writeViewerPresence(false);
+        if (presenceListener != null) presenceListener.remove();
+        presenceListener = null;
+    }
+
+    // Idade pela data de nascimento (Marco, 2026-12-17): sem
+    // facial, sem foto. Calcula na hora; maior libera, menor
+    // bloqueia só a live. Data completa nunca é salva.
+    private void askBirthDate() {
+        if (ModerationStore.isLiveBlocked(this)) {
+            updateLiveGate(false);
+            return;
+        }
+        EditText input = new EditText(this);
+        input.setHint("Dia/mês/ano — ex.: 18/09/2000");
+        input.setInputType(android.text.InputType.TYPE_CLASS_DATETIME
+                | android.text.InputType.TYPE_DATETIME_VARIATION_DATE);
+        new AlertDialog.Builder(this)
+                .setTitle("Sua data de nascimento")
+                .setMessage("Live é só para maiores de 18 anos. "
+                        + "Informe sua data de nascimento para "
+                        + "conferir a idade. A data completa não "
+                        + "fica guardada — só que a maioridade foi "
+                        + "conferida.")
+                .setView(input)
+                .setPositiveButton("Conferir e iniciar live", (d, w) ->
+                        checkBirthDate(input.getText().toString()))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void checkBirthDate(String raw) {
+        String digits = raw == null ? "" : raw.replaceAll("[^0-9]", "");
+        if (digits.length() != 8) {
+            Toast.makeText(this, "Escreva dia/mês/ano, ex.: 18/09/2000.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        int day = Integer.parseInt(digits.substring(0, 2));
+        int month = Integer.parseInt(digits.substring(2, 4));
+        int year = Integer.parseInt(digits.substring(4, 8));
+        Calendar birth = Calendar.getInstance();
+        birth.setLenient(false);
+        birth.set(year, month - 1, day, 0, 0, 0);
+        birth.set(Calendar.MILLISECOND, 0);
+        long birthMillis;
+        try {
+            birthMillis = birth.getTimeInMillis();
+        } catch (Exception e) {
+            Toast.makeText(this, "Data de nascimento inválida. Confira dia/mês/ano.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Calendar now = Calendar.getInstance();
+        if (birthMillis > now.getTimeInMillis() || year < 1900) {
+            Toast.makeText(this, "Data de nascimento inválida. Confira dia/mês/ano.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        int age = now.get(Calendar.YEAR) - year;
+        if (now.get(Calendar.MONTH) < month - 1
+                || (now.get(Calendar.MONTH) == month - 1
+                    && now.get(Calendar.DAY_OF_MONTH) < day)) age--;
+        if (age < 18) {
+            blockLivePermanently("menor de idade pela data de nascimento informada para live");
+            return;
+        }
+        ageVerified = true;
+        long checkedAt = System.currentTimeMillis();
+        VideoStore.prefs(this).edit()
+                .putBoolean("live_age_verified", true)
+                .putLong("live_age_checked_at", checkedAt)
+                .apply();
+        String uid = AccountSync.currentUid();
+        if (!uid.isEmpty()) {
+            try {
+                Map<String, Object> data = new HashMap<>();
+                data.put("uid", uid);
+                data.put("adult", true);
+                data.put("checkedAt", FieldValue.serverTimestamp());
+                data.put("source", "birthdate");
+                com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                        .collection("liveAgeChecks").document(uid).set(data);
+            } catch (Exception ignored) { }
+        }
+        hideMarcoPhoto();
+        updateLiveGate(false);
+        startLive();
     }
 
     private void hideMarcoPhoto() {
@@ -228,7 +419,7 @@ public class LiveActivity extends Activity {
     }
 
     private void showMarcoPhoto() {
-        if (live || faceTestRunning || faceTestPassed) {
+        if (live || false || ageVerified) {
             hideMarcoPhoto();
             return;
         }
@@ -317,7 +508,6 @@ public class LiveActivity extends Activity {
             return;
         }
         hideMarcoPhoto();
-        previewForFaceTest = false;
         paused = false;
         status.setText("Retomando a live…");
         updateLiveControls();
@@ -490,35 +680,18 @@ public class LiveActivity extends Activity {
     }
 
     private void loadCachedVerificationState() {
-        verificationState = VideoStore.prefs(this)
-                .getString("live_verification_status", "none");
-        verificationExpiresAtMillis = VideoStore.prefs(this)
-                .getLong("live_verification_expires_at", 0L);
-        verificationSubmittedAtMillis = VideoStore.prefs(this)
-                .getLong("live_verification_submitted_at", 0L);
-        if ("approved".equals(verificationState)) {
-            faceTestPassed = true;
-        } else if ("pending".equals(verificationState)
-                && verificationExpiresAtMillis
-                        > System.currentTimeMillis()) {
-            // Fotos já enviadas e dentro do prazo: pode fazer live
-            // pendente sem tirar foto de novo a cada live.
-            faceTestPassed = true;
-        }
-        if (ModerationStore.isLiveBlocked(this)) {
-            verificationState = "blocked";
-            faceTestPassed = false;
-        }
+        // Maioridade já conferida pela data de nascimento fica
+        // lembrada (sem a data). Aprovação antiga também vale.
+        ageVerified = VideoStore.prefs(this)
+                .getBoolean("live_age_verified", false)
+                || "approved".equals(VideoStore.prefs(this)
+                        .getString("live_verification_status", "none"));
+        if (ModerationStore.isLiveBlocked(this)) ageVerified = false;
     }
 
     private void saveCachedVerificationState() {
         VideoStore.prefs(this).edit()
-                .putString("live_verification_status",
-                        verificationState)
-                .putLong("live_verification_expires_at",
-                        verificationExpiresAtMillis)
-                .putLong("live_verification_submitted_at",
-                        verificationSubmittedAtMillis)
+                .putBoolean("live_age_verified", ageVerified)
                 .apply();
     }
 
@@ -528,13 +701,13 @@ public class LiveActivity extends Activity {
         // aprovado OU verificação pendente (fotos com o Marco)
         // pode começar/continuar a live; bloqueado nesta conta
         // não faz mais live (resto da conta normal).
-        if (faceTestPassed || live || faceTestRunning) hideMarcoPhoto();
+        if (ageVerified || live || false) hideMarcoPhoto();
         if (!live) {
             boolean blocked = ModerationStore.isLiveBlocked(this);
             toggle.setEnabled(!blocked);
             toggle.setText(blocked ? "Live bloqueada nesta conta"
-                    : (faceTestPassed ? "Começar live"
-                            : "Iniciar teste para live"));
+                    : (ageVerified ? "Começar live"
+                            : "Conferir idade e iniciar live"));
             if (blocked) {
                 status.setVisibility(android.view.View.VISIBLE);
                 status.setText("A live está bloqueada permanentemente nesta conta. "
@@ -553,6 +726,14 @@ public class LiveActivity extends Activity {
                     new AccountSync.Callback() {
                         @Override public void onSuccess(String m) {
                             attachLiveListeners();
+        if (viewerMode) {
+            hideMarcoPhoto();
+            toggle.setText("🎁 Abrir minha Mochila");
+            status.setVisibility(android.view.View.VISIBLE);
+            status.setText("Você entrou na live de @" + hostUsername
+                    + ". Toque em 🎁 Mochila para enviar um presente ao dono da live.");
+            startPresence();
+        }
                         }
                         @Override public void onError(String m) { }
                     });
@@ -579,81 +760,21 @@ public class LiveActivity extends Activity {
                             }
                         });
             }
-            // A foto é só do admin: este app NÃO lê
-            // liveVerifications/{uid}. A decisão do Marco chega
-            // por liveApprovals/{uid} (aprovado/dúvida, sem foto)
-            // e liveBlocks/{uid} (bloqueio), documentos por uid
-            // que o dono pode ler.
-            if (liveApprovalListener == null) {
-                liveApprovalListener = db
-                        .collection("liveApprovals")
-                        .document(uid)
-                        .addSnapshotListener((doc, error) -> {
-                            if (doc == null || !doc.exists()) return;
-                            applyApprovalDocument(doc);
-                        });
-            }
         } catch (Exception ignored) {
         }
     }
 
-    // Decisão do Marco sem foto: liveApprovals/{uid}.
-    // liveApproved=true/status=approved: maior aprovado, fica
-    // aprovado. status=doubt com decidedAtMillis DEPOIS do envio
-    // local: dúvida — não aprova, não bloqueia, não encerra a
-    // live atual, mas a próxima pede fotos novas. Espelho de
-    // dúvida antigo (antes de um reenvio) é ignorado.
-    private void applyApprovalDocument(
-            com.google.firebase.firestore.DocumentSnapshot doc) {
-        if (ModerationStore.isLiveBlocked(this)) return;
-        if (Boolean.TRUE.equals(doc.getBoolean("liveApproved"))) {
-            verificationState = "approved";
-            faceTestPassed = true;
-            saveCachedVerificationState();
-            if (live) {
-                status.setText("Verificação aprovada ✅ "
-                        + "Sua live continua normalmente.");
-            } else if (!faceTestRunning) {
-                status.setVisibility(android.view.View.VISIBLE);
-                status.setText("Verificação aprovada ✅ "
-                        + "Você pode iniciar a live agora.");
-                updateLiveGate(true);
-            }
-            return;
-        }
-        if (!"doubt".equals(doc.getString("status"))) return;
-        Long decided = doc.getLong("decidedAtMillis");
-        if (decided == null
-                || decided <= verificationSubmittedAtMillis) return;
-        if (!"pending".equals(verificationState)
-                && !"none".equals(verificationState)) return;
-        verificationState = "none";
-        verificationExpiresAtMillis = 0L;
-        faceTestPassed = false;
-        saveCachedVerificationState();
-        if (live) {
-            status.setVisibility(android.view.View.VISIBLE);
-            status.setText("O Marco ficou em dúvida na "
-                    + "verificação. Esta live continua, mas a "
-                    + "próxima vai pedir as fotos de novo.");
-        } else if (!faceTestRunning) {
-            updateLiveGate(true);
-        }
-    }
-
-    // Bloqueio vindo do Apoio/Firebase: encerra a live agora (se
+    // Bloqueio vindo do Firebase/Firebase: encerra a live agora (se
     // estiver ao vivo ou pausada), impede novas lives nesta conta
     // e mantém o resto da conta normal.
     private void applyRemoteLiveBlock(String reason) {
         boolean wasLive = live || paused;
-        verificationState = "blocked";
-        faceTestPassed = false;
-        faceTestRunning = false;
+        ageVerified = false;
+        false = false;
         saveCachedVerificationState();
         ModerationStore.blockLivePermanently(this, reason);
         if (wasLive) stopLive();
         else closeCamera();
-        setFaceOvalVisible(false);
         status.setVisibility(android.view.View.VISIBLE);
         status.setText("Live bloqueada nesta conta: " + reason
                 + ". O resto da sua conta continua normal.");
@@ -670,8 +791,7 @@ public class LiveActivity extends Activity {
     // no Firebase. A conta em si não é banida por isto.
     private void blockLivePermanently(String reason) {
         stopLive();
-        faceTestPassed = false;
-        verificationState = "blocked";
+        ageVerified = false;
         saveCachedVerificationState();
         ModerationStore.blockLivePermanently(this, reason);
         String uid = AccountSync.currentUid();
@@ -690,7 +810,7 @@ public class LiveActivity extends Activity {
         status.setVisibility(android.view.View.VISIBLE);
         status.setText("Live bloqueada permanentemente nesta conta: " + reason
                 + ". O resto da sua conta continua normal.");
-        faceTestRunning = false;
+        false = false;
         hideMarcoPhoto();
         updateLiveGate(false);
     }
@@ -706,507 +826,6 @@ public class LiveActivity extends Activity {
         blockLivePermanently(
                 "gesto/objeto sexual ou partes íntimas durante a live");
         Toast.makeText(this, "Live encerrada e bloqueada nesta conta.",
-                Toast.LENGTH_LONG).show();
-    }
-
-    // Verificação para live (0.47.56, Marco): câmera frontal, só
-    // a cabeça dentro do círculo olhando para a câmera — NÃO vira
-    // para os lados. Com a cabeça certinha no círculo, 2 ou 3
-    // fotos sequenciais são tiradas automaticamente e enviadas
-    // pelo Firebase para o Marco conferir no Apoio (documento
-    // liveVerifications/{uid}, foto só do admin; decisão volta
-    // por liveApprovals/liveBlocks, sem foto).
-    // A pessoa pode começar/continuar a live pendente enquanto o
-    // Marco avalia; maior aprovado fica aprovado, menor decidido
-    // por ele bloqueia só a live desta conta (ouvinte acima
-    // encerra na hora). Dúvida/sem decisão não pune: continua
-    // pendente. Inconclusivo (cabeça fora do círculo, pouca luz)
-    // não libera desta vez e não bloqueia ninguém. Idade não é
-    // calculada pelo app: quem decide é o Marco olhando as fotos.
-    private void startFaceTest() {
-        if (ModerationStore.isLiveBlocked(this)) {
-            updateLiveGate(false);
-            return;
-        }
-        if (faceTestRunning) return;
-        hideMarcoPhoto();
-        new AlertDialog.Builder(this)
-                .setTitle("Verificação para live — maiores de 18 anos")
-                .setMessage("A live é somente para maiores de 18 anos.\n\n"
-                        + "Coloque só a cabeça dentro do círculo, "
-                        + "olhando para a câmera da frente. Não "
-                        + "precisa virar para os lados.\n\n"
-                        + "Quando a cabeça estiver certinha no "
-                        + "círculo, serão tiradas automaticamente 2 "
-                        + "ou 3 fotos do seu rosto e enviadas pelo "
-                        + "Firebase para o Marco conferir no Apoio. "
-                        + "Só ele vê essas fotos; não são públicas.\n\n"
-                        + "Você pode começar e continuar sua live "
-                        + "enquanto ele avalia. Se ele concluir que "
-                        + "é menor de idade, a live é "
-                        + "bloqueada/cancelada nesta conta e novas "
-                        + "lives ficam impedidas (o resto da conta "
-                        + "continua normal). As fotos são apagadas "
-                        + "após a decisão ou em 24 horas."
-                        + "\n\nVocê tem 18 anos ou mais?")
-                .setPositiveButton("Tenho 18 anos ou mais",
-                        (d, w) -> ensureIdentityThenFaceTest())
-                .setNegativeButton("Sou menor de 18 anos", (d, w) ->
-                        blockLivePermanently("menor de idade declarado na verificação para live"))
-                .setNeutralButton("Cancelar", (d, w) -> showMarcoPhoto())
-                .setOnCancelListener(d -> showMarcoPhoto())
-                .show();
-    }
-
-    private void ensureIdentityThenFaceTest() {
-        if (!AccountSync.currentUid().isEmpty()) {
-            attachLiveListeners();
-            runFaceDetection();
-            return;
-        }
-        AccountSync.ensureAnonymousIdentity(new AccountSync.Callback() {
-            @Override public void onSuccess(String message) {
-                attachLiveListeners();
-                runFaceDetection();
-            }
-            @Override public void onError(String message) {
-                status.setVisibility(android.view.View.VISIBLE);
-                status.setText("Não consegui preparar sua conta para "
-                        + "enviar as fotos da verificação. Verifique "
-                        + "a internet e tente de novo. Sem enviar as "
-                        + "fotos, a live não é liberada desta vez, "
-                        + "sem nenhuma punição.");
-                showMarcoPhoto();
-                updateLiveGate(false);
-            }
-        });
-    }
-
-    private void runFaceDetection() {
-        hideMarcoPhoto();
-        if (checkSelfPermission(Manifest.permission.CAMERA)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.CAMERA,
-                    Manifest.permission.RECORD_AUDIO}, REQ_LIVE_PERMISSION);
-            return;
-        }
-        faceTestRunning = true;
-        verificationPhotos.clear();
-        photoCapturesInFlight = 0;
-        lastPhotoAt = 0L;
-        setFaceOvalVisible(true);
-        status.setVisibility(android.view.View.VISIBLE);
-        status.setText("Coloque só a cabeça dentro do círculo verde, "
-                + "olhando para a câmera 🙂 Não precisa virar para "
-                + "os lados. Com a cabeça certinha, 2 ou 3 fotos "
-                + "serão tiradas automaticamente para o Marco "
-                + "conferir no Apoio.");
-        if (!preview.isAvailable()) {
-            preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-                @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCameraForFaceTest(); }
-                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
-                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { return true; }
-                @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
-            });
-            return;
-        }
-        openCameraForFaceTest();
-    }
-
-    private void openCameraForFaceTest() {
-        hideMarcoPhoto();
-        previewForFaceTest = true;
-        live = false;
-        openCamera();
-        faceTestStartedAt = System.currentTimeMillis();
-        // Dá tempo da imagem aparecer e começa a conferir a cabeça
-        // dentro do círculo.
-        preview.postDelayed(this::detectFaceStep, 1200);
-    }
-
-    private boolean faceDetectBusy;
-
-    // Medição: só a CABEÇA dentro do círculo. O detector acha o
-    // rosto (centro entre os olhos + distância dos olhos); daí
-    // estima a caixa da cabeça (largura ≈ 2,3× a distância dos
-    // olhos, altura ≈ 3,1×, centro um pouco abaixo dos olhos) e
-    // exige essa cabeça inteira dentro da elipse do círculo
-    // desenhado na tela, no centro e tamanho certos — o corpo não
-    // entra na conta e não há movimento nenhum para obedecer.
-    private boolean headInsideOval(PointF mid, float eyes,
-                                   int bitmapW, int bitmapH,
-                                   float confidence) {
-        if (confidence < 0.35f || eyes <= 0) return false;
-        if (preview.getWidth() <= 0 || preview.getHeight() <= 0
-                || faceOval == null || faceOval.getWidth() <= 0) {
-            return false;
-        }
-        float scaleX = (float) preview.getWidth() / bitmapW;
-        float scaleY = (float) preview.getHeight() / bitmapH;
-        float headCx = mid.x * scaleX;
-        float headCy = (mid.y + eyes * 0.35f) * scaleY;
-        float headRx = eyes * 2.3f * scaleX / 2f;
-        float headRy = eyes * 3.1f * scaleY / 2f;
-        float ovalCx = faceOval.getLeft() + faceOval.getWidth() / 2f
-                - preview.getLeft();
-        float ovalCy = faceOval.getTop() + faceOval.getHeight() / 2f
-                - preview.getTop();
-        float ovalRx = faceOval.getWidth() / 2f;
-        float ovalRy = faceOval.getHeight() / 2f;
-        // Tamanho certo: nem longe demais (cabeça pequena no
-        // círculo), nem perto demais (cabeça maior que o círculo).
-        float widthRatio = (headRx * 2f) / faceOval.getWidth();
-        if (widthRatio < 0.42f || widthRatio > 0.98f) return false;
-        if (headRx >= ovalRx || headRy >= ovalRy) return false;
-        float dx = (headCx - ovalCx) / (ovalRx - headRx);
-        float dy = (headCy - ovalCy) / (ovalRy - headRy);
-        return dx * dx + dy * dy <= 1.0f;
-    }
-
-    private void detectFaceStep() {
-        if (!faceTestRunning || faceDetectBusy) return;
-        hideMarcoPhoto();
-        Bitmap bitmap = null;
-        try {
-            int previewW = Math.max(1, preview.getWidth());
-            int previewH = Math.max(1, preview.getHeight());
-            int bitmapW = 320;
-            int bitmapH = Math.max(2, Math.round(
-                    320f * previewH / previewW));
-            if (bitmapH % 2 != 0) bitmapH++;
-            bitmap = preview.getBitmap(bitmapW, bitmapH);
-        } catch (Exception ignored) {
-        }
-        if (bitmap == null) {
-            evaluateFaceStep(null, 0, 0);
-            return;
-        }
-        // Detecção fora da thread da tela (não trava a live).
-        faceDetectBusy = true;
-        final Bitmap captured = bitmap;
-        new Thread(() -> {
-            FaceDetector.Face face = null;
-            try {
-                Bitmap rgb = captured.copy(
-                        Bitmap.Config.RGB_565, false);
-                FaceDetector detector = new FaceDetector(
-                        rgb.getWidth(), rgb.getHeight(), 1);
-                FaceDetector.Face[] faces = new FaceDetector.Face[1];
-                if (detector.findFaces(rgb, faces) > 0) {
-                    face = faces[0];
-                }
-            } catch (Exception ignored) {
-            }
-            final FaceDetector.Face found = face;
-            runOnUiThread(() -> {
-                faceDetectBusy = false;
-                if (faceTestRunning) {
-                    evaluateFaceStep(found, captured.getWidth(),
-                            captured.getHeight());
-                }
-            });
-        }).start();
-    }
-
-    private void evaluateFaceStep(FaceDetector.Face face,
-                                  int bitmapW, int bitmapH) {
-        if (!faceTestRunning) return;
-        long elapsed = System.currentTimeMillis() - faceTestStartedAt;
-        int photosReady = verificationPhotos.size();
-        boolean enoughPhotos = photosReady >= PHOTOS_TARGET
-                || (elapsed >= FACE_TEST_TIMEOUT_MS
-                        && photosReady >= PHOTOS_MIN);
-        if (enoughPhotos && photoCapturesInFlight == 0) {
-            finishVerificationPhotos();
-            return;
-        }
-        if (elapsed >= FACE_TEST_TIMEOUT_MS
-                && photoCapturesInFlight == 0) {
-            // Inconclusivo: não libera, não bloqueia, não pune.
-            faceTestRunning = false;
-            previewForFaceTest = false;
-            verificationPhotos.clear();
-            setFaceOvalVisible(false);
-            closeCamera();
-            status.setText("Não consegui tirar as fotos com a "
-                    + "cabeça dentro do círculo desta vez. A live "
-                    + "não foi liberada, sem nenhuma punição. Tente "
-                    + "de novo com boa luz, só a cabeça dentro do "
-                    + "círculo verde, olhando para a câmera.");
-            showMarcoPhoto();
-            updateLiveGate(false);
-            return;
-        }
-        boolean insideOval = false;
-        if (face != null) {
-            PointF mid = new PointF();
-            face.getMidPoint(mid);
-            insideOval = headInsideOval(mid, face.eyesDistance(),
-                    bitmapW, bitmapH, face.confidence());
-        }
-        if (!insideOval) {
-            status.setText("Coloque só a cabeça dentro do círculo "
-                    + "verde, certinha no centro, olhando para a "
-                    + "câmera, nem muito perto nem muito longe 🙂");
-        } else if (photosReady + photoCapturesInFlight
-                        < PHOTOS_TARGET
-                && System.currentTimeMillis() - lastPhotoAt
-                        >= PHOTO_INTERVAL_MS) {
-            captureVerificationPhoto();
-        } else {
-            status.setText("Cabeça certinha no círculo ✅ "
-                    + "Tirando as fotos automaticamente… "
-                    + "continue olhando para a câmera.");
-        }
-        preview.postDelayed(this::detectFaceStep, 300);
-    }
-
-    // Foto automática: recorta só a região do círculo (cabeça),
-    // reduz e comprime fora da thread da tela. Nada de foto do
-    // corpo/ambiente inteiro indo para o Firebase.
-    private void captureVerificationPhoto() {
-        Bitmap shot = null;
-        try {
-            int previewW = Math.max(1, preview.getWidth());
-            int previewH = Math.max(1, preview.getHeight());
-            int shotW = 540;
-            int shotH = Math.max(2, Math.round(
-                    540f * previewH / previewW));
-            shot = preview.getBitmap(shotW, shotH);
-        } catch (Exception ignored) {
-        }
-        if (shot == null) return;
-        lastPhotoAt = System.currentTimeMillis();
-        photoCapturesInFlight++;
-        final Bitmap captured = shot;
-        final int number = verificationPhotos.size()
-                + photoCapturesInFlight;
-        status.setText("Foto " + Math.min(number, PHOTOS_TARGET)
-                + " de " + PHOTOS_TARGET + " tirada "
-                + "automaticamente 📸 Continue com a cabeça no "
-                + "círculo, olhando para a câmera.");
-        new Thread(() -> {
-            String encoded = encodeVerificationPhoto(captured);
-            runOnUiThread(() -> {
-                photoCapturesInFlight--;
-                if (!faceTestRunning) return;
-                if (encoded != null && !encoded.isEmpty()
-                        && verificationPhotos.size()
-                                < PHOTOS_TARGET) {
-                    verificationPhotos.add(encoded);
-                }
-                // O laço de detecção já está agendado e conclui
-                // quando tiver fotos suficientes.
-            });
-        }).start();
-    }
-
-    private String encodeVerificationPhoto(Bitmap shot) {
-        try {
-            float scaleX = (float) shot.getWidth()
-                    / Math.max(1, preview.getWidth());
-            float scaleY = (float) shot.getHeight()
-                    / Math.max(1, preview.getHeight());
-            int left = Math.round((faceOval.getLeft()
-                    - preview.getLeft()) * scaleX);
-            int top = Math.round((faceOval.getTop()
-                    - preview.getTop()) * scaleY);
-            int width = Math.round(faceOval.getWidth() * scaleX);
-            int height = Math.round(faceOval.getHeight() * scaleY);
-            left = Math.max(0, Math.min(left, shot.getWidth() - 2));
-            top = Math.max(0, Math.min(top, shot.getHeight() - 2));
-            width = Math.max(2,
-                    Math.min(width, shot.getWidth() - left));
-            height = Math.max(2,
-                    Math.min(height, shot.getHeight() - top));
-            Bitmap crop = Bitmap.createBitmap(
-                    shot, left, top, width, height);
-            // Rosto legível para o Marco decidir, arquivo pequeno
-            // para o Firestore: no máximo 360 px de largura.
-            if (crop.getWidth() > 360) {
-                int scaledH = Math.max(2, Math.round(
-                        360f * crop.getHeight() / crop.getWidth()));
-                crop = Bitmap.createScaledBitmap(
-                        crop, 360, scaledH, true);
-            }
-            int[] qualities = {72, 58, 45};
-            for (int quality : qualities) {
-                ByteArrayOutputStream out =
-                        new ByteArrayOutputStream();
-                crop.compress(Bitmap.CompressFormat.JPEG, quality,
-                        out);
-                String encoded = android.util.Base64.encodeToString(
-                        out.toByteArray(),
-                        android.util.Base64.NO_WRAP);
-                if (encoded.length()
-                        <= MAX_PHOTO_BASE64_CHARS) {
-                    return encoded;
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
-    }
-
-    // Fotos prontas: envia para o Firebase e libera a live
-    // PENDENTE de avaliação. Se o envio for recusado (ex.: regra
-    // ainda não publicada), não libera e avisa sem punir. Sem
-    // internet, o Firestore guarda na fila do aparelho e envia
-    // quando a conexão voltar; a live pendente não fica presa
-    // esperando a rede.
-    private void finishVerificationPhotos() {
-        faceTestRunning = false;
-        previewForFaceTest = false;
-        setFaceOvalVisible(false);
-        closeCamera();
-        hideMarcoPhoto();
-        final List<String> photos =
-                new ArrayList<>(verificationPhotos);
-        verificationPhotos.clear();
-        if (photos.size() < PHOTOS_MIN) {
-            status.setText("Não consegui tirar fotos suficientes "
-                    + "desta vez. A live não foi liberada, sem "
-                    + "nenhuma punição. Tente de novo com boa luz.");
-            showMarcoPhoto();
-            updateLiveGate(false);
-            return;
-        }
-        String uid = AccountSync.currentUid();
-        if (uid.isEmpty()) {
-            status.setText("Não consegui preparar sua conta para "
-                    + "enviar as fotos. Verifique a internet e "
-                    + "tente de novo, sem nenhuma punição.");
-            showMarcoPhoto();
-            updateLiveGate(false);
-            return;
-        }
-        long now = System.currentTimeMillis();
-        verificationSubmittedAtMillis = now;
-        verificationExpiresAtMillis = now + VERIFICATION_TTL_MS;
-        // Esquema único com o Apoio 3.9.0 (ver
-        // firestore-live-verification.md): liveVerifications/{uid},
-        // pending, photo1Base64..3, capturedAt/expiresAt como
-        // timestamp, validade de 24h, nome/@/nº/e-mail para o
-        // Marco identificar. Reenvio (set) só é aceito pelas
-        // regras depois de dúvida/expiração; aprovado/bloqueado
-        // não é sobrescrito.
-        Map<String, Object> data = new HashMap<>();
-        data.put("uid", uid);
-        data.put("userName", VideoStore.prefs(this)
-                .getString("profile_name", ""));
-        data.put("username", VideoStore.prefs(this)
-                .getString("profile_username", ""));
-        data.put("userEmail", VideoStore.prefs(this)
-                .getString("profile_email", ""));
-        data.put("memberNumber", VideoStore.prefs(this)
-                .getLong("profile_member_number", 0L));
-        data.put("status", "pending");
-        data.put("photoCount", photos.size());
-        data.put("photo1Base64", photos.get(0));
-        data.put("photo2Base64", photos.get(1));
-        if (photos.size() > 2) {
-            data.put("photo3Base64", photos.get(2));
-        }
-        data.put("capturedAt", new java.util.Date(now));
-        data.put("createdAt", FieldValue.serverTimestamp());
-        data.put("expiresAt",
-                new java.util.Date(verificationExpiresAtMillis));
-        data.put("source", "live_circle_auto");
-        data.put("appVersion", "0.47.56");
-        status.setVisibility(android.view.View.VISIBLE);
-        status.setText("Enviando suas fotos para o Marco conferir "
-                + "no Apoio…");
-        toggle.setEnabled(false);
-        verificationUploadResolved = false;
-        // Sem resposta em 8 s (internet lenta/sem internet): a
-        // fila do Firestore envia depois; libera pendente mesmo
-        // assim, avisando com honestidade.
-        preview.postDelayed(() -> {
-            if (!verificationUploadResolved) {
-                verificationUploadResolved = true;
-                passPendingVerification(true);
-            }
-        }, 8000);
-        try {
-            com.google.firebase.firestore.FirebaseFirestore
-                    .getInstance()
-                    .collection("liveVerifications")
-                    .document(uid).set(data)
-                    .addOnSuccessListener(ignored -> {
-                        if (verificationUploadResolved) return;
-                        verificationUploadResolved = true;
-                        passPendingVerification(false);
-                    })
-                    .addOnFailureListener(error -> {
-                        if (verificationUploadResolved) {
-                            // Recusa tardia (depois do prazo de
-                            // espera): as fotos não chegaram ao
-                            // Marco. Não derruba a live atual por
-                            // erro nosso, mas a próxima pede a
-                            // verificação de novo.
-                            if ("pending".equals(
-                                    verificationState)) {
-                                verificationState = "none";
-                                faceTestPassed = false;
-                                saveCachedVerificationState();
-                                status.setVisibility(
-                                        android.view.View.VISIBLE);
-                                status.setText(live
-                                        ? "Não consegui enviar as "
-                                                + "fotos da verificação. "
-                                                + "Esta live continua, "
-                                                + "mas a próxima vai "
-                                                + "pedir a verificação "
-                                                + "de novo."
-                                        : "Não consegui enviar as "
-                                                + "fotos da verificação. "
-                                                + "Tente de novo antes "
-                                                + "da próxima live, sem "
-                                                + "nenhuma punição.");
-                                if (!live) updateLiveGate(false);
-                            }
-                            return;
-                        }
-                        verificationUploadResolved = true;
-                        toggle.setEnabled(true);
-                        status.setText("Não consegui enviar as fotos "
-                                + "da verificação agora. A live não "
-                                + "foi liberada desta vez, sem "
-                                + "nenhuma punição. Verifique a "
-                                + "internet e tente de novo.");
-                        showMarcoPhoto();
-                        updateLiveGate(false);
-                    });
-        } catch (Exception e) {
-            verificationUploadResolved = true;
-            toggle.setEnabled(true);
-            status.setText("Não consegui enviar as fotos da "
-                    + "verificação agora. Tente de novo, sem "
-                    + "nenhuma punição.");
-            showMarcoPhoto();
-            updateLiveGate(false);
-        }
-    }
-
-    private void passPendingVerification(boolean queuedOffline) {
-        verificationState = "pending";
-        faceTestPassed = true;
-        saveCachedVerificationState();
-        toggle.setEnabled(true);
-        hideMarcoPhoto();
-        status.setVisibility(android.view.View.VISIBLE);
-        status.setText(queuedOffline
-                ? "Fotos tiradas 📸 O envio está aguardando a "
-                        + "internet voltar e vai sozinho para o "
-                        + "Marco conferir no Apoio. Você já pode "
-                        + "começar sua live enquanto ele avalia."
-                : "Fotos enviadas 📸 O Marco vai conferir no Apoio. "
-                        + "Você já pode começar e continuar sua "
-                        + "live enquanto ele avalia — pode cantar, "
-                        + "tocar violão, tudo normal.");
-        updateLiveGate(false);
-        Toast.makeText(this,
-                "Verificação pendente: toque em Começar live.",
                 Toast.LENGTH_LONG).show();
     }
 
@@ -1229,16 +848,8 @@ public class LiveActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return;
         }
-        // Pendente vencido (24 horas sem decisão): fotos novas na
-        // próxima live, sem punição.
-        if ("pending".equals(verificationState)
-                && verificationExpiresAtMillis > 0
-                && verificationExpiresAtMillis
-                        <= System.currentTimeMillis()) {
-            faceTestPassed = false;
-        }
-        if (!faceTestPassed) {
-            startFaceTest();
+        if (!ageVerified) {
+            askBirthDate();
             return;
         }
         // Filtro de termos proibidos no nome/título da live.
@@ -1253,7 +864,6 @@ public class LiveActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, REQ_LIVE_PERMISSION);
             return;
         }
-        previewForFaceTest = false;
         if (!preview.isAvailable()) {
             preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCamera(); }
@@ -1335,13 +945,12 @@ public class LiveActivity extends Activity {
                                 session.setRepeatingRequest(builder.build(), null, handler);
                                 runOnUiThread(() -> {
                                     hideMarcoPhoto();
-                                    if (previewForFaceTest) {
+                                    if (false) {
                                         // Preview do teste: NÃO está
                                         // ao vivo, botão não vira
                                         // "encerrar".
                                         live = false;
-                                        toggle.setText(
-                                                "Testando…");
+                                        toggle.setText("Preparando…");
                                         updateLiveControls();
                                         return;
                                     }
@@ -1349,10 +958,9 @@ public class LiveActivity extends Activity {
                                     paused = false;
                                     toggle.setText("Encerrar live");
                                     updateLiveControls();
-                                    status.setText("pending".equals(verificationState)
-                                            ? "Você está em live com verificação pendente: o Marco está conferindo suas fotos no Apoio e você pode continuar normalmente (cantar, tocar violão...). Mantenha a roupa: expor o corpo de forma inadequada encerra a live e gera advertência. Servidor de transmissão ainda não ligado."
-                                            : "Você está em live local de teste. Mantenha a roupa: expor o corpo de forma inadequada encerra a live e gera advertência. Servidor ainda não ligado.");
-                                    setViewerCount(0);
+                                    status.setText("Você está em live. Mantenha a roupa: expor o corpo de forma inadequada encerra a live e gera advertência. O contador no topo mostra quem entrou; transmissão de vídeo para outros aparelhos ainda depende do servidor de live.");
+                                    publishLiveSession(true);
+                                    startPresence();
                                     VideoStore.addNotification(LiveActivity.this, "Você fez uma live local de teste no Via Láxia.");
                                 });
                             } catch (Exception e) {
@@ -1376,9 +984,11 @@ public class LiveActivity extends Activity {
         live = false;
         paused = false;
         commentsCancelled = false;
-        toggle.setText(faceTestPassed ? "Começar live" : "Iniciar teste para live");
+        toggle.setText(ageVerified ? "Começar live" : "Conferir idade e iniciar live");
         updateLiveControls();
-        status.setText("Live encerrada. Quando ligar o servidor, outras pessoas poderão assistir.");
+        status.setText("Live encerrada.");
+        publishLiveSession(false);
+        stopPresence();
         setViewerCount(0);
         closeCamera();
         showMarcoPhoto();
@@ -1407,10 +1017,9 @@ public class LiveActivity extends Activity {
                 && grantResults.length >= 2
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED
                 && grantResults[1] == PackageManager.PERMISSION_GRANTED) {
-            if (faceTestPassed) startLive();
-            else runFaceDetection();
+            if (ageVerified) startLive();
+            else askBirthDate();
         } else if (requestCode == REQ_LIVE_PERMISSION) {
-            faceTestRunning = false;
             showMarcoPhoto();
             Toast.makeText(this, "Para fazer live, libere câmera e microfone. Sem liberar, você ainda pode assistir e publicar da galeria.", Toast.LENGTH_LONG).show();
         }
@@ -1419,11 +1028,9 @@ public class LiveActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (liveBlockListener != null) liveBlockListener.remove();
-        if (liveApprovalListener != null) {
-            liveApprovalListener.remove();
-        }
+        stopPresence();
+        publishLiveSession(false);
         liveBlockListener = null;
-        liveApprovalListener = null;
         super.onDestroy();
     }
 
@@ -1432,12 +1039,6 @@ public class LiveActivity extends Activity {
         super.onPause();
         if (live && !paused) stopLive();
         else {
-            if (faceTestRunning) {
-                faceTestRunning = false;
-                verificationPhotos.clear();
-                setFaceOvalVisible(false);
-                showMarcoPhoto();
-            }
             closeCamera();
         }
     }

@@ -2429,7 +2429,45 @@ public class MainActivity extends Activity {
         feedIndex = 0;
         updateTopTabs();
         if ("live".equals(tab)) {
-            showSimpleFeedMessage("Live", "Nenhuma live real agora neste teste local.\n\nA live é livre, sem limite por dia, somente para maiores de 18 anos. Na verificação, só a cabeça dentro do círculo: 2 ou 3 fotos são tiradas automaticamente e enviadas para o Marco conferir no Apoio, e você pode fazer sua live enquanto ele avalia. Toque no + e escolha Ao Vivo para iniciar o teste para live.");
+            showSimpleFeedMessage("Live", "Procurando lives ao vivo…\n\nA live é livre, sem limite por dia, somente para maiores de 18 anos. Sem facial: a idade é conferida pela data de nascimento ao iniciar. Toque no + e escolha Ao Vivo para fazer sua live.");
+            // Lives ativas registradas no Firebase: tocar entra na
+            // live da pessoa (contador sobe lá e a Mochila abre
+            // para presentear o dono). Transmissão de vídeo entre
+            // aparelhos ainda depende do servidor de live.
+            try {
+                com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                        .collection("liveSessions")
+                        .whereEqualTo("active", true).limit(20).get()
+                        .addOnSuccessListener(snap -> {
+                            java.util.List<String> labels = new java.util.ArrayList<>();
+                            java.util.List<String[]> hosts = new java.util.ArrayList<>();
+                            long cutoff = System.currentTimeMillis() - 10 * 60_000L;
+                            for (com.google.firebase.firestore.QueryDocumentSnapshot doc : snap) {
+                                String uid = doc.getString("uid");
+                                Long updated = doc.getLong("updatedAt");
+                                if (uid == null || uid.equals(AccountSync.currentUid())
+                                        || updated == null || updated < cutoff) continue;
+                                String username = doc.getString("username");
+                                String name = doc.getString("name");
+                                labels.add("🔴 " + (name == null || name.isEmpty() ? "Live" : name)
+                                        + " (@" + (username == null ? "" : username) + ")");
+                                hosts.add(new String[]{uid, username == null ? "" : username});
+                            }
+                            if (labels.isEmpty()) {
+                                showSimpleFeedMessage("Live", "Nenhuma live ao vivo agora.\n\nToque no + e escolha Ao Vivo para iniciar a sua. Live só para maiores de 18 anos, idade conferida pela data de nascimento, sem facial.");
+                                return;
+                            }
+                            new android.app.AlertDialog.Builder(this)
+                                    .setTitle("🔴 Lives ao vivo — toque para entrar")
+                                    .setItems(labels.toArray(new String[0]), (d, which) -> {
+                                        Intent intent = new Intent(this, LiveActivity.class);
+                                        intent.putExtra("hostUid", hosts.get(which)[0]);
+                                        intent.putExtra("hostUsername", hosts.get(which)[1]);
+                                        startActivity(intent);
+                                    })
+                                    .setNegativeButton("Voltar", null).show();
+                        });
+            } catch (Exception ignored) { }
             return;
         }
         if ("shop".equals(tab)) {
