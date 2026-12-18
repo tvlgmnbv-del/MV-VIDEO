@@ -1290,43 +1290,43 @@ service cloud.firestore {
       allow list: if isSupportAdmin() || isDeveloperMarco()
         || (signedIn()
             && resource.data.get('uid', '') == request.auth.uid);
+      // Regras do Marco: pedido nasce com ID único (orderId ==
+      // documento), pacote/preço da tabela oficial (2 diamantes
+      // = R$ 1,00), liberado=false e status aguardando. O
+      // celular não inventa quantidade nem preço; o servidor
+      // (purchase.js) confere tudo de novo antes de avisar e
+      // antes de creditar.
       allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['uid', 'memberNumber', 'userName', 'username',
+             'identification', 'userEmail', 'diamonds',
+             'amountReais', 'amountCents', 'status', 'liberado',
+             'eventType', 'analysisStatus', 'createdAt',
+             'expiresAt', 'orderId'])
         && request.resource.data.uid == request.auth.uid
+        && request.resource.data.orderId == orderId
         && request.resource.data.status == 'aguardando'
-        && request.resource.data.keys().size() <= 24
-        && (!('diamonds' in request.resource.data)
-            || (request.resource.data.diamonds is int
-                && request.resource.data.diamonds > 0
-                && request.resource.data.diamonds <= 1000000))
-        && (!('diamantes' in request.resource.data)
-            || (request.resource.data.diamantes is int
-                && request.resource.data.diamantes > 0
-                && request.resource.data.diamantes <= 1000000))
-        && (!('amountReais' in request.resource.data)
-            || ((request.resource.data.amountReais is int
-                 || request.resource.data.amountReais is float)
-                && request.resource.data.amountReais > 0
-                && request.resource.data.amountReais <= 100000))
-        && (!('valorReais' in request.resource.data)
-            || ((request.resource.data.valorReais is int
-                 || request.resource.data.valorReais is float)
-                && request.resource.data.valorReais > 0
-                && request.resource.data.valorReais <= 100000))
-        && (!('amount' in request.resource.data)
-            || ((request.resource.data.amount is int
-                 || request.resource.data.amount is float)
-                && request.resource.data.amount > 0
-                && request.resource.data.amount <= 100000))
-        && (!('valor' in request.resource.data)
-            || ((request.resource.data.valor is int
-                 || request.resource.data.valor is float)
-                && request.resource.data.valor > 0
-                && request.resource.data.valor <= 100000))
-        && (!('userName' in request.resource.data)
-            || validText(request.resource.data.userName, 200))
-        && (!('createdAt' in request.resource.data)
-            || request.resource.data.createdAt is int
-            || request.resource.data.createdAt is timestamp);
+        && request.resource.data.liberado == false
+        && request.resource.data.eventType == 'compra_diamantes'
+        && request.resource.data.analysisStatus == 'em_analise'
+        && request.resource.data.diamonds
+             in [2, 10, 20, 30, 40, 50, 100, 150, 200, 500]
+        && request.resource.data.amountReais * 2
+             == request.resource.data.diamonds
+        && request.resource.data.amountCents
+             == request.resource.data.amountReais * 100
+        && request.resource.data.memberNumber is int
+        && request.resource.data.memberNumber >= 0
+        && validText(request.resource.data.userName, 200)
+        && validText(request.resource.data.username, 30)
+        && validText(request.resource.data.identification, 40)
+        && validText(request.resource.data.userEmail, 254)
+        && request.resource.data.createdAt is int
+        && request.resource.data.createdAt > 0
+        && request.resource.data.createdAt
+             <= request.time.toMillis() + 300000
+        && request.resource.data.expiresAt
+             == request.resource.data.createdAt + 1800000;
       // Dono do pedido so grava copiedAt (copiou o codigo). O
       // prazo expiresAt (30 min do servidor/pedido) nao e
       // encurtado pela contagem visual de 4 minutos.
@@ -1335,7 +1335,9 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['copiedAt'])
         && request.resource.data.copiedAt is int;
-      allow update, delete: if isSupportAdmin();
+      // Nem admin decide direto no documento: liberar/recusar
+      // só pela decideDiamondOrder (transação idempotente).
+      allow delete: if false;
     }
 
     // Comandos do admin (Apoio): ninguem alem do admin le ou escreve.
