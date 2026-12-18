@@ -134,6 +134,38 @@ final class GiftShop {
             new Gift("🕯️", "Jantar à Luz", 699, "presente"),
     };
 
+    /**
+     * 0.47.78 (Marco): nomes valiosos distribuídos por faixa de
+     * preço na Loja — ex.: produto na faixa do ouro mostra
+     * "1 pepita de ouro". É só nome exibido: sem aposta, sem
+     * tabela financeira, sem ganho e sem saque pelo item. Por
+     * trás continua o débito exato em diamantes (price).
+     */
+    static String priceTierName(int price) {
+        if (price < 5) return "chumbo";
+        if (price < 10) return "cobre";
+        if (price < 20) return "níquel";
+        if (price < 50) return "aço";
+        if (price < 100) return "prata";
+        if (price < 300) return "ouro";
+        if (price < 600) return "platina";
+        if (price < 1000) return "água-marinha";
+        if (price < 2000) return "topázio";
+        if (price < 5000) return "turmalina";
+        if (price < 10000) return "alexandrita";
+        if (price < 20000) return "urânio";
+        return "diamante";
+    }
+
+    /** Rótulo da faixa + custo exato em diamantes. */
+    static String priceLabel(int price) {
+        String tier = priceTierName(price);
+        String label = "ouro".equals(tier)
+                ? "1 pepita de ouro"
+                : "1 " + tier;
+        return label + " • 💎 " + price;
+    }
+
     interface SendCallback {
         void onSent(long newBalance);
         void onError(String message);

@@ -522,8 +522,9 @@ public class LiveActivity extends Activity {
                 String[] labels = new String[GiftShop.CATALOG.length];
                 for (int i = 0; i < GiftShop.CATALOG.length; i++) {
                     GiftShop.Gift g = GiftShop.CATALOG[i];
-                    labels[i] = g.emoji + " " + g.name + " — 💎 "
-                            + g.price + (balance >= g.price
+                    labels[i] = g.emoji + " " + g.name + " — "
+                            + GiftShop.priceLabel(g.price)
+                            + (balance >= g.price
                                     ? "" : " (sem saldo)");
                 }
                 new AlertDialog.Builder(LiveActivity.this)
@@ -545,7 +546,8 @@ public class LiveActivity extends Activity {
                             new AlertDialog.Builder(LiveActivity.this)
                                     .setTitle("Comprar " + gift.emoji
                                             + " " + gift.name + "?")
-                                    .setMessage("Custa 💎 " + gift.price
+                                    .setMessage("Custa "
+                                            + GiftShop.priceLabel(gift.price)
                                             + ". Seu saldo: 💎 "
                                             + balance
                                             + ". Vai restar: 💎 "
@@ -699,7 +701,8 @@ public class LiveActivity extends Activity {
             String[] labels = new String[GiftShop.CATALOG.length];
             for (int i = 0; i < GiftShop.CATALOG.length; i++) {
                 GiftShop.Gift g = GiftShop.CATALOG[i];
-                labels[i] = g.emoji + " " + g.name + " — 💎 " + g.price
+                labels[i] = g.emoji + " " + g.name + " — "
+                        + GiftShop.priceLabel(g.price)
                         + (balance >= g.price ? "" : " (sem saldo)");
             }
             new AlertDialog.Builder(this)

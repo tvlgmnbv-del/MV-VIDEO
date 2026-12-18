@@ -13871,8 +13871,8 @@ public class MainActivity extends Activity {
                 name.setGravity(Gravity.CENTER);
                 name.setMaxLines(2);
                 cell.addView(name);
-                TextView price = text("💎 " + formatCount(gift.price),
-                        "#FFD54F", 13, true);
+                TextView price = text(GiftShop.priceLabel(gift.price),
+                        "#FFD54F", 11, true);
                 price.setGravity(Gravity.CENTER);
                 cell.addView(price);
                 cell.setOnClickListener(v -> {
@@ -13967,6 +13967,8 @@ public class MainActivity extends Activity {
                             .setTitle("Comprar para a mochila")
                             .setMessage(gift.emoji + " " + gift.name
                                     + " x" + quantity
+                                    + "\nPreço: "
+                                    + GiftShop.priceLabel(gift.price)
                                     + "\n\nCusto: 💎 " + cost
                                     + "\nSeu saldo: 💎 " + balance
                                     + "\nVai restar: 💎 "
