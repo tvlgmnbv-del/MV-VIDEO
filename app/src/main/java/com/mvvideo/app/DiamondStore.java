@@ -89,6 +89,34 @@ final class DiamondStore {
                         "Não consegui ver seu saldo agora. Verifique a internet e tente de novo."));
     }
 
+    /**
+     * 0.47.78: saldo atual lido direto da carteira no Firestore,
+     * sem depender de Cloud Function. Usado antes de comprar na
+     * Loja para mostrar custo/saldo/restante e só falar em saldo
+     * insuficiente quando for verdade.
+     */
+    static void fetchBalance(WalletCallback callback) {
+        if (!AccountSync.isSignedIn()) {
+            callback.onError("Entre na sua conta para ver seus diamantes.");
+            return;
+        }
+        FirebaseFirestore.getInstance()
+                .collection("diamondWallets")
+                .document(AccountSync.currentUid())
+                .get()
+                .addOnSuccessListener(snapshot -> {
+                    if (snapshot == null || !snapshot.exists()) {
+                        callback.onResult(0, 0);
+                        return;
+                    }
+                    callback.onResult(number(snapshot, "balance"),
+                            number(snapshot, "received"));
+                })
+                .addOnFailureListener(e -> callback.onError(
+                        "Não consegui conferir seu saldo agora. "
+                        + "Verifique a internet e tente de novo."));
+    }
+
     interface BalanceListener {
         void onBalance(long balance, long received);
     }

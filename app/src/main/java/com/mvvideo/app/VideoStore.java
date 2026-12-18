@@ -140,9 +140,28 @@ final class VideoStore {
      * Nunca apaga nada: sair/entrar, trocar de conta, fechar/reabrir ou
      * sincronizar/baixar perfil não mexe nesta lista.
      */
-    static List<VideoItem> load(Context context, boolean includeDrafts) {
+    // 0.47.78 (ANR): load() era chamado várias vezes na tela
+    // principal (ouvintes de curtidas/comentários, perfil) e
+    // parseava o JSON inteiro de novo a cada chamada. Cache do
+    // último parse, invalidado quando o texto salvo muda.
+    private static String cachedRaw;
+    private static boolean cachedIncludeDrafts;
+    private static String cachedProfileKey;
+    private static List<VideoItem> cachedLoad;
+
+    static synchronized List<VideoItem> load(Context context,
+                                             boolean includeDrafts) {
+        SharedPreferences preferences = prefs(context);
+        String raw = preferences.getString("videos", "[]");
+        String profileName = preferences.getString("profile_name", "Meu perfil");
+        String profilePhoto = preferences.getString("profile_photo", "");
+        String profileKey = profileName + "\n" + profilePhoto;
+        if (cachedLoad != null && raw.equals(cachedRaw)
+                && includeDrafts == cachedIncludeDrafts
+                && profileKey.equals(cachedProfileKey)) {
+            return new ArrayList<>(cachedLoad);
+        }
         List<VideoItem> result = new ArrayList<>();
-        String raw = prefs(context).getString("videos", "[]");
         try {
             JSONArray array = new JSONArray(raw);
             for (int i = 0; i < array.length(); i++) {
@@ -160,8 +179,8 @@ final class VideoStore {
                         obj.optString("caption", ""),
                         draft,
                         createdAt,
-                        obj.optString("ownerName", prefs(context).getString("profile_name", "Meu perfil")),
-                        obj.optString("ownerPhotoUri", prefs(context).getString("profile_photo", "")),
+                        obj.optString("ownerName", profileName),
+                        obj.optString("ownerPhotoUri", profilePhoto),
                         obj.optBoolean("own", true),
                         obj.optBoolean("allowDownload", true),
                         obj.optBoolean("aiContent", false),
@@ -191,6 +210,10 @@ final class VideoStore {
         } catch (JSONException ignored) {
             return result;
         }
+        cachedRaw = raw;
+        cachedIncludeDrafts = includeDrafts;
+        cachedProfileKey = profileKey;
+        cachedLoad = new ArrayList<>(result);
         return result;
     }
 
