@@ -924,18 +924,37 @@ service cloud.firestore {
             || request.resource.data.createdAt is timestamp);
       allow update, delete: if false;
     }
-    // 0.47.78 Live (Marco): sessao, espectadores, chat,
-    // presentes na tela e Desejos (meta em diamantes).
+    // Live (Marco): Firebase so mensageiro. liveSessions e o
+    // aviso "tem live no ar" (liveId, usuario, status
+    // ao_vivo/pausada/encerrada, canal, motor) + sinalizacao
+    // WebRTC em peers/ (offer/answer/ICE). O video vai direto
+    // do dono para cada espectador, nunca pelo Firestore.
     // Dono grava so a propria sessao; quem assiste grava so a
-    // propria presenca e os proprios eventos (chat/presente).
+    // propria presenca, o proprio peer e os proprios eventos.
     match /liveSessions/{hostUid} {
       allow read: if signedIn();
       allow create, update: if signedIn()
         && request.auth.uid == hostUid
         && request.resource.data.keys().hasOnly(
-            ['uid', 'username', 'name', 'active', 'startedAt',
-             'updatedAt', 'desejoMeta', 'distributionBoost'])
+            ['uid', 'hostUid', 'username', 'name', 'memberNumber',
+             'liveId', 'channel', 'engine', 'status', 'active',
+             'startedAt', 'endedAt', 'updatedAt', 'desejoMeta',
+             'distributionBoost'])
         && request.resource.data.get('uid', '') == hostUid
+        && (!('hostUid' in request.resource.data)
+            || request.resource.data.hostUid == hostUid)
+        && (!('memberNumber' in request.resource.data)
+            || (request.resource.data.memberNumber is int
+                && request.resource.data.memberNumber >= 0))
+        && (!('liveId' in request.resource.data)
+            || validText(request.resource.data.liveId, 200))
+        && (!('channel' in request.resource.data)
+            || validText(request.resource.data.channel, 220))
+        && (!('engine' in request.resource.data)
+            || validText(request.resource.data.engine, 40))
+        && (!('status' in request.resource.data)
+            || request.resource.data.status
+                in ['ao_vivo', 'pausada', 'encerrada'])
         && (!('username' in request.resource.data)
             || validText(request.resource.data.username, 30))
         && (!('name' in request.resource.data)
@@ -964,6 +983,107 @@ service cloud.firestore {
           && (!('active' in request.resource.data)
               || request.resource.data.active is bool);
         allow delete: if false;
+      }
+
+      // Sinalizacao WebRTC de um espectador: ele pede entrada
+      // (aguardando_offer), o dono responde a offer, ele
+      // devolve a answer; ICE dos dois lados em candidates/.
+      // So dono e esse espectador leem/escrevem aqui.
+      match /peers/{viewerUid} {
+        allow read: if signedIn()
+          && (request.auth.uid == hostUid
+              || request.auth.uid == viewerUid);
+        allow create: if signedIn()
+          && request.auth.uid == viewerUid
+          && viewerUid != hostUid
+          && request.resource.data.keys().hasOnly(
+              ['viewerUid', 'username', 'liveId', 'channel',
+               'engine', 'status', 'offerSdp', 'answerSdp',
+               'attemptAt', 'createdAt', 'updatedAt'])
+          && request.resource.data.get('viewerUid', '')
+              == viewerUid
+          && validRequiredText(
+              request.resource.data.get('liveId', ''), 200)
+          && request.resource.data.get('status', '')
+              == 'aguardando_offer'
+          && request.resource.data.get('offerSdp', '') == ''
+          && request.resource.data.get('answerSdp', '') == '';
+        allow update: if signedIn()
+          && (request.auth.uid == hostUid
+              || request.auth.uid == viewerUid)
+          && request.resource.data.keys().hasOnly(
+              ['viewerUid', 'username', 'liveId', 'channel',
+               'engine', 'status', 'offerSdp', 'answerSdp',
+               'attemptAt', 'createdAt', 'updatedAt'])
+          && unchanged('viewerUid')
+          // liveId so muda num pedido novo do espectador
+          // (status aguardando, offer/answer zeradas).
+          && (unchanged('liveId')
+              || (request.auth.uid == viewerUid
+                  && request.resource.data.get('status', '')
+                      == 'aguardando_offer'
+                  && request.resource.data.get('offerSdp', '')
+                      == ''
+                  && request.resource.data.get('answerSdp', '')
+                      == ''))
+          && (!('username' in request.resource.data)
+              || validText(request.resource.data.username, 30))
+          && (!('channel' in request.resource.data)
+              || validText(request.resource.data.channel, 220))
+          && (!('engine' in request.resource.data)
+              || validText(request.resource.data.engine, 40))
+          && (!('status' in request.resource.data)
+              || request.resource.data.status in
+                  ['aguardando_offer', 'offer_enviada',
+                   'conectando', 'lotada', 'saiu', 'encerrada'])
+          && (!('offerSdp' in request.resource.data)
+              || validText(request.resource.data.offerSdp, 30000))
+          && (!('answerSdp' in request.resource.data)
+              || validText(request.resource.data.answerSdp, 30000))
+          // Offer so o dono escreve; answer so o espectador.
+          && (request.auth.uid == hostUid
+              || unchanged('offerSdp')
+              || (request.resource.data.get('status', '')
+                      == 'aguardando_offer'
+                  && request.resource.data.get('offerSdp', '')
+                      == ''))
+          && (request.auth.uid == viewerUid
+              || unchanged('answerSdp')
+              || (request.auth.uid == hostUid
+                  && request.resource.data.get('status', '')
+                      == 'lotada'));
+        allow delete: if false;
+
+        match /candidates/{candidateId} {
+          allow read: if signedIn()
+            && (request.auth.uid == hostUid
+                || request.auth.uid == viewerUid);
+          allow create: if signedIn()
+            && request.resource.data.keys().hasOnly(
+                ['fromUid', 'role', 'liveId', 'attemptAt',
+                 'candidate', 'sdpMid', 'sdpMLineIndex',
+                 'createdAt'])
+            && request.resource.data.get('fromUid', '')
+                == request.auth.uid
+            && ((request.auth.uid == hostUid
+                    && request.resource.data.get('role', '')
+                        == 'host')
+                || (request.auth.uid == viewerUid
+                    && request.resource.data.get('role', '')
+                        == 'viewer'))
+            && validRequiredText(
+                request.resource.data.get('liveId', ''), 200)
+            && validRequiredText(
+                request.resource.data.get('candidate', ''), 1000)
+            && (!('sdpMid' in request.resource.data)
+                || request.resource.data.sdpMid == null
+                || validText(request.resource.data.sdpMid, 50))
+            && (!('sdpMLineIndex' in request.resource.data)
+                || (request.resource.data.sdpMLineIndex is int
+                    && request.resource.data.sdpMLineIndex >= 0
+                    && request.resource.data.sdpMLineIndex <= 20));
+          allow update, delete: if false;
+        }
       }
 
       match /events/{eventId} {
