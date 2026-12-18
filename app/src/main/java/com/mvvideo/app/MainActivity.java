@@ -14569,6 +14569,8 @@ public class MainActivity extends Activity {
             catch (Exception ignored) { userEmail = ""; }
         }
         PixDiamonds.createOrder(myUid, memberNumber, userName,
+                prefs.getString("profile_username", ""),
+                prefs.getString("profile_identification", ""),
                 userEmail == null ? "" : userEmail,
                 diamonds, pixClientOrderId,
                 new PixDiamonds.OrderCallback() {
@@ -14619,7 +14621,20 @@ public class MainActivity extends Activity {
                 .collection("diamondOrders").document(orderId)
                 .addSnapshotListener((doc, error) -> {
                     if (doc == null || pixConfirmedNotified) return;
-                    if (!"concluido".equals(doc.getString("status"))) {
+                    String orderStatus = doc.getString("status");
+                    if ("recusado".equals(orderStatus)) {
+                        pixConfirmedNotified = true;
+                        stopPixCountdown();
+                        stopPixAnalysisTimers();
+                        clearPixAnalysisPrefs();
+                        Toast.makeText(this, "Pagamento não confirmado. "
+                                + "Os diamantes não foram liberados. "
+                                + "Confira o Pix ou fale com o apoio.",
+                                Toast.LENGTH_LONG).show();
+                        stopPixPaymentWatch();
+                        return;
+                    }
+                    if (!"concluido".equals(orderStatus)) {
                         return;
                     }
                     pixConfirmedNotified = true;
