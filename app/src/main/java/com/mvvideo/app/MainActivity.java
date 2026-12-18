@@ -1727,6 +1727,7 @@ public class MainActivity extends Activity {
         else if ("public_profile".equals(section) || "remote_profile".equals(section)) show(selectedProfileReturn);
         else if (isSettingsSubpage(section)) show("settings");
         else if (isProfileMenuPage(section)) show("profile_menu");
+        else if ("diamond_shop".equals(section)) show("profile");
         else if ("pix_payment".equals(section) || "gifts".equals(section)) show("home");
         else if ("settings".equals(section) || "profile_menu".equals(section) || "server".equals(section)
                 || "creator".equals(section) || "mv_shop".equals(section) || "mv_credit".equals(section)
@@ -2055,7 +2056,7 @@ public class MainActivity extends Activity {
             // baloes fora da tela com o video tocando.
             stopSupportChatListener();
         }
-        if (!"gifts".equals(next)) {
+        if (!"gifts".equals(next) && !"diamond_shop".equals(next)) {
             stopDiamondBalanceListeners();
         }
         if (!"remote_profile".equals(next)) {
@@ -2180,6 +2181,7 @@ public class MainActivity extends Activity {
         else if ("earn_money".equals(next)) showPreparedProfilePage("Ganhar dinheiro", "Área preparada para criadores acompanharem regras de monetização quando o servidor e os pagamentos oficiais estiverem ligados.\n\nNeste teste local não há dinheiro real, moeda, empréstimo, aposta nem promessa de ganho.");
         else if ("creator".equals(next)) showCreatorStats();
         else if ("gifts".equals(next)) showGifts();
+        else if ("diamond_shop".equals(next)) showDiamondShop();
         else if ("pix_payment".equals(next)) {
             if (pixOrderId != null && pixOrderPayload != null) showPixPaymentPayload(pixOrderId, pixOrderDiamonds, pixOrderPayload);
             else if (pixOrderId != null) showPixPayment(pixOrderId, pixOrderDiamonds, pixOrderKey, pixOrderName, pixOrderCity);
@@ -10410,24 +10412,35 @@ public class MainActivity extends Activity {
             content.addView(bioView);
         }
 
-        // Loja e Mochila no meio do perfil (Marco): quadradinho
-        // "Loja" em cima, "Mochila" embaixo. Compra na Loja
-        // (Ferrari, buquê, beijo, chimarrão...) e o objeto vai
-        // direto para a Mochila do usuário.
+        // 0.47.79 (Marco): no perfil, "Loja de diamantes" aparece
+        // ACIMA do botão verde Loja normal, como botão próprio.
+        // Abaixo continuam Loja (presentes) e Mochila, nessa
+        // ordem. Compra na Loja (Ferrari, buquê, beijo,
+        // chimarrão...) e o objeto vai direto para a Mochila.
         LinearLayout shopBackpack = new LinearLayout(this);
         shopBackpack.setOrientation(LinearLayout.VERTICAL);
         shopBackpack.setGravity(Gravity.CENTER_HORIZONTAL);
         shopBackpack.setPadding(0, dp(10), 0, dp(2));
         final String shopUid = myUid;
+        Button diamondShopSquare = button("💎 Loja de diamantes", false);
+        diamondShopSquare.setBackgroundResource(
+                R.drawable.bg_button_light_blue);
+        diamondShopSquare.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(220), dp(56)));
+        diamondShopSquare.setOnClickListener(
+                v -> show("diamond_shop"));
+        shopBackpack.addView(diamondShopSquare);
         Button shopSquare = button("🛍 Loja", true);
-        shopSquare.setLayoutParams(new LinearLayout.LayoutParams(
-                dp(180), dp(56)));
+        LinearLayout.LayoutParams shopParams =
+                new LinearLayout.LayoutParams(dp(220), dp(56));
+        shopParams.topMargin = dp(8);
+        shopSquare.setLayoutParams(shopParams);
         shopSquare.setOnClickListener(
                 v -> showGiftShop(shopUid, "presente"));
         shopBackpack.addView(shopSquare);
         Button backpackSquare = button("🎒 Mochila", false);
         LinearLayout.LayoutParams backpackParams =
-                new LinearLayout.LayoutParams(dp(180), dp(56));
+                new LinearLayout.LayoutParams(dp(220), dp(56));
         backpackParams.topMargin = dp(8);
         backpackSquare.setLayoutParams(backpackParams);
         backpackSquare.setOnClickListener(
@@ -13512,6 +13525,28 @@ public class MainActivity extends Activity {
     }
 
 
+    // 0.47.79 (Marco): seção própria da Loja de diamantes,
+    // aberta pelo botão acima da Loja normal no perfil.
+    // Todos os valores da grade PixDiamonds (2 a 500; 10 =
+    // R$ 5,00); escolheu e confirmou em "Continuar para
+    // pagamento", o Pix aparece na hora (startPixPayment,
+    // mesmo fluxo de sempre). Só botões leves e o ouvinte de
+    // saldo já existente, desligado ao sair — sem ANR.
+    private void showDiamondShop() {
+        addLightHeader("💎 Loja de diamantes", "profile");
+        if (!AccountSync.isSignedIn()) {
+            creatorCard("💎 Loja de diamantes",
+                    "Entre na sua conta para comprar diamantes e ver seu saldo. "
+                    + "O saldo fica guardado na sua conta no Firebase, não só "
+                    + "neste aparelho.");
+            Button login = button("Entrar na minha conta", true);
+            login.setOnClickListener(v -> show("account_login"));
+            content.addView(login);
+            return;
+        }
+        addPixDiamondPacks(AccountSync.currentUid());
+    }
+
     // Presentes da live e diamantes: compra pelo Pix, presente
     // debitando/creditando na transação, saque como próxima etapa.
     private void showGifts() {
@@ -16161,7 +16196,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isLightSection(String value) {
-        return "gifts".equals(value) || "pix_payment".equals(value) || "profile_menu".equals(value) || "history".equals(value) || "offline".equals(value)
+        return "gifts".equals(value) || "diamond_shop".equals(value) || "pix_payment".equals(value) || "profile_menu".equals(value) || "history".equals(value) || "offline".equals(value)
                 || "qr".equals(value) || "earn_money".equals(value) || "creator".equals(value)
                 || "boost".equals(value) || "mv_shop".equals(value) || "mv_credit".equals(value)
                 || "request_publications".equals(value) || "favorite_materials".equals(value)
