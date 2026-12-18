@@ -903,6 +903,26 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
+    // 0.47.77 Mercado/mochila/saque: coleções novas e aditivas.
+    // Quem escreve é só o servidor (functions/market.js, Admin SDK)
+    // ou o admin do Apoio; o aplicativo só lê o que é dele.
+    match /backpackItems/{itemId} {
+      allow read: if isSupportAdmin()
+        || (signedIn() && resource.data.get('ownerUid', '') == request.auth.uid);
+      allow write: if isSupportAdmin();
+    }
+    match /withdrawRequests/{requestId} {
+      allow read: if isSupportAdmin()
+        || (signedIn() && resource.data.get('uid', '') == request.auth.uid);
+      allow write: if isSupportAdmin();
+    }
+    // Avisos ao apoio (ex.: pedido de saque aguardando validação):
+    // só o admin lê; escrita só servidor/admin.
+    match /admin_messages/{messageId} {
+      allow read: if isSupportAdmin();
+      allow write: if isSupportAdmin();
+    }
+
     match /supportAdmins/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow write: if false;

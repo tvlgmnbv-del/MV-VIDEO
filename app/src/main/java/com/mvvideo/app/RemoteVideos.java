@@ -319,7 +319,11 @@ final class RemoteVideos {
             java.util.function.Consumer<List<VideoStore.VideoItem>> done) {
         final java.util.LinkedHashMap<String, VideoStore.VideoItem>
                 merged = new java.util.LinkedHashMap<>();
-        final int slices = 5;
+        // Marco (18/12/2026): carregar mais vídeos. Seis fatias
+        // aleatórias (antes quatro) + recentes, todas em paralelo
+        // e deduplicadas por id; o teto de 6 s abaixo continua
+        // valendo, então a tela não espera mais por isso.
+        final int slices = 7;
         final int[] remaining = {slices};
         final boolean[] delivered = {false};
         Runnable finish = () -> {
@@ -348,7 +352,7 @@ final class RemoteVideos {
                         }
                     }
                 };
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 6; i++) {
             fetchByRandomOrder(Math.random(), slice);
         }
         fetchRecentApproved(slice);

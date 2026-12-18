@@ -116,7 +116,10 @@ public class FeedPreloadJobService extends JobService {
     // lugar/nome que o feed já usa: ao abrir, aparecem na hora atrás
     // do player, sem tela escura nem espera.
     private void downloadThumbnails(List<VideoStore.VideoItem> videos) {
-        int limit = isMetered() ? 12 : 40;
+        // Marco (18/12/2026): mais vídeos prontos ao abrir.
+        // No Wi-Fi prepara 60 miniaturas (antes 40); em dados
+        // móveis mantém 12 para não gastar o plano do usuário.
+        int limit = isMetered() ? 12 : 60;
         File dir = new File(getCacheDir(), "thumbs");
         int done = 0;
         for (VideoStore.VideoItem video : videos) {

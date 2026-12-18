@@ -191,6 +191,73 @@ public class LiveActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return;
         }
+        // 0.47.77: primeiro os presentes já comprados na mochila
+        // (enviar sem cobrar de novo); depois o catálogo do mercado.
+        com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                .collection("backpackItems")
+                .whereEqualTo("ownerUid", myUid).limit(100).get()
+                .addOnSuccessListener(bag -> {
+                    java.util.List<String[]> owned = new java.util.ArrayList<>();
+                    for (com.google.firebase.firestore
+                            .QueryDocumentSnapshot doc : bag) {
+                        Long qty = doc.getLong("quantity");
+                        if (qty == null || qty < 1) continue;
+                        owned.add(new String[]{doc.getId(),
+                                doc.getString("giftEmoji") + " "
+                                        + doc.getString("giftName"),
+                                String.valueOf(qty)});
+                    }
+                    if (owned.isEmpty()) {
+                        openMarketBackpack(myUid);
+                        return;
+                    }
+                    String[] labels = new String[owned.size() + 1];
+                    for (int i = 0; i < owned.size(); i++) {
+                        labels[i] = "🎒 " + owned.get(i)[1] + " x"
+                                + owned.get(i)[2]
+                                + " — enviar da mochila";
+                    }
+                    labels[owned.size()] =
+                            "🛒 Comprar presente no mercado…";
+                    new AlertDialog.Builder(this)
+                            .setTitle("🎁 Minha Mochila")
+                            .setItems(labels, (dialog, which) -> {
+                                if (which == owned.size()) {
+                                    openMarketBackpack(myUid);
+                                    return;
+                                }
+                                if (giftSending) return;
+                                giftSending = true;
+                                String[] item = owned.get(which);
+                                MarketBackpack.sendFromBackpack(item[0],
+                                        hostUid, hostUsername, item[1],
+                                        new MarketBackpack.Callback() {
+                                    @Override public void onSuccess(
+                                            String message) {
+                                        giftSending = false;
+                                        status.setVisibility(
+                                                android.view.View.VISIBLE);
+                                        status.setText(message);
+                                        Toast.makeText(LiveActivity.this,
+                                                "Presente enviado 🎁",
+                                                Toast.LENGTH_LONG).show();
+                                    }
+                                    @Override public void onError(
+                                            String message) {
+                                        giftSending = false;
+                                        Toast.makeText(LiveActivity.this,
+                                                message,
+                                                Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            })
+                            .setNegativeButton("Fechar", null)
+                            .show();
+                })
+                .addOnFailureListener(e -> openMarketBackpack(myUid));
+    }
+
+    private void openMarketBackpack(final String myUid) {
         com.google.firebase.firestore.FirebaseFirestore.getInstance()
                 .collection("diamondWallets").document(myUid).get()
                 .addOnSuccessListener(wallet -> {
@@ -261,6 +328,7 @@ public class LiveActivity extends Activity {
             data.put("name", VideoStore.prefs(this)
                     .getString("profile_name", ""));
             data.put("active", active);
+            data.put("startedAt", System.currentTimeMillis());
             data.put("updatedAt", System.currentTimeMillis());
             com.google.firebase.firestore.FirebaseFirestore.getInstance()
                     .collection("liveSessions").document(uid).set(data);

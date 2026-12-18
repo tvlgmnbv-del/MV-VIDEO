@@ -327,3 +327,5 @@ exports.health = onRequest({ ...WARM, cors: true }, async (req, res) => {
 // Central do Marco (0.47.6): as funções de notificação da central
 // (usuário entrou/saiu, mensagem de suporte) moram em functions/central.js.
 Object.assign(exports, require("./central"));
+// 0.47.77: mercado, mochila e saque (functions/market.js).
+Object.assign(exports, require("./market"));
