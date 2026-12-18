@@ -15,8 +15,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 141
-        versionName = "0.47.75"
+        versionCode = 142
+        versionName = "0.47.76"
         // Chaves lidas de variáveis de ambiente na hora de compilar; sem
         // valor por omissão e sem chave no código. Sem YOUTUBE_API_KEY a
         // busca fica só no Firebase (fallback desactivado).
@@ -24,6 +24,14 @@ android {
             "\"" + (System.getenv("YOUTUBE_API_KEY") ?: "") + "\"")
         buildConfigField("String", "GEMINI_API_KEY",
             "\"" + (System.getenv("GEMINI_API_KEY") ?: "") + "\"")
+        // 0.47.76 Acesso Privado: a lib WebRTC traz .so para 4 ABIs
+        // (arm64-v8a, armeabi-v7a, x86, x86_64). Sem filtro o APK
+        // cresceria com as 4; com filtro só entram as ARM dos
+        // celulares. Impacto: emulador x86/x86_64 não instala mais
+        // este APK (teste é no celular, como sempre).
+        ndk {
+            abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+        }
     }
 
     // Assinatura estável de teste: sem isto, cada máquina de compilação gera
@@ -95,6 +103,14 @@ dependencies {
     // do Media3: HLS (.m3u8) e MPEG-DASH (.mpd), mesma versão.
     implementation("androidx.media3:media3-exoplayer-hls:1.9.3")
     implementation("androidx.media3:media3-exoplayer-dash:1.9.3")
+    // 0.47.76 Acesso Privado: WebRTC P2P 1-1 (voz/vídeo) da
+    // AcessoPrivadoCallActivity, sinalização no Firestore e só
+    // STUN público. Última estável no Maven Central conferida em
+    // 2026-12-18: 1.3.10 (1.3.11 é só SNAPSHOT). AAR com .so nativo
+    // grande: com os abiFilters ARM acima, estimativa de +8 a
+    // +14 MB no APK — conferir o tamanho real no GitHub Actions
+    // antes de lançar na setinha.
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 }
 
 // 0.47.44

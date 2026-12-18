@@ -127,6 +127,18 @@
             android:screenOrientation="portrait" />
 
         <activity
+            android:name=".AcessoPrivadoActivity"
+            android:exported="false"
+            android:label="Acesso Privado"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name=".AcessoPrivadoCallActivity"
+            android:exported="false"
+            android:label="Chamada"
+            android:screenOrientation="portrait" />
+
+        <activity
             android:name=".PlayerActivity"
             android:exported="false"
             android:label="Assistir vídeo"
