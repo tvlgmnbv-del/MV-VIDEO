@@ -532,6 +532,11 @@ exports.sendBackpackGift = onCall(FAST, async (request) => {
   let toUsername = String(request.data?.toUsername || "").replace(/^@/, "").slice(0, 30);
   let toName = "";
   const toMemberNumber = Number(request.data?.toMemberNumber || 0) | 0;
+  // Presente da mochila DENTRO da live: o aviso (balão) nasce no
+  // servidor, na mesma transação que consome o item e credita o
+  // dono — o celular não publica evento de presente por conta.
+  const liveHostUid = String(request.data?.liveHostUid || "");
+  const liveId = cleanId(request.data?.liveId);
   const requestId = cleanId(request.data?.requestId) || String(Date.now());
   if (!itemId) throw new HttpsError("invalid-argument", "Falta o presente ou quem recebe.");
   if (toMemberNumber > 0) {
@@ -553,15 +558,23 @@ exports.sendBackpackGift = onCall(FAST, async (request) => {
   }
   if (!toUid) throw new HttpsError("invalid-argument", "Falta o presente ou quem recebe.");
   if (toUid === uid) throw new HttpsError("invalid-argument", "Você não pode presentear a si mesmo.");
+  if (liveHostUid && liveHostUid !== toUid) {
+    throw new HttpsError("invalid-argument", "Presente da live só vai para o dono da live.");
+  }
   const itemRef = db.doc(`backpackItems/${itemId}`);
   const eventRef = db.doc(`giftEvents/${itemId}_${requestId}`);
   const receiverRef = db.doc(`diamondWallets/${toUid}`);
   const senderRef = db.doc(`diamondWallets/${uid}`);
   const userRef = db.doc(`users/${uid}`);
+  const liveRef = liveHostUid ? db.doc(`liveSessions/${liveHostUid}`) : null;
+  const liveEventRef = liveHostUid
+    ? db.doc(`liveSessions/${liveHostUid}/events/gift_bp_${itemId}_${requestId}`) : null;
   const result = await db.runTransaction(async (tx) => {
-    const [itemSnap, eventSnap, receiverSnap, senderSnap, userSnap] = await Promise.all([
-      tx.get(itemRef), tx.get(eventRef), tx.get(receiverRef), tx.get(senderRef), tx.get(userRef),
-    ]);
+    const reads = [tx.get(itemRef), tx.get(eventRef), tx.get(receiverRef), tx.get(senderRef), tx.get(userRef)];
+    if (liveRef) reads.push(tx.get(liveRef));
+    const [itemSnap, eventSnap, receiverSnap, senderSnap, userSnap, liveSnap] =
+      await Promise.all(reads);
+    if (liveRef) checkLiveOpen(liveSnap, liveId);
     if (eventSnap.exists) return { alreadySent: true };
     if (!itemSnap.exists || itemSnap.data().ownerUid !== uid) {
       throw new HttpsError("not-found", "Presente não encontrado na sua mochila.");
@@ -596,10 +609,117 @@ exports.sendBackpackGift = onCall(FAST, async (request) => {
       { type: "backpack_gift_sent", giftName: item.giftName || "", targetUid: toUid, amount: price, createdAt: now });
     tx.set(db.collection(`diamondTransactions/${toUid}/items`).doc(),
       { type: "gift_received", giftName: item.giftName || "", fromUid: uid, amount: price, createdAt: now });
+    if (liveEventRef) {
+      // Firebase grita para todo mundo na live: balão + animação.
+      tx.set(liveEventRef, liveGiftEvent({
+        uid, user, giftName: item.giftName || "",
+        giftEmoji: item.giftEmoji || "", cost: price,
+        quantity: 1, liveId, source: "mochila",
+      }));
+    }
     return { alreadySent: false, remaining, balance: senderSnap.exists ? (senderSnap.data().balance || 0) : 0 };
   });
   return { ok: true, ...result, toUid, toUsername, toName,
     toMemberNumber: toMemberNumber > 0 ? toMemberNumber : 0 };
+});
+
+// Live com duas estradas (Marco): o vídeo vai pelo motor
+// (WebRTC); contador, chat e presente vão pelo Firebase. O
+// presente é conferido AQUI no servidor: preço do catálogo,
+// saldo de quem manda, débito, crédito do dono da live e o
+// aviso para todos (events) na MESMA transação. O celular não
+// inventa preço, não credita ninguém e não publica o balão.
+function checkLiveOpen(liveSnap, liveId) {
+  if (!liveSnap || !liveSnap.exists) {
+    throw new HttpsError("failed-precondition", "Essa live não está no ar.");
+  }
+  const live = liveSnap.data() || {};
+  if (live.active !== true
+      || (live.status && live.status !== "ao_vivo"
+          && live.status !== "pausada")) {
+    throw new HttpsError("failed-precondition", "Essa live já encerrou.");
+  }
+  if (liveId && live.liveId && live.liveId !== liveId) {
+    throw new HttpsError("failed-precondition", "Essa live já encerrou.");
+  }
+  return live;
+}
+function liveGiftEvent({ uid, user, giftName, giftEmoji, cost, quantity, liveId, source }) {
+  return {
+    uid,
+    name: String(user.displayName || user.name || "Alguém").slice(0, 80),
+    username: String(user.username || "").replace(/^@/, "").slice(0, 30),
+    memberNumber: Number(user.memberNumber || 0),
+    type: "gift", text: "", giftEmoji, giftName, cost, quantity,
+    liveId: liveId || "", source, createdAt: Date.now(),
+  };
+}
+
+// Mandar presente na live pagando com diamantes (ex.: Rosa).
+// Idempotente por requestId: toque duplo/timeout não debita
+// duas vezes nem repete o balão.
+exports.sendLiveGift = onCall(FAST, async (request) => {
+  const uid = requireAuth(request);
+  const giftName = String(request.data?.giftName || "");
+  const gift = GIFT_CATALOG[giftName];
+  if (!gift) throw new HttpsError("invalid-argument", "Presente inválido.");
+  const hostUid = String(request.data?.hostUid || "");
+  const liveId = cleanId(request.data?.liveId);
+  const quantity = Math.max(1, Math.min(99, Number(request.data?.quantity || 1) | 0));
+  const requestId = cleanId(request.data?.requestId) || String(Date.now());
+  if (!hostUid) throw new HttpsError("invalid-argument", "Falta o dono da live.");
+  if (hostUid === uid) throw new HttpsError("invalid-argument", "Você não pode presentear a si mesmo.");
+  const cost = gift.price * quantity; // preço do servidor, nunca do celular
+  const senderRef = db.doc(`diamondWallets/${uid}`);
+  const hostWalletRef = db.doc(`diamondWallets/${hostUid}`);
+  const liveRef = db.doc(`liveSessions/${hostUid}`);
+  const userRef = db.doc(`users/${uid}`);
+  const hostUserRef = db.doc(`users/${hostUid}`);
+  const giftEventRef = db.doc(`giftEvents/live_${uid}_${requestId}`);
+  const liveEventRef = db.doc(`liveSessions/${hostUid}/events/gift_${uid}_${requestId}`);
+  const result = await db.runTransaction(async (tx) => {
+    const [giftSnap, senderSnap, hostWalletSnap, liveSnap, userSnap, hostUserSnap] =
+      await Promise.all([
+        tx.get(giftEventRef), tx.get(senderRef), tx.get(hostWalletRef),
+        tx.get(liveRef), tx.get(userRef), tx.get(hostUserRef),
+      ]);
+    const balance = senderSnap.exists ? (senderSnap.data().balance || 0) : 0;
+    if (giftSnap.exists) return { alreadySent: true, balance };
+    checkLiveOpen(liveSnap, liveId);
+    if (balance < cost) {
+      throw new HttpsError("failed-precondition",
+        `Diamantes insuficientes: ${giftName} custa 💎 ${cost} e você tem 💎 ${balance}. Compre diamantes pelo Pix para presentear.`);
+    }
+    const user = userSnap.exists ? userSnap.data() : {};
+    const hostUser = hostUserSnap.exists ? hostUserSnap.data() : {};
+    const now = FieldValue.serverTimestamp();
+    tx.set(senderRef, { uid, balance: balance - cost, updatedAt: now }, { merge: true });
+    tx.set(hostWalletRef, {
+      uid: hostUid,
+      balance: hostWalletSnap.exists ? (hostWalletSnap.data().balance || 0) : 0,
+      received: (hostWalletSnap.exists ? (hostWalletSnap.data().received || 0) : 0) + cost,
+      updatedAt: now,
+    }, { merge: true });
+    tx.set(giftEventRef, {
+      fromUid: uid, fromName: user.displayName || user.name || "",
+      fromNumber: Number(user.memberNumber || 0), toUid: hostUid,
+      toUsername: String(hostUser.username || "").replace(/^@/, "").slice(0, 30),
+      giftName, giftEmoji: gift.emoji, quantity, cost,
+      source: "live", liveId, createdAt: Date.now(),
+    });
+    tx.set(liveEventRef, liveGiftEvent({
+      uid, user, giftName, giftEmoji: gift.emoji, cost, quantity,
+      liveId, source: "live",
+    }));
+    tx.set(db.collection(`diamondTransactions/${uid}/items`).doc(),
+      { type: "live_gift_sent", giftName, targetUid: hostUid, amount: cost, balanceAfter: balance - cost, createdAt: now });
+    tx.set(db.collection(`diamondTransactions/${hostUid}/items`).doc(),
+      { type: "gift_received", giftName, fromUid: uid, amount: cost, createdAt: now });
+    return { alreadySent: false, balance: balance - cost };
+  });
+  logger.info("presente na live", { uid, hostUid, giftName, cost });
+  return { ok: true, ...result, cost, giftName, giftEmoji: gift.emoji,
+    eventId: liveEventRef.id };
 });
 
 // Pedir saque: reserva diamantes recebidos, cria withdrawRequests e
