@@ -9723,6 +9723,31 @@ public class MainActivity extends Activity {
         header.addView(idBox);
         content.addView(header);
 
+        // Loja e Mochila no meio do perfil (Marco): quadradinho
+        // "Loja" em cima, "Mochila" embaixo. Compra na Loja
+        // (Ferrari, buquê, beijo, chimarrão...) e o objeto vai
+        // direto para a Mochila do usuário.
+        LinearLayout shopBackpack = new LinearLayout(this);
+        shopBackpack.setOrientation(LinearLayout.VERTICAL);
+        shopBackpack.setGravity(Gravity.CENTER_HORIZONTAL);
+        shopBackpack.setPadding(0, dp(10), 0, dp(2));
+        final String shopUid = myUid;
+        Button shopSquare = button("🛍 Loja", true);
+        shopSquare.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(180), dp(56)));
+        shopSquare.setOnClickListener(
+                v -> showGiftShop(shopUid, "presente"));
+        shopBackpack.addView(shopSquare);
+        Button backpackSquare = button("🎒 Mochila", false);
+        LinearLayout.LayoutParams backpackParams =
+                new LinearLayout.LayoutParams(dp(180), dp(56));
+        backpackParams.topMargin = dp(8);
+        backpackSquare.setLayoutParams(backpackParams);
+        backpackSquare.setOnClickListener(
+                v -> showGiftShop(shopUid, "mochila"));
+        shopBackpack.addView(backpackSquare);
+        content.addView(shopBackpack);
+
         // Estatísticas em 3 colunas, com os números reais do usuário.
         LinearLayout stats = new LinearLayout(this);
         stats.setOrientation(LinearLayout.HORIZONTAL);
