@@ -5756,13 +5756,13 @@ public class MainActivity extends Activity {
         try {
             return new OkHttpDataSource.Factory(
                     sharedHttpClient())
-                    .setUserAgent("ViaLaxia/0.47.84 (Android)");
+                    .setUserAgent("ViaLaxia/0.47.85 (Android)");
         } catch (Throwable ignored) {
             return new DefaultHttpDataSource.Factory()
                     .setConnectTimeoutMs(8000)
                     .setReadTimeoutMs(8000)
                     .setAllowCrossProtocolRedirects(true)
-                    .setUserAgent("ViaLaxia/0.47.84 (Android)");
+                    .setUserAgent("ViaLaxia/0.47.85 (Android)");
         }
     }
 
@@ -6017,6 +6017,18 @@ public class MainActivity extends Activity {
     }
 
     private void warmNextVideosCache() {
+        // 0.47.85 (ANR Marco, foto 2026-12-19): fila de cache
+        // REMOVIDA. Ela baixava video atras do video da tela
+        // sem parar (terminava um, encadeava o proximo em
+        // 300 ms, ate 400 videos de ate 30 MB no SimpleCache)
+        // e ainda mandava montar pagina nova do feed na thread
+        // principal a cada 2 s para alimentar a fila. No
+        // aparelho do Marco isso saturava rede/disco/CPU com
+        // o YouTube tocando e a tela parava de responder.
+        // O SimpleCache continua guardando o video direto que
+        // a pessoa assiste; so o download em massa atras dela
+        // saiu. Pre-carga do proximo player continua igual.
+        if (true) return;
         if (cacheWarmRunning || mediaCache() == null
                 || isWeakDeviceForPreload()) return;
         // Memória da sessão sob controle: o conjunto só evita

@@ -16,8 +16,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 150
-        versionName = "0.47.84"
+        versionCode = 151
+        versionName = "0.47.85"
         // Chaves lidas de variáveis de ambiente na hora de compilar; sem
         // valor por omissão e sem chave no código. Sem YOUTUBE_API_KEY a
         // busca fica só no Firebase (fallback desactivado).
