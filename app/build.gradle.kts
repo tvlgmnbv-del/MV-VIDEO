@@ -16,8 +16,8 @@ android {
         applicationId = "com.mvvideo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 149
-        versionName = "0.47.83"
+        versionCode = 150
+        versionName = "0.47.84"
         // Chaves lidas de variáveis de ambiente na hora de compilar; sem
         // valor por omissão e sem chave no código. Sem YOUTUBE_API_KEY a
         // busca fica só no Firebase (fallback desactivado).
@@ -118,6 +118,12 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.9.3")
     // SimpleCache/CacheDataSource: cache de vídeo no aparelho.
     implementation("androidx.media3:media3-datasource:1.9.3")
+    // 0.47.84 (Marco, vídeos): OkHttp de verdade na rede do
+    // vídeo direto/capas — um cliente compartilhado com pool
+    // de conexões e timeout controlado, no lugar de abrir
+    // conexão nova a cada vídeo. Mesma versão do Media3.
+    implementation("androidx.media3:media3-datasource-okhttp:1.9.3")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 0.47.51 (Marco, 11:42) — protocolos de streaming gratuitos
     // do Media3: HLS (.m3u8) e MPEG-DASH (.mpd), mesma versão.
     implementation("androidx.media3:media3-exoplayer-hls:1.9.3")

@@ -114,6 +114,8 @@ import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import com.google.firebase.crashlytics.FirebaseCrashlytics;
 import androidx.media3.datasource.cache.CacheSpan;
 import androidx.media3.datasource.cache.ContentMetadata;
 import androidx.media3.datasource.cache.CacheWriter;
@@ -657,6 +659,129 @@ public class MainActivity extends Activity {
     private boolean currentExoRendered;
     private ExoPlayer preloadExoPlayer;
     private String preloadExoUri = "";
+    // 0.47.84 (Marco, vídeos): vigia leve de players (equivalente
+    // ao LeakCanary, que NÃO pode entrar: o APK publicado é o de
+    // debug, então debugImplementation iria para o celular de
+    // todo mundo). Conta players criados x liberados; se sobrar
+    // player vivo além do da tela + pré-carga, registra no
+    // Crashlytics e solta a pré-carga. Também mede quanto o
+    // vídeo demora para começar (performance onde demora):
+    // média/contagem locais + chaves no Crashlytics, sem plugin
+    // de performance nem custo novo.
+    private static final java.util.concurrent.atomic.AtomicInteger
+            EXO_ALIVE = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger
+            WEBVIEW_ALIVE =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private boolean playerWatchdogReported = false;
+    private long directStartAtMs = 0L;
+    private long perfDirectCount = 0L;
+    private long perfDirectTotalMs = 0L;
+    private long perfYoutubeCount = 0L;
+    private long perfYoutubeTotalMs = 0L;
+    private long perfSlowStarts = 0L;
+
+    private void recordVideoStartPerf(String kind, long startedAtMs) {
+        try {
+            if (startedAtMs <= 0L) return;
+            long ms = System.currentTimeMillis() - startedAtMs;
+            if (ms < 0L || ms > 120_000L) return;
+            long avg;
+            if ("direto".equals(kind)) {
+                perfDirectCount++;
+                perfDirectTotalMs += ms;
+                avg = perfDirectTotalMs / perfDirectCount;
+            } else {
+                perfYoutubeCount++;
+                perfYoutubeTotalMs += ms;
+                avg = perfYoutubeTotalMs / perfYoutubeCount;
+            }
+            if (ms >= 4000L) perfSlowStarts++;
+            FirebaseCrashlytics crashlytics =
+                    FirebaseCrashlytics.getInstance();
+            crashlytics.setCustomKey(
+                    "video_start_" + kind + "_ms", ms);
+            crashlytics.setCustomKey(
+                    "video_start_" + kind + "_avg_ms", avg);
+            crashlytics.setCustomKey(
+                    "video_slow_starts", perfSlowStarts);
+            if (ms >= 4000L) {
+                crashlytics.log("Video demorou para comecar: "
+                        + kind + " " + ms + " ms (media "
+                        + avg + " ms, rede lenta="
+                        + isSlowNetwork() + ")");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // Gerente de pré-carga (0.47.84): remove o que já passou.
+    // Pré-carga direta fora da janela da frente e player do
+    // YouTube que não é o da tela nem o próximo/anterior são
+    // liberados, para não segurar rede/decodificador/memória
+    // atrás do vídeo atual. Só na tela principal: no perfil
+    // oficial o pool guarda a pré-carga dele, como sempre.
+    private void pruneStalePreloads() {
+        try {
+            if (!"home".equals(section)) return;
+            if (preloadExoPlayer != null
+                    && !preloadExoUri.isEmpty()) {
+                boolean near = false;
+                for (int i = feedIndex + 1;
+                        i <= feedIndex + 3
+                                && i < feedItems.size(); i++) {
+                    if (preloadExoUri.equals(
+                            feedItems.get(i).uri)) {
+                        near = true;
+                        break;
+                    }
+                }
+                if (!near) releasePreloadExo();
+            }
+            java.util.Set<String> keep =
+                    new java.util.HashSet<>();
+            if (!currentYoutubeId.isEmpty()) {
+                keep.add(currentYoutubeId);
+            }
+            for (int i : new int[]{feedIndex - 1,
+                    feedIndex + 1}) {
+                if (i >= 0 && i < feedItems.size()
+                        && isYoutubeEmbed(feedItems.get(i).uri)) {
+                    keep.add(youtubeEmbedId(
+                            feedItems.get(i).uri));
+                }
+            }
+            java.util.List<String> drop = new ArrayList<>();
+            for (String id : youtubePool.keySet()) {
+                if (!keep.contains(id)) drop.add(id);
+            }
+            for (String id : drop) {
+                destroyYoutubeWebView(youtubePool.remove(id));
+            }
+            // Vigia: tela + pré-carga são no máximo 2 de cada.
+            // Acima disso sobrou player vivo sem dono.
+            if ((EXO_ALIVE.get() > 2
+                    || WEBVIEW_ALIVE.get() > 3)
+                    && !playerWatchdogReported) {
+                playerWatchdogReported = true;
+                try {
+                    FirebaseCrashlytics crashlytics =
+                            FirebaseCrashlytics.getInstance();
+                    crashlytics.setCustomKey(
+                            "exo_alive", EXO_ALIVE.get());
+                    crashlytics.setCustomKey(
+                            "webview_alive",
+                            WEBVIEW_ALIVE.get());
+                    crashlytics.log("Vigia de players: exo="
+                            + EXO_ALIVE.get() + " webview="
+                            + WEBVIEW_ALIVE.get());
+                } catch (Throwable ignored) {
+                }
+                releasePreloadExo();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
     // 0.47.80 (Marco: Multi Engine Player Fallback Router):
     // um gerente unico manda nos socorristas, um de cada vez.
     // Media3/ExoPlayer e o principal (o rei, tenta primeiro,
@@ -4734,6 +4859,10 @@ public class MainActivity extends Activity {
                         String state = value == null ? ""
                                 : value.replace("\"", "");
                         if ("ok".equals(state)) {
+                            if (!currentYoutubePlaying) {
+                                recordVideoStartPerf("youtube",
+                                        youtubeWatchStartedAt);
+                            }
                             currentYoutubePlaying = true;
                             // Tocando de verdade: para a vibração.
                             stopEntryVibration();
@@ -4895,6 +5024,7 @@ public class MainActivity extends Activity {
 
     private WebView createYoutubeWebView() {
         WebView webView = new WebView(this);
+        WEBVIEW_ALIVE.incrementAndGet();
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -4990,6 +5120,7 @@ public class MainActivity extends Activity {
 
     private void destroyYoutubeWebView(WebView webView) {
         if (webView == null) return;
+        WEBVIEW_ALIVE.decrementAndGet();
         try {
             if (webView.getParent() instanceof ViewGroup) {
                 ((ViewGroup) webView.getParent()).removeView(webView);
@@ -5104,6 +5235,7 @@ public class MainActivity extends Activity {
     }
 
     private void preloadNextYoutubeVideos(boolean currentIsDirect) {
+        pruneStalePreloads();
         // 0.47.27: nada de pré-carregar competindo com o vídeo
         // da tela; no 3G, só o próximo e com respiro maior.
         if (!currentYoutubePlaying && !currentIsDirect) return;
@@ -5401,17 +5533,32 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 0.47.84 (Marco): capa pelo mesmo OkHttp compartilhado
+    // do vídeo (conexão reaproveitada), mesmos tetos de antes:
+    // resposta rápida ou desiste, no máximo 2 MB por capa.
     private static Bitmap downloadBitmap(String url) {
-        java.net.HttpURLConnection conn = null;
+        okhttp3.Response response = null;
         try {
-            conn = (java.net.HttpURLConnection)
-                    new java.net.URL(url).openConnection();
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(3000);
-            if (conn.getResponseCode() != 200) return null;
+            okhttp3.OkHttpClient client = sharedHttpClient()
+                    .newBuilder()
+                    .connectTimeout(2500,
+                            java.util.concurrent.TimeUnit
+                                    .MILLISECONDS)
+                    .readTimeout(3000,
+                            java.util.concurrent.TimeUnit
+                                    .MILLISECONDS)
+                    .build();
+            response = client.newCall(
+                    new okhttp3.Request.Builder()
+                            .url(url).build()).execute();
+            if (response.code() != 200
+                    || response.body() == null) {
+                return null;
+            }
             java.io.ByteArrayOutputStream bytes =
                     new java.io.ByteArrayOutputStream();
-            java.io.InputStream in = conn.getInputStream();
+            java.io.InputStream in =
+                    response.body().byteStream();
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) > 0) {
@@ -5423,7 +5570,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
             return null;
         } finally {
-            if (conn != null) conn.disconnect();
+            if (response != null) response.close();
         }
     }
 
@@ -5571,12 +5718,52 @@ public class MainActivity extends Activity {
     // ficar pendurado em servidor morto (o socorro entra logo),
     // redirecionamento http<->https permitido e identificação
     // própria. Vale para o player e para o aquecimento do cache.
-    private DefaultHttpDataSource.Factory directHttpFactory() {
-        return new DefaultHttpDataSource.Factory()
-                .setConnectTimeoutMs(8000)
-                .setReadTimeoutMs(8000)
-                .setAllowCrossProtocolRedirects(true)
-                .setUserAgent("ViaLaxia/0.47.80 (Android)");
+    // 0.47.84 (Marco): OkHttp de verdade na rede do vídeo
+    // direto e das capas. Um cliente só para o app inteiro:
+    // reaproveita conexão (pool), HTTP/2 quando o servidor
+    // aceita e timeout controlado — sem abrir conexão nova a
+    // cada vídeo/capa. Se o OkHttp falhar ao nascer, cai no
+    // caminho antigo (DefaultHttpDataSource), sem travar.
+    private static volatile okhttp3.OkHttpClient sharedHttpClient;
+
+    static okhttp3.OkHttpClient sharedHttpClient() {
+        okhttp3.OkHttpClient ready = sharedHttpClient;
+        if (ready != null) return ready;
+        synchronized (MainActivity.class) {
+            if (sharedHttpClient == null) {
+                sharedHttpClient =
+                        new okhttp3.OkHttpClient.Builder()
+                        .connectTimeout(8,
+                                java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(8,
+                                java.util.concurrent.TimeUnit.SECONDS)
+                        .writeTimeout(8,
+                                java.util.concurrent.TimeUnit.SECONDS)
+                        .connectionPool(
+                                new okhttp3.ConnectionPool(
+                                        5, 5,
+                                        java.util.concurrent
+                                                .TimeUnit.MINUTES))
+                        .retryOnConnectionFailure(true)
+                        .build();
+            }
+            return sharedHttpClient;
+        }
+    }
+
+    private androidx.media3.datasource.DataSource.Factory
+            directHttpFactory() {
+        try {
+            return new OkHttpDataSource.Factory(
+                    sharedHttpClient())
+                    .setUserAgent("ViaLaxia/0.47.84 (Android)");
+        } catch (Throwable ignored) {
+            return new DefaultHttpDataSource.Factory()
+                    .setConnectTimeoutMs(8000)
+                    .setReadTimeoutMs(8000)
+                    .setAllowCrossProtocolRedirects(true)
+                    .setUserAgent("ViaLaxia/0.47.84 (Android)");
+        }
     }
 
     private ExoPlayer buildDirectExoPlayer() {
@@ -5666,11 +5853,13 @@ public class MainActivity extends Activity {
                     developerSpeedPercent() / 100f);
         } catch (Throwable ignored) {
         }
+        EXO_ALIVE.incrementAndGet();
         return player;
     }
 
     private void releaseCurrentExo() {
         if (currentExoPlayer != null) {
+            EXO_ALIVE.decrementAndGet();
             try {
                 currentExoPlayer.setPlayWhenReady(false);
                 currentExoPlayer.clearVideoSurfaceView(
@@ -5687,6 +5876,7 @@ public class MainActivity extends Activity {
 
     private void releasePreloadExo() {
         if (preloadExoPlayer != null) {
+            EXO_ALIVE.decrementAndGet();
             try {
                 preloadExoPlayer.setPlayWhenReady(false);
                 preloadExoPlayer.release();
@@ -5702,6 +5892,7 @@ public class MainActivity extends Activity {
     // quem está na tela. Qualquer falha aqui é silenciosa: o
     // próximo simplesmente carrega na hora, como hoje.
     private void preloadNextDirectVideo() {
+        pruneStalePreloads();
         // Janela de 3 (Marco): próximo pronto no player e os
         // dois seguintes aquecendo no cache, um download por
         // vez. O aquecimento roda mesmo se o próximo for
@@ -6209,6 +6400,7 @@ public class MainActivity extends Activity {
             currentExoPlayer = player;
             currentExoUri = video.uri;
             currentExoRendered = false;
+            directStartAtMs = System.currentTimeMillis();
             rescueUri = video.uri;
             rescueStage = 0;
             player.setVolume(1f);
@@ -6221,6 +6413,10 @@ public class MainActivity extends Activity {
                 @Override
                 public void onRenderedFirstFrame() {
                     if (currentExoPlayer != watched) return;
+                    if (!currentExoRendered) {
+                        recordVideoStartPerf("direto",
+                                directStartAtMs);
+                    }
                     currentExoRendered = true;
                     consecutiveBrokenSkips = 0;
                     stopEntryVibration();
